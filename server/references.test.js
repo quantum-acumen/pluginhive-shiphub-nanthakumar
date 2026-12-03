@@ -1,0 +1,119 @@
+import { jest } from '@jest/globals'
+import request from 'supertest'
+import { createApp } from './app.js'
+import { createReferenceRepository } from './repositories/referenceRepository.js'
+import { createReferenceService } from './services/referenceService.js'
+
+const sellerId = 'c0a80101-0000-4000-8000-000000000001'
+const carrierId = 'c0a80101-0000-4000-8000-000000000002'
+
+function referenceRepository() {
+  const sellers = new Map()
+  const carriers = new Map()
+  return {
+    sellers,
+    carriers,
+    listSellers: async () => [...sellers.values()],
+    getSeller: async (id) => sellers.get(id) ?? null,
+    createSeller: async (seller) => {
+      const saved = { id: sellerId, ...seller }
+      sellers.set(sellerId, saved)
+      return saved
+    },
+    updateSeller: async (id, changes) => {
+      const current = sellers.get(id)
+      if (!current) return null
+      const updated = { ...current, ...changes }
+      sellers.set(id, updated)
+      return updated
+    },
+    deleteSeller: async (id) => sellers.delete(id),
+    listCarriers: async () => [...carriers.values()],
+    getCarrier: async (id) => carriers.get(id) ?? null,
+    createCarrier: async (carrier) => {
+      const saved = { id: carrierId, ...carrier, sellerCount: 0 }
+      carriers.set(carrierId, saved)
+      return saved
+    },
+    updateCarrier: async (id, changes) => {
+      const current = carriers.get(id)
+      if (!current) return null
+      const updated = { ...current, ...changes }
+      carriers.set(id, updated)
+      return updated
+    },
+    deleteCarrier: async (id) => carriers.delete(id),
+  }
+}
+
+function createTestApp(referenceService) {
+  const orderService = {
+    listOrders: async () => ({ data: [], pagination: {} }),
+    getOrder: async () => ({}),
+    createOrder: async () => ({ order: {}, replayed: false }),
+  }
+  return createApp({ orderService, referenceService })
+}
+
+test('seller and carrier APIs expose list and CRUD routes', async () => {
+  const service = createReferenceService(referenceRepository())
+  const app = createTestApp(service)
+  const carrier = await request(app)
+    .post('/api/v1/carriers')
+    .send({ name: 'Parcel Path', phone: '555-0101' })
+  const seller = await request(app)
+    .post('/api/v1/sellers')
+    .send({
+      name: 'Acme Goods',
+      email: 'SELLER@EXAMPLE.COM',
+      carrierId,
+    })
+  const update = await request(app)
+    .patch(`/api/v1/sellers/${sellerId}`)
+    .send({ address: 'Austin, TX' })
+  const list = await request(app).get('/api/v1/carriers')
+  const removed = await request(app).delete(`/api/v1/sellers/${sellerId}`)
+
+  expect(carrier.status).toBe(201)
+  expect(seller.status).toBe(201)
+  expect(seller.body.email).toBe('seller@example.com')
+  expect(update.status).toBe(200)
+  expect(update.body.address).toBe('Austin, TX')
+  expect(list.body.data[0].name).toBe('Parcel Path')
+  expect(removed.status).toBe(204)
+})
+
+test('reference APIs reject invalid records and identifiers', async () => {
+  const service = createReferenceService(referenceRepository())
+  const app = createTestApp(service)
+
+  const invalidSeller = await request(app)
+    .post('/api/v1/sellers')
+    .send({ name: 'Acme', email: 'not-an-email' })
+  const invalidId = await request(app).get('/api/v1/carriers/not-a-uuid')
+
+  expect(invalidSeller.status).toBe(400)
+  expect(invalidSeller.body.error.code).toBe('VALIDATION_ERROR')
+  expect(invalidId.status).toBe(400)
+  expect(invalidId.body.error.code).toBe('INVALID_ID')
+})
+
+test('reference service returns 404 for a valid but missing record', async () => {
+  const service = createReferenceService(referenceRepository())
+  await expect(
+    service.getSeller('c0a80101-0000-4000-8000-000000000099'),
+  ).rejects.toMatchObject({ status: 404, code: 'NOT_FOUND' })
+})
+
+test('carrier listing query uses a seller join and grouped seller counts', async () => {
+  const pool = { query: jest.fn(async () => ({ rows: [] })) }
+  const repository = createReferenceRepository(pool)
+  await repository.listCarriers()
+
+  expect(pool.query).toHaveBeenCalledWith(
+    expect.stringContaining('LEFT JOIN sellers'),
+  )
+  expect(pool.query).toHaveBeenCalledWith(
+    expect.stringContaining('GROUP BY c.id'),
+  )
+})

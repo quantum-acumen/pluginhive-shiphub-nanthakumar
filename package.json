@@ -3,19 +3,31 @@
   "version": "1.0.0",
   "private": true,
   "description": "A lightweight shipping order management application",
+  "type": "module",
   "scripts": {
     "dev": "concurrently -k -n api,web \"npm:dev:server\" \"npm:dev:client\"",
     "dev:server": "node --env-file-if-exists=.env --watch server/index.js",
     "dev:client": "npm run dev --prefix client",
     "build": "npm run build --prefix client",
     "start": "node --env-file-if-exists=.env server/index.js",
-    "test": "node --test",
-    "test:api": "node --test server/orders.test.js"
+    "test": "node --experimental-vm-modules ./node_modules/jest/bin/jest.js --runInBand",
+    "test:api": "npm test -- --runTestsByPath server/orders.test.js",
+    "lint": "eslint server"
   },
   "engines": {
-    "node": ">=20.6"
+    "node": ">=20.19"
   },
   "devDependencies": {
-    "concurrently": "^9.2.1"
+    "@eslint/js": "^10.0.1",
+    "concurrently": "^9.2.1",
+    "eslint": "^10.16.0",
+    "globals": "^17.15.0",
+    "jest": "^30.5.2",
+    "supertest": "^7.3.2"
+  },
+  "dependencies": {
+    "express": "^5.3.0",
+    "mongoose": "^9.13.2",
+    "pg": "^8.23.1"
   }
 }

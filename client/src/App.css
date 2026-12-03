@@ -97,6 +97,111 @@ h1 {
   font-size: 20px;
 }
 
+.create-button {
+  padding: 11px 16px;
+  border: 0;
+  border-radius: 8px;
+  color: #fff;
+  background: #2356d8;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.create-button:hover:not(:disabled) {
+  background: #1948bd;
+}
+
+.create-button:disabled {
+  opacity: 0.65;
+  cursor: wait;
+}
+
+.create-form {
+  margin: 0 0 24px;
+  padding: 24px;
+  border: 1px solid #e4e8ef;
+  border-radius: 12px;
+  background: #fff;
+  box-shadow: 0 8px 24px rgb(26 44 79 / 4%);
+}
+
+.create-form h2 {
+  margin: 0 0 20px;
+  color: #17233c;
+  font-size: 18px;
+}
+
+.form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.form-grid label {
+  display: grid;
+  gap: 7px;
+  color: #52617a;
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.form-grid input {
+  width: 100%;
+  min-width: 0;
+  padding: 10px 11px;
+  border: 1px solid #dce2eb;
+  border-radius: 7px;
+  color: #263650;
+  background: #fff;
+  font: inherit;
+  font-size: 14px;
+}
+
+.form-grid input:focus {
+  border-color: #6a8ce5;
+  outline: 3px solid rgb(35 86 216 / 12%);
+}
+
+.form-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 20px;
+}
+
+.pagination {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 14px;
+  margin-top: 18px;
+  color: #718096;
+  font-size: 13px;
+}
+
+.pagination button {
+  padding: 8px 12px;
+  border: 1px solid #dce2eb;
+  border-radius: 7px;
+  color: #394960;
+  background: #fff;
+  font: inherit;
+  cursor: pointer;
+}
+
+.pagination button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.create-order-container {
+  /* display: flex;
+  flex-direction: column; */
+  gap: 20px;
+  padding-bottom: 20px;
+  /* margin-bottom: 20px; */
+}
+
 .table-card,
 .detail-card {
   overflow: hidden;
@@ -194,6 +299,12 @@ td {
   border-color: #f3c7c7;
   color: #a82b2b;
   background: #fff7f7;
+}
+
+.message.success {
+  border-color: #bce7d2;
+  color: #176b48;
+  background: #f1fbf6;
 }
 
 .back-button {
@@ -301,6 +412,19 @@ td {
 
   .page-heading {
     align-items: flex-start;
+    flex-wrap: wrap;
+  }
+
+  .page-heading > div:first-child {
+    flex: 1 1 100%;
+  }
+
+  .form-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .create-form {
+    padding: 20px;
   }
 
   .order-count {

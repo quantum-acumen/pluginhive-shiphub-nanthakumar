@@ -1,0 +1,13 @@
+.git
+.gitignore
+.env
+.env.*
+!.env.example
+client/.env
+client/.env.*
+!client/.env.example
+node_modules
+client/node_modules
+client/dist
+npm-debug.log*
+*.log

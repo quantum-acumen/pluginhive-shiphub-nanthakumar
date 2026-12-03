@@ -1,82 +1,280 @@
-import assert from 'node:assert/strict'
-import { after, before, test } from 'node:test'
-import { createAppServer } from './index.js'
+import { jest } from '@jest/globals'
+import request from 'supertest'
+import { createApp } from './app.js'
+import { HttpError } from './errors.js'
+import * as orderService from './services/orderService.js'
 
-let server
-let baseUrl
+const order = {
+  id: '65f1a2b3c4d5e6f7890a1234',
+  orderNumber: 'SH-2026-ABC12345',
+  customerName: 'Acme Goods',
+  origin: 'Austin, TX',
+  destination: 'Dallas, TX',
+  status: 'Pending',
+  shipmentDate: '2026-12-10',
+  estimatedDelivery: '2026-12-12',
+  packageCount: 3,
+  weightKg: 12.5,
+  createdAt: '2026-12-03T08:00:00.000Z',
+}
 
-before(async () => {
-  server = createAppServer()
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
-  baseUrl = `http://127.0.0.1:${server.address().port}`
-})
-
-after(async () => {
-  await new Promise((resolve, reject) => {
-    server.close((error) => (error ? reject(error) : resolve()))
-  })
-})
-
-test('GET /orders returns the sample shipping orders', async () => {
-  const response = await fetch(`${baseUrl}/orders`)
-  const body = await response.json()
-
-  assert.equal(response.status, 200)
-  assert.equal(body.length, 3)
-  assert.equal(body[0].orderNumber, 'SH-2026-001')
-})
-
-test('GET /orders/:id returns one order or a not-found error', async () => {
-  const found = await fetch(`${baseUrl}/orders/shp-1001`)
-  const order = await found.json()
-  const missing = await fetch(`${baseUrl}/orders/not-a-shipment`)
-
-  assert.equal(found.status, 200)
-  assert.equal(order.customerName, 'Northstar Outfitters')
-  assert.equal(missing.status, 404)
-  assert.deepEqual(await missing.json(), { error: 'Order not found.' })
-})
-
-test('POST /orders validates input and stores valid orders in memory', async () => {
-  const invalid = await fetch(`${baseUrl}/orders`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ customerName: '   ', packageCount: 0 }),
-  })
-  const created = await fetch(`${baseUrl}/orders`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      customerName: ' Acme Goods ',
-      origin: ' Austin, TX ',
-      destination: 'Dallas, TX',
-      shipmentDate: '2026-12-10',
-      estimatedDelivery: '2026-12-12',
-      packageCount: 3,
-      weightKg: 12.5,
+function createTestApp(overrides = {}) {
+  const service = {
+    listOrders: async () => ({
+      data: [order],
+      pagination: { page: 1, pageSize: 10, totalRecords: 1, totalPages: 1 },
     }),
-  })
-  const newOrder = await created.json()
-  const stored = await fetch(`${baseUrl}/orders/${newOrder.id}`)
+    getOrder: async () => order,
+    createOrder: async () => ({ order, replayed: false }),
+    ...overrides,
+  }
+  const referenceService = {
+    listSellers: async () => [],
+    getSeller: async () => ({}),
+    createSeller: async () => ({}),
+    updateSeller: async () => ({}),
+    deleteSeller: async () => {},
+    listCarriers: async () => [],
+    getCarrier: async () => ({}),
+    createCarrier: async () => ({}),
+    updateCarrier: async () => ({}),
+    deleteCarrier: async () => {},
+  }
+  return createApp({ orderService: service, referenceService })
+}
 
-  assert.equal(invalid.status, 400)
-  assert.equal((await invalid.json()).error, 'Order details are invalid.')
-  assert.equal(created.status, 201)
-  assert.equal(newOrder.customerName, 'Acme Goods')
-  assert.equal(newOrder.status, 'Pending')
-  assert.equal(stored.status, 200)
-  assert.equal((await stored.json()).id, newOrder.id)
+describe('versioned order API', () => {
+  test('returns paginated order results', async () => {
+    const response = await request(createTestApp()).get('/api/v1/orders?page=1&pageSize=10')
+
+    expect(response.status).toBe(200)
+    expect(response.body).toEqual({
+      data: [order],
+      pagination: { page: 1, pageSize: 10, totalRecords: 1, totalPages: 1 },
+    })
+  })
+
+  test('creates an order and accepts idempotency keys', async () => {
+    const createOrder = jest.fn(async (_body, key) => ({
+      order,
+      replayed: key === 'same-request' && createOrder.mock.calls.length > 1,
+    }))
+    const app = createTestApp({ createOrder })
+
+    const first = await request(app)
+      .post('/api/v1/orders')
+      .set('Idempotency-Key', 'same-request')
+      .send({ customerName: 'Acme Goods' })
+    const replay = await request(app)
+      .post('/api/v1/orders')
+      .set('Idempotency-Key', 'same-request')
+      .send({ customerName: 'Acme Goods' })
+    expect(first.status).toBe(201)
+    expect(first.body.id).toBe(order.id)
+    expect(first.headers['idempotency-replayed']).toBe('false')
+    expect(replay.status).toBe(200)
+    expect(replay.headers['idempotency-replayed']).toBe('true')
+    expect(createOrder).toHaveBeenCalledWith(
+      { customerName: 'Acme Goods' },
+      'same-request',
+    )
+  })
+
+  test('uses the consistent error response for invalid requests and missing orders', async () => {
+    const app = createTestApp({
+      createOrder: async () => {
+        throw new HttpError(400, 'VALIDATION_ERROR', 'Order details are invalid.', [
+          'customerName is required.',
+        ])
+      },
+      getOrder: async (id) => {
+        if (!/^[\da-f]{24}$/i.test(id)) {
+          throw new HttpError(400, 'INVALID_ORDER_ID', 'Order ID must be a valid identifier.')
+        }
+        throw new HttpError(404, 'NOT_FOUND', 'Order not found.')
+      },
+    })
+
+    const invalid = await request(app).post('/api/v1/orders').send({})
+    const missing = await request(app).get('/api/v1/orders/65f1a2b3c4d5e6f7890a1234')
+    const badId = await request(app).get('/api/v1/orders/not-an-id')
+
+    expect(invalid.status).toBe(400)
+    expect(invalid.body.error.code).toBe('VALIDATION_ERROR')
+    expect(missing.status).toBe(404)
+    expect(missing.body.error.message).toBe('Order not found.')
+    expect(badId.status).toBe(400)
+    expect(badId.body.error.code).toBe('INVALID_ORDER_ID')
+  })
+
+  test('returns a consistent error response for unexpected failures', async () => {
+    const originalError = console.error
+    console.error = jest.fn()
+    try {
+      const app = createTestApp({
+        listOrders: async () => {
+          throw new Error('database connection detail')
+        },
+      })
+      const response = await request(app).get('/api/v1/orders')
+      expect(response.status).toBe(500)
+      expect(response.body).toEqual({
+        error: {
+          code: 'INTERNAL_ERROR',
+          message: 'An unexpected error occurred.',
+        },
+      })
+      expect(response.text).not.toContain('database connection detail')
+    } finally {
+      console.error = originalError
+    }
+  })
+
+  test('returns 503 when a database connection is unavailable', async () => {
+    const app = createTestApp({
+      listOrders: async () => {
+        const error = new Error('database server selection timed out')
+        error.name = 'MongoServerSelectionError'
+        throw error
+      },
+    })
+    const response = await request(app).get('/api/v1/orders')
+
+    expect(response.status).toBe(503)
+    expect(response.body.error.code).toBe('DATABASE_UNAVAILABLE')
+  })
+
+  test('returns a consistent error for malformed JSON', async () => {
+    const response = await request(createTestApp())
+      .post('/api/v1/orders')
+      .set('Content-Type', 'application/json')
+      .send('{"broken":')
+
+    expect(response.status).toBe(400)
+    expect(response.body.error.code).toBe('INVALID_JSON')
+  })
 })
 
-test('POST /orders rejects malformed JSON', async () => {
-  const response = await fetch(`${baseUrl}/orders`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: '{"customerName":',
+describe('order service', () => {
+  const input = {
+    customerName: ' Acme Goods ',
+    origin: ' Austin, TX ',
+    destination: 'Dallas, TX',
+    shipmentDate: '2026-12-10',
+    estimatedDelivery: '2026-12-12',
+    packageCount: 3,
+    weightKg: 12.5,
+  }
+
+  function fakeRepository() {
+    const orders = []
+    return {
+      orders,
+      listPage: async () => ({ orders, totalRecords: orders.length }),
+      findById: async (id) => orders.find((item) => String(item._id) === id) ?? null,
+      findByIdempotencyKey: async (key) =>
+        orders.find((item) => item.idempotencyKey === key) ?? null,
+      create: async (data) => {
+        const orderDocument = {
+          _id: '65f1a2b3c4d5e6f7890a1234',
+          orderNumber: 'SH-2026-ABC12345',
+          status: 'Pending',
+          createdAt: new Date('2026-12-03T08:00:00.000Z'),
+          ...data,
+        }
+        orders.push(orderDocument)
+        return orderDocument
+      },
+    }
+  }
+
+  test('validates input and rejects invalid shipment dates and values', async () => {
+    const repository = fakeRepository()
+
+    await expect(
+      orderService.createOrder({ ...input, packageCount: 0 }, undefined, repository),
+    ).rejects.toMatchObject({ status: 400, code: 'VALIDATION_ERROR' })
+    await expect(
+      orderService.createOrder({ ...input, status: 'Delivered' }, undefined, repository),
+    ).rejects.toMatchObject({ status: 400, code: 'VALIDATION_ERROR' })
+    await expect(
+      orderService.createOrder(
+        { ...input, estimatedDelivery: '2026-12-09' },
+        undefined,
+        repository,
+      ),
+    ).rejects.toMatchObject({ status: 400, code: 'VALIDATION_ERROR' })
+    expect(repository.orders).toHaveLength(0)
   })
 
-  assert.equal(response.status, 400)
-  assert.deepEqual(await response.json(), {
-    error: 'Request body must contain valid JSON.',
+  test('returns the original order for duplicate idempotency keys', async () => {
+    const repository = fakeRepository()
+
+    const created = await orderService.createOrder(input, 'create-123', repository)
+    const replayed = await orderService.createOrder(input, 'create-123', repository)
+
+    expect(created.replayed).toBe(false)
+    expect(replayed.replayed).toBe(true)
+    expect(replayed.order.id).toBe(created.order.id)
+    expect(repository.orders).toHaveLength(1)
+  })
+
+  test('rejects reusing an idempotency key with different content', async () => {
+    const repository = fakeRepository()
+    await orderService.createOrder(input, 'create-456', repository)
+
+    await expect(
+      orderService.createOrder(
+        { ...input, destination: 'Houston, TX' },
+        'create-456',
+        repository,
+      ),
+    ).rejects.toMatchObject({ status: 409, code: 'IDEMPOTENCY_CONFLICT' })
+  })
+
+  test('handles simultaneous creates with the same idempotency key', async () => {
+    const repository = fakeRepository()
+    const create = repository.create
+    repository.create = async (data) => {
+      if (repository.orders.some((item) => item.idempotencyKey === data.idempotencyKey)) {
+        const error = new Error('duplicate key')
+        error.code = 11000
+        throw error
+      }
+      return create(data)
+    }
+
+    const results = await Promise.all([
+      orderService.createOrder(input, 'concurrent-123', repository),
+      orderService.createOrder(input, 'concurrent-123', repository),
+    ])
+
+    expect(results.map((result) => result.replayed).sort()).toEqual([false, true])
+    expect(repository.orders).toHaveLength(1)
+  })
+
+  test('validates order identifiers and reports missing records', async () => {
+    const repository = fakeRepository()
+    await expect(orderService.getOrder('not-valid', repository)).rejects.toMatchObject({
+      status: 400,
+      code: 'INVALID_ORDER_ID',
+    })
+    await expect(
+      orderService.getOrder('65f1a2b3c4d5e6f7890a1234', repository),
+    ).rejects.toMatchObject({ status: 404, code: 'NOT_FOUND' })
+  })
+
+  test('enforces pagination defaults and maximum page size', async () => {
+    const repository = fakeRepository()
+    const result = await orderService.listOrders({}, repository)
+    expect(result.pagination).toEqual({
+      page: 1,
+      pageSize: 10,
+      totalRecords: 0,
+      totalPages: 0,
+    })
+    await expect(
+      orderService.listOrders({ pageSize: '101' }, repository),
+    ).rejects.toMatchObject({ status: 400, code: 'INVALID_PAGINATION' })
   })
 })
