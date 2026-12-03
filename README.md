@@ -46,6 +46,8 @@ docker compose exec postgres psql -U shiphub -d shiphub \
   -c "ALTER ROLE shiphub WITH PASSWORD 'your-local-password';"
 ```
 
+The client has Orders, Sellers, and Carriers sections. Sellers and carriers can be added, edited, and removed from the client; seller records can also reference a preferred carrier. This is an administrative interface, not separate seller workspaces: orders are currently shared and are not assigned to a seller.
+
 Then update the password in `DATABASE_URL` in `.env` to the same value and restart the API.
 
 ## REST API
@@ -66,9 +68,10 @@ All API routes use the `/api/v1` prefix. JSON errors have a consistent shape:
 
 | Method | Path | Description |
 | --- | --- | --- |
-| `GET` | `/api/v1/orders?page=1&pageSize=10` | Paginated order list |
+| `GET` | `/api/v1/orders?page=1&pageSize=10&customerName=Acme` | Paginated orders; customer search is optional and case-insensitive |
 | `POST` | `/api/v1/orders` | Create an order |
 | `GET` | `/api/v1/orders/:id` | Get one order |
+| `PATCH` | `/api/v1/orders/:id/status` | Update status to `Pending`, `In Transit`, or `Delivered` |
 
 `page` defaults to `1`; `pageSize` defaults to `10` and is limited to `100`. The list response includes order records and page totals:
 
@@ -83,6 +86,16 @@ All API routes use the `/api/v1` prefix. JSON errors have a consistent shape:
   }
 }
 ```
+
+Search with `customerName` to find partial customer-name matches. The search is case-insensitive and keeps the same pagination metadata. Update an order's status with:
+
+```sh
+curl -X PATCH http://localhost:4000/api/v1/orders/ORDER_ID/status \
+  -H 'Content-Type: application/json' \
+  -d '{"status":"In Transit"}'
+```
+
+Only the three listed statuses are accepted; invalid order IDs or status values return `400`, and an order that does not exist returns `404`.
 
 Create an order with an idempotency key. Repeating the same request with the same key returns the original order (`200` rather than `201`); reusing the key with different order details returns `409`.
 
@@ -146,7 +159,7 @@ npm run lint
 npm run build
 ```
 
-Jest tests cover order API responses, validation, pagination, invalid/missing IDs, idempotency/replay conflicts, PostgreSQL resource operations, and unexpected error handling. The tests use fake repositories and do not require running databases. Docker Compose can be used to smoke-test the live database connections and API:
+Jest tests cover order API responses, customer search, status updates, validation, pagination, invalid/missing IDs, idempotency/replay conflicts, PostgreSQL resource operations, and unexpected error handling. The tests use fake repositories and do not require running databases. Docker Compose can be used to smoke-test the live database connections and API:
 
 ```sh
 curl http://localhost:4000/health

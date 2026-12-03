@@ -1,4 +1,5 @@
-export type OrderStatus = 'Pending' | 'In Transit' | 'Delivered'
+export const ORDER_STATUSES = ['Pending', 'In Transit', 'Delivered'] as const
+export type OrderStatus = (typeof ORDER_STATUSES)[number]
 
 export interface ShippingOrder {
   id: string

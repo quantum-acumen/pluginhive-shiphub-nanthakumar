@@ -8,6 +8,11 @@ export function createOrderController(service) {
     get: asyncHandler(async (request, response) => {
       response.json(await service.getOrder(request.params.id))
     }),
+    updateStatus: asyncHandler(async (request, response) => {
+      response.json(
+        await service.updateOrderStatus(request.params.id, request.body),
+      )
+    }),
     create: asyncHandler(async (request, response) => {
       const result = await service.createOrder(
         request.body,

@@ -1,32 +1,9 @@
-import type { CreateOrderInput, ShippingOrder } from '../types/order'
-
-const configuredApiBaseUrl = import.meta.env.VITE_API_BASE_URL ?? ''
-const apiBaseUrl = configuredApiBaseUrl
-  .replace(/\/api\/v1\/?$/, '')
-  .replace(/\/+$/, '')
-
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(`${apiBaseUrl}${path}`, {
-    ...init,
-    headers: {
-      ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
-      ...init?.headers,
-    },
-  })
-
-  if (!response.ok) {
-    const body = (await response.json().catch(() => null)) as
-      | { error?: string | { message?: string } }
-      | null
-    const message =
-      typeof body?.error === 'string'
-        ? body.error
-        : body?.error?.message
-    throw new Error(message ?? `Request failed (${response.status})`)
-  }
-
-  return (await response.json()) as T
-}
+import type {
+  CreateOrderInput,
+  OrderStatus,
+  ShippingOrder,
+} from '../types/order'
+import { request } from './request'
 
 export interface OrderPage {
   data: ShippingOrder[]
@@ -38,10 +15,17 @@ export interface OrderPage {
   }
 }
 
-export function getOrders(page = 1, pageSize = 10): Promise<OrderPage> {
-  return request<OrderPage>(
-    `/api/v1/orders?page=${page}&pageSize=${pageSize}`,
-  )
+export function getOrders(
+  page = 1,
+  pageSize = 10,
+  customerName = '',
+): Promise<OrderPage> {
+  const query = new URLSearchParams({
+    page: String(page),
+    pageSize: String(pageSize),
+  })
+  if (customerName.trim()) query.set('customerName', customerName.trim())
+  return request<OrderPage>(`/api/v1/orders?${query}`)
 }
 
 export function getOrder(id: string): Promise<ShippingOrder> {
@@ -57,4 +41,17 @@ export function createOrder(
     body: JSON.stringify(input),
     headers: { 'Idempotency-Key': idempotencyKey },
   })
+}
+
+export function updateOrderStatus(
+  id: string,
+  status: OrderStatus,
+): Promise<ShippingOrder> {
+  return request<ShippingOrder>(
+    `/api/v1/orders/${encodeURIComponent(id)}/status`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify({ status }),
+    },
+  )
 }

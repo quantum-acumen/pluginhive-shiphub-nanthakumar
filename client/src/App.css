@@ -42,6 +42,31 @@
   font-size: 13px;
 }
 
+.primary-nav {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: auto;
+  margin-right: 28px;
+}
+
+.primary-nav button {
+  padding: 8px 11px;
+  border: 0;
+  border-radius: 7px;
+  color: #66748a;
+  background: transparent;
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.primary-nav button:hover,
+.primary-nav button.active {
+  color: #2356d8;
+  background: #eef3ff;
+}
+
 .page-content {
   width: min(1120px, calc(100% - 40px));
   margin: 0 auto;
@@ -147,7 +172,8 @@ h1 {
   font-weight: 650;
 }
 
-.form-grid input {
+.form-grid input,
+.form-grid select {
   width: 100%;
   min-width: 0;
   padding: 10px 11px;
@@ -159,13 +185,76 @@ h1 {
   font-size: 14px;
 }
 
-.form-grid input:focus {
+.form-grid input:focus,
+.form-grid select:focus {
   border-color: #6a8ce5;
   outline: 3px solid rgb(35 86 216 / 12%);
 }
 
+.reference-note {
+  margin: -12px 0 22px;
+  color: #718096;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.reference-layout {
+  display: grid;
+  gap: 30px;
+}
+
+.reference-list-heading {
+  margin: 0 0 12px;
+  color: #263650;
+  font-size: 17px;
+}
+
+.reference-secondary {
+  display: block;
+  margin-top: 5px;
+  color: #7d8798;
+  font-size: 12px;
+}
+
+.reference-actions {
+  display: flex;
+  gap: 7px;
+}
+
+.secondary-button,
+.danger-button {
+  padding: 7px 10px;
+  border: 1px solid #dce2eb;
+  border-radius: 7px;
+  color: #394960;
+  background: #fff;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.secondary-button:hover:not(:disabled) {
+  background: #f7f9fc;
+}
+
+.danger-button {
+  border-color: #f0d1d1;
+  color: #a82b2b;
+}
+
+.danger-button:hover {
+  background: #fff7f7;
+}
+
+.secondary-button:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
 .form-actions {
   display: flex;
+  align-items: center;
+  gap: 8px;
   justify-content: flex-end;
   margin-top: 20px;
 }
@@ -194,12 +283,52 @@ h1 {
   opacity: 0.5;
   cursor: default;
 }
-.create-order-container {
-  /* display: flex;
-  flex-direction: column; */
+.orders-toolbar {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
   gap: 20px;
-  padding-bottom: 20px;
-  /* margin-bottom: 20px; */
+  margin-bottom: 20px;
+}
+
+.order-search {
+  display: grid;
+  flex: 1;
+  gap: 7px;
+  max-width: 560px;
+}
+
+.order-search label {
+  color: #52617a;
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.search-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.search-controls input {
+  width: min(100%, 340px);
+  min-width: 0;
+  padding: 10px 11px;
+  border: 1px solid #dce2eb;
+  border-radius: 7px;
+  color: #263650;
+  background: #fff;
+  font: inherit;
+  font-size: 14px;
+}
+
+.search-controls input:focus {
+  border-color: #6a8ce5;
+  outline: 3px solid rgb(35 86 216 / 12%);
+}
+
+.create-order-container {
+  padding-bottom: 0;
 }
 
 .table-card,
@@ -269,6 +398,22 @@ td {
   border-radius: 999px;
   font-size: 11px;
   font-weight: 700;
+}
+
+.status-select {
+  max-width: 125px;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: 999px;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.status-select:disabled {
+  opacity: 0.65;
+  cursor: wait;
 }
 
 .status-pending {
@@ -399,11 +544,23 @@ td {
 
 @media (max-width: 640px) {
   .topbar {
-    height: 60px;
+    height: auto;
+    min-height: 60px;
+    flex-wrap: wrap;
+    gap: 10px 16px;
+    padding-top: 10px;
+    padding-bottom: 10px;
+  }
+
+  .primary-nav {
+    order: 3;
+    width: 100%;
+    justify-content: center;
+    margin: 0;
   }
 
   .topbar-caption {
-    font-size: 11px;
+    display: none;
   }
 
   .page-content {
@@ -423,8 +580,26 @@ td {
     grid-template-columns: 1fr;
   }
 
+  .orders-toolbar {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .search-controls {
+    flex-wrap: wrap;
+  }
+
+  .search-controls input {
+    flex-basis: 100%;
+    width: 100%;
+  }
+
   .create-form {
     padding: 20px;
+  }
+
+  .reference-actions {
+    flex-wrap: wrap;
   }
 
   .order-count {

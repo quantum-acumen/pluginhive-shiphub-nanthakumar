@@ -3,14 +3,16 @@ import mongoose from 'mongoose'
 import { HttpError, notFound } from '../errors.js'
 import { orderRepository } from '../repositories/orderRepository.js'
 
-const stringFields = ['customerName', 'origin', 'destination']
+const stringFields = ['customerName', 'origin', 'destination'];
+
 const orderFields = new Set([
   ...stringFields,
   'shipmentDate',
   'estimatedDelivery',
   'packageCount',
   'weightKg',
-])
+]);
+const orderStatuses = new Set(['Pending', 'In Transit', 'Delivered']);
 
 function isValidDate(value) {
   if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false
@@ -126,6 +128,7 @@ function replayResult(order, hash) {
 export async function listOrders(query, repository = orderRepository) {
   const page = query.page === undefined ? 1 : Number(query.page)
   const pageSize = query.pageSize === undefined ? 10 : Number(query.pageSize)
+  let customerName = ''
   if (!Number.isInteger(page) || page < 1) {
     throw new HttpError(400, 'INVALID_PAGINATION', 'page must be a positive integer.')
   }
@@ -136,10 +139,21 @@ export async function listOrders(query, repository = orderRepository) {
       'pageSize must be an integer between 1 and 100.',
     )
   }
+  if (query.customerName !== undefined) {
+    if (typeof query.customerName !== 'string' || query.customerName.length > 120) {
+      throw new HttpError(
+        400,
+        'INVALID_SEARCH',
+        'customerName search must be a string of at most 120 characters.',
+      )
+    }
+    customerName = query.customerName.trim()
+  }
 
   const { orders, totalRecords } = await repository.listPage(
     (page - 1) * pageSize,
     pageSize,
+    customerName,
   )
   return {
     data: orders.map(toOrderResponse),
@@ -157,6 +171,39 @@ export async function getOrder(id, repository = orderRepository) {
     throw new HttpError(400, 'INVALID_ORDER_ID', 'Order ID must be a valid identifier.')
   }
   const order = await repository.findById(id)
+  if (!order) throw notFound('Order')
+  return toOrderResponse(order)
+}
+
+function validateOrderStatusInput(input) {
+  if (input === null || typeof input !== 'object' || Array.isArray(input)) {
+    throw new HttpError(400, 'INVALID_REQUEST', 'Request body must be a JSON object.')
+  }
+
+  const errors = []
+  const unknownFields = Object.keys(input).filter((field) => field !== 'status')
+  if (unknownFields.length) {
+    errors.push(`Unsupported fields: ${unknownFields.join(', ')}.`)
+  }
+  if (!orderStatuses.has(input.status)) {
+    errors.push('status must be Pending, In Transit, or Delivered.')
+  }
+  if (errors.length) {
+    throw new HttpError(400, 'VALIDATION_ERROR', 'Order status is invalid.', errors)
+  }
+  return input.status
+}
+
+export async function updateOrderStatus(
+  id,
+  input,
+  repository = orderRepository,
+) {
+  if (!mongoose.isObjectIdOrHexString(id)) {
+    throw new HttpError(400, 'INVALID_ORDER_ID', 'Order ID must be a valid identifier.')
+  }
+  const status = validateOrderStatusInput(input)
+  const order = await repository.updateStatus(id, status)
   if (!order) throw notFound('Order')
   return toOrderResponse(order)
 }

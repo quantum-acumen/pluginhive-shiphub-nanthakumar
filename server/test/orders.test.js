@@ -1,8 +1,8 @@
 import { jest } from '@jest/globals'
 import request from 'supertest'
-import { createApp } from './app.js'
-import { HttpError } from './errors.js'
-import * as orderService from './services/orderService.js'
+import { createApp } from '../app.js'
+import { HttpError } from '../errors.js'
+import * as orderService from '../services/orderService.js'
 
 const order = {
   id: '65f1a2b3c4d5e6f7890a1234',
@@ -25,6 +25,7 @@ function createTestApp(overrides = {}) {
       pagination: { page: 1, pageSize: 10, totalRecords: 1, totalPages: 1 },
     }),
     getOrder: async () => order,
+    updateOrderStatus: async (_id, input) => ({ ...order, status: input.status }),
     createOrder: async () => ({ order, replayed: false }),
     ...overrides,
   }
@@ -51,6 +52,34 @@ describe('versioned order API', () => {
     expect(response.body).toEqual({
       data: [order],
       pagination: { page: 1, pageSize: 10, totalRecords: 1, totalPages: 1 },
+    })
+  })
+
+  test('passes customer search through to the order listing service', async () => {
+    const listOrders = jest.fn(async () => ({
+      data: [order],
+      pagination: { page: 1, pageSize: 10, totalRecords: 1, totalPages: 1 },
+    }))
+    const response = await request(createTestApp({ listOrders }))
+      .get('/api/v1/orders?customerName=Acme')
+
+    expect(response.status).toBe(200)
+    expect(listOrders).toHaveBeenCalledWith({ customerName: 'Acme' })
+  })
+
+  test('updates an order status through the status endpoint', async () => {
+    const updateOrderStatus = jest.fn(async (_id, input) => ({
+      ...order,
+      status: input.status,
+    }))
+    const response = await request(createTestApp({ updateOrderStatus }))
+      .patch(`/api/v1/orders/${order.id}/status`)
+      .send({ status: 'In Transit' })
+
+    expect(response.status).toBe(200)
+    expect(response.body.status).toBe('In Transit')
+    expect(updateOrderStatus).toHaveBeenCalledWith(order.id, {
+      status: 'In Transit',
     })
   })
 
@@ -172,6 +201,12 @@ describe('order service', () => {
       orders,
       listPage: async () => ({ orders, totalRecords: orders.length }),
       findById: async (id) => orders.find((item) => String(item._id) === id) ?? null,
+      updateStatus: async (id, status) => {
+        const existing = orders.find((item) => String(item._id) === id)
+        if (!existing) return null
+        existing.status = status
+        return existing
+      },
       findByIdempotencyKey: async (key) =>
         orders.find((item) => item.idempotencyKey === key) ?? null,
       create: async (data) => {
@@ -276,5 +311,53 @@ describe('order service', () => {
     await expect(
       orderService.listOrders({ pageSize: '101' }, repository),
     ).rejects.toMatchObject({ status: 400, code: 'INVALID_PAGINATION' })
+  })
+
+  test('trims and validates customer search before listing matching orders', async () => {
+    const listPage = jest.fn(async () => ({ orders: [], totalRecords: 0 }))
+    const repository = { listPage }
+
+    await orderService.listOrders({ customerName: '  Acme  ' }, repository)
+
+    expect(listPage).toHaveBeenCalledWith(0, 10, 'Acme')
+    await expect(
+      orderService.listOrders({ customerName: ['Acme'] }, repository),
+    ).rejects.toMatchObject({ status: 400, code: 'INVALID_SEARCH' })
+    await expect(
+      orderService.listOrders({ customerName: 'a'.repeat(121) }, repository),
+    ).rejects.toMatchObject({ status: 400, code: 'INVALID_SEARCH' })
+  })
+
+  test('updates valid statuses and rejects invalid or missing orders', async () => {
+    const repository = fakeRepository()
+    const created = await orderService.createOrder(input, undefined, repository)
+    const updated = await orderService.updateOrderStatus(
+      created.order.id,
+      { status: 'In Transit' },
+      repository,
+    )
+
+    expect(updated.status).toBe('In Transit')
+    await expect(
+      orderService.updateOrderStatus(
+        created.order.id,
+        { status: 'On the way' },
+        repository,
+      ),
+    ).rejects.toMatchObject({ status: 400, code: 'VALIDATION_ERROR' })
+    await expect(
+      orderService.updateOrderStatus(
+        'not-an-id',
+        { status: 'Delivered' },
+        repository,
+      ),
+    ).rejects.toMatchObject({ status: 400, code: 'INVALID_ORDER_ID' })
+    await expect(
+      orderService.updateOrderStatus(
+        '65f1a2b3c4d5e6f7890a9999',
+        { status: 'Delivered' },
+        repository,
+      ),
+    ).rejects.toMatchObject({ status: 404, code: 'NOT_FOUND' })
   })
 })
