@@ -1,0 +1,21 @@
+{
+  "name": "shiphub-shipping-management",
+  "version": "1.0.0",
+  "private": true,
+  "description": "A lightweight shipping order management application",
+  "scripts": {
+    "dev": "concurrently -k -n api,web \"npm:dev:server\" \"npm:dev:client\"",
+    "dev:server": "node --env-file-if-exists=.env --watch server/index.js",
+    "dev:client": "npm run dev --prefix client",
+    "build": "npm run build --prefix client",
+    "start": "node --env-file-if-exists=.env server/index.js",
+    "test": "node --test",
+    "test:api": "node --test server/orders.test.js"
+  },
+  "engines": {
+    "node": ">=20.6"
+  },
+  "devDependencies": {
+    "concurrently": "^9.2.1"
+  }
+}
