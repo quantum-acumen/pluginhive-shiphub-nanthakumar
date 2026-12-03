@@ -4,33 +4,13 @@ import { fileURLToPath } from 'node:url'
 import { createApp } from './app.js'
 import { connectMongo, disconnectMongo } from './db/mongo.js'
 import { createPostgresPool, initializePostgres } from './db/postgres.js'
+import { connectWithRetry } from './db/retry.js'
 import { createReferenceRepository } from './repositories/referenceRepository.js'
 import { createReferenceService } from './services/referenceService.js'
 import * as orderService from './services/orderService.js'
 
 const port = Number(process.env.PORT ?? 4000)
 const host = process.env.HOST ?? '0.0.0.0'
-
-const pause = (milliseconds) =>
-  new Promise((resolve) => setTimeout(resolve, milliseconds))
-
-async function connectWithRetry(connect, label) {
-  let lastError
-  for (let attempt = 1; attempt <= 12; attempt += 1) {
-    try {
-      await connect()
-      console.info(`${label} database connected.`)
-      return
-    } catch (error) {
-      lastError = error
-      console.error(
-        `${label} database connection attempt ${attempt}/12 failed: ${error.message}`,
-      )
-      if (attempt < 12) await pause(1500)
-    }
-  }
-  throw lastError
-}
 
 export async function startServer() {
   if (!process.env.MONGODB_URI) throw new Error('MONGODB_URI is required.')

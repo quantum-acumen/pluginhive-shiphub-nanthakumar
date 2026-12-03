@@ -33,11 +33,20 @@ npm ci
 npm ci --prefix client
 cp .env.example .env
 cp client/.env.example client/.env
-docker compose up -d mongo postgres
+docker compose -f docker-compose.yml -f docker-compose.local.yml up -d mongo postgres
 npm run dev
 ```
 
 The API listens on `http://localhost:4000`; Vite runs on `http://localhost:5173` and proxies `/api/v1` to the API. `MONGODB_URI`, `DATABASE_URL`, `PORT`, `HOST`, and `CLIENT_ORIGIN` are read from the root `.env`. PostgreSQL tables are created idempotently at API startup.
+
+The local override publishes MongoDB and PostgreSQL only on loopback (`27018` and `5433`) so the host-run API can reach them. The normal `docker compose up --build` setup does not publish database ports. Keep the password in `DATABASE_URL` synchronized with `POSTGRES_PASSWORD`. PostgreSQL only applies `POSTGRES_PASSWORD` when its data volume is initialized; changing it later does not change the stored role password. To apply a new password to an existing local Compose database, run:
+
+```sh
+docker compose exec postgres psql -U shiphub -d shiphub \
+  -c "ALTER ROLE shiphub WITH PASSWORD 'your-local-password';"
+```
+
+Then update the password in `DATABASE_URL` in `.env` to the same value and restart the API.
 
 ## REST API
 
