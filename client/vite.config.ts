@@ -6,7 +6,7 @@ export default defineConfig({
   plugins: [react()],
   server: {
     proxy: {
-      '/orders': 'http://localhost:3000',
+      '/api/v1': 'http://localhost:4000',
     },
   },
 })

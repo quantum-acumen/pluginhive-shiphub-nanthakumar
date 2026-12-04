@@ -1,0 +1,8 @@
+services:
+  mongo:
+    ports:
+      - "127.0.0.1:${MONGO_LOCAL_PORT:-27018}:27017"
+
+  postgres:
+    ports:
+      - "127.0.0.1:${POSTGRES_LOCAL_PORT:-5433}:5432"

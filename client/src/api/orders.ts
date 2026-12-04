@@ -1,37 +1,57 @@
-import type { CreateOrderInput, ShippingOrder } from '../types/order'
+import type {
+  CreateOrderInput,
+  OrderStatus,
+  ShippingOrder,
+} from '../types/order'
+import { request } from './request'
 
-const apiBaseUrl = import.meta.env.VITE_API_BASE_URL ?? ''
-
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(`${apiBaseUrl}${path}`, {
-    ...init,
-    headers: {
-      ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
-      ...init?.headers,
-    },
-  })
-
-  if (!response.ok) {
-    const body = (await response.json().catch(() => null)) as
-      | { error?: string }
-      | null
-    throw new Error(body?.error ?? `Request failed (${response.status})`)
+export interface OrderPage {
+  data: ShippingOrder[]
+  pagination: {
+    page: number
+    pageSize: number
+    totalRecords: number
+    totalPages: number
   }
-
-  return (await response.json()) as T
 }
 
-export function getOrders(): Promise<ShippingOrder[]> {
-  return request<ShippingOrder[]>('/orders')
+export function getOrders(
+  page = 1,
+  pageSize = 10,
+  customerName = '',
+): Promise<OrderPage> {
+  const query = new URLSearchParams({
+    page: String(page),
+    pageSize: String(pageSize),
+  })
+  if (customerName.trim()) query.set('customerName', customerName.trim())
+  return request<OrderPage>(`/api/v1/orders?${query}`)
 }
 
 export function getOrder(id: string): Promise<ShippingOrder> {
-  return request<ShippingOrder>(`/orders/${encodeURIComponent(id)}`)
+  return request<ShippingOrder>(`/api/v1/orders/${encodeURIComponent(id)}`)
 }
 
-export function createOrder(input: CreateOrderInput): Promise<ShippingOrder> {
-  return request<ShippingOrder>('/orders', {
+export function createOrder(
+  input: CreateOrderInput,
+  idempotencyKey: string,
+): Promise<ShippingOrder> {
+  return request<ShippingOrder>('/api/v1/orders', {
     method: 'POST',
     body: JSON.stringify(input),
+    headers: { 'Idempotency-Key': idempotencyKey },
   })
+}
+
+export function updateOrderStatus(
+  id: string,
+  status: OrderStatus,
+): Promise<ShippingOrder> {
+  return request<ShippingOrder>(
+    `/api/v1/orders/${encodeURIComponent(id)}/status`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify({ status }),
+    },
+  )
 }
