@@ -6,7 +6,9 @@ import { connectMongo, disconnectMongo } from './db/mongo.js'
 import { createPostgresPool, initializePostgres } from './db/postgres.js'
 import { connectWithRetry } from './db/retry.js'
 import { createReferenceRepository } from './repositories/referenceRepository.js'
+import { userRepository } from './repositories/userRepository.js'
 import { createReferenceService } from './services/referenceService.js'
+import { createUserService } from './services/userService.js'
 import * as orderService from './services/orderService.js'
 
 const port = Number(process.env.PORT ?? 4000)
@@ -35,6 +37,7 @@ export async function startServer() {
   const app = createApp({
     orderService,
     referenceService: createReferenceService(createReferenceRepository(pool)),
+    userService: createUserService(userRepository),
   })
   const server = createServer(app)
   try {

@@ -52,7 +52,14 @@ function createTestApp(referenceService) {
     getOrder: async () => ({}),
     createOrder: async () => ({ order: {}, replayed: false }),
   }
-  return createApp({ orderService, referenceService })
+  const userService = {
+    listUsers: async () => ({ data: [], pagination: {} }),
+    getUser: async () => ({}),
+    createUser: async () => ({}),
+    updateUser: async () => ({}),
+    deleteUser: async () => true,
+  }
+  return createApp({ orderService, referenceService, userService })
 }
 
 test('seller and carrier APIs expose list and CRUD routes', async () => {

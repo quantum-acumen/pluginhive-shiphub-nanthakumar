@@ -41,7 +41,14 @@ function createTestApp(overrides = {}) {
     updateCarrier: async () => ({}),
     deleteCarrier: async () => {},
   }
-  return createApp({ orderService: service, referenceService })
+  const userService = {
+    listUsers: async () => ({ data: [], pagination: {} }),
+    getUser: async () => ({}),
+    createUser: async () => ({}),
+    updateUser: async () => ({}),
+    deleteUser: async () => true,
+  }
+  return createApp({ orderService: service, referenceService, userService })
 }
 
 describe('versioned order API', () => {
@@ -228,6 +235,9 @@ describe('order service', () => {
 
     await expect(
       orderService.createOrder({ ...input, packageCount: 0 }, undefined, repository),
+    ).rejects.toMatchObject({ status: 400, code: 'VALIDATION_ERROR' })
+    await expect(
+      orderService.createOrder({ ...input, weightKg: 0.005 }, undefined, repository),
     ).rejects.toMatchObject({ status: 400, code: 'VALIDATION_ERROR' })
     await expect(
       orderService.createOrder({ ...input, status: 'Delivered' }, undefined, repository),

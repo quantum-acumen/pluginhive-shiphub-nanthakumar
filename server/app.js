@@ -6,30 +6,40 @@ import { HttpError } from './errors.js'
 import { createOrdersRouter } from './routes/orders.js'
 import { createSellersRouter } from './routes/sellers.js'
 import { createCarriersRouter } from './routes/carriers.js'
+import { createGraphqlHandler } from './graphql/schema.js'
+import { createUsersRouter } from './routes/users.js'
 
 const projectDirectory = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
   '..',
 )
 
-export function createApp({ orderService, referenceService }) {
+export function createApp({ orderService, referenceService, userService }) {
   const app = express()
   const allowedOrigin = process.env.CLIENT_ORIGIN ?? 'http://localhost:5173'
 
   app.use((request, response, next) => {
     response.setHeader('Access-Control-Allow-Origin', allowedOrigin)
     response.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, DELETE, OPTIONS')
-    response.setHeader('Access-Control-Allow-Headers', 'Content-Type, Idempotency-Key')
+    response.setHeader(
+      'Access-Control-Allow-Headers',
+      'Content-Type, Idempotency-Key, Authorization',
+    )
     response.setHeader('Vary', 'Origin')
     if (request.method === 'OPTIONS') return response.status(204).end()
     next()
   })
   app.use(express.json({ limit: '1mb' }))
   app.get('/health', (_request, response) => response.json({ status: 'ok' }))
+  app.post(
+    '/graphql',
+    createGraphqlHandler({ orderService, referenceService, userService }),
+  )
 
   app.use('/api/v1/orders', createOrdersRouter(orderService))
   app.use('/api/v1/sellers', createSellersRouter(referenceService))
   app.use('/api/v1/carriers', createCarriersRouter(referenceService))
+  app.use('/api/v1/users', createUsersRouter(userService))
   app.use('/api/v1', (_request, _response, next) => {
     next(new HttpError(404, 'ENDPOINT_NOT_FOUND', 'API endpoint not found.'))
   })

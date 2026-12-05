@@ -11,6 +11,44 @@ import type { CreateOrderInput, OrderStatus, ShippingOrder } from './types/order
 import { ORDER_STATUSES } from './types/order'
 import './App.css'
 import { ToastContainer, toast } from 'react-toastify';
+import { ApiError } from './api/request'
+
+type OrderFieldErrors = Partial<Record<keyof CreateOrderInput, string>>
+
+function validateOrderForm(form: CreateOrderInput): OrderFieldErrors {
+  const errors: OrderFieldErrors = {}
+  for (const field of ['customerName', 'origin', 'destination'] as const) {
+    if (!form[field].trim()) errors[field] = 'This field is required.'
+  }
+  if (form.estimatedDelivery < form.shipmentDate) {
+    errors.estimatedDelivery = 'Delivery cannot be before the shipment date.'
+  }
+  if (!Number.isSafeInteger(form.packageCount) || form.packageCount < 1) {
+    errors.packageCount = 'Enter at least one package.'
+  }
+  if (!Number.isFinite(form.weightKg) || form.weightKg < 0.01) {
+    errors.weightKg = 'Enter a weight of at least 0.01 kg.'
+  }
+  return errors
+}
+
+function fieldErrorsFrom(details: string[] = []): OrderFieldErrors {
+  const fields: (keyof CreateOrderInput)[] = [
+    'customerName',
+    'origin',
+    'destination',
+    'shipmentDate',
+    'estimatedDelivery',
+    'packageCount',
+    'weightKg',
+  ]
+  return Object.fromEntries(
+    details.flatMap((detail) => {
+      const field = fields.find((name) => detail.startsWith(name))
+      return field ? [[field, detail]] : []
+    }),
+  )
+}
 
 function dateOffset(days: number): string {
   const date = new Date()
@@ -61,12 +99,15 @@ function App() {
   const [selectedId, setSelectedId] = useState(orderIdFromHash)
   const [selectedOrder, setSelectedOrder] = useState<ShippingOrder | null>(null)
   const [loading, setLoading] = useState(true)
+  const [ordersReload, setOrdersReload] = useState(0)
   const [detailLoading, setDetailLoading] = useState(Boolean(selectedId))
+  const [detailReload, setDetailReload] = useState(0)
   const [error, setError] = useState<string | null>(null)
   const [detailError, setDetailError] = useState<string | null>(null)
   const [createOpen, setCreateOpen] = useState(false)
   const [createLoading, setCreateLoading] = useState(false)
   const [createError, setCreateError] = useState<string | null>(null)
+  const [formErrors, setFormErrors] = useState<OrderFieldErrors>({})
   const [searchText, setSearchText] = useState('')
   const [customerSearch, setCustomerSearch] = useState('')
   const [statusUpdatingId, setStatusUpdatingId] = useState<string | null>(null)
@@ -131,7 +172,7 @@ function App() {
     return () => {
       active = false
     }
-  }, [customerSearch, page])
+  }, [customerSearch, ordersReload, page])
 
   useEffect(() => {
     if (!selectedId) return
@@ -158,7 +199,7 @@ function App() {
     return () => {
       active = false
     }
-  }, [selectedId])
+  }, [detailReload, selectedId])
 
   const openOrder = (order: ShippingOrder) => {
     window.location.hash = `/orders/${encodeURIComponent(order.id)}`
@@ -177,6 +218,13 @@ function App() {
 
   const updateForm = (changes: Partial<CreateOrderInput>) => {
     setForm((current) => ({ ...current, ...changes }))
+    setFormErrors((current) => {
+      const next = { ...current }
+      for (const field of Object.keys(changes) as (keyof CreateOrderInput)[]) {
+        delete next[field]
+      }
+      return next
+    })
     submissionKey.current = null
   }
 
@@ -225,6 +273,10 @@ function App() {
 
   const submitOrder = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
+    const validationErrors = validateOrderForm(form)
+    setFormErrors(validationErrors)
+    if (Object.keys(validationErrors).length > 0) return
+
     setCreateLoading(true)
     setCreateError(null)
 
@@ -249,7 +301,11 @@ function App() {
           }
         })
       }
-      setPage(1)
+      if (page !== 1) {
+        setPage(1)
+        setLoading(true)
+        setError(null)
+      }
       setCreateOpen(false)
       setForm(emptyOrderForm())
       submissionKey.current = null
@@ -257,6 +313,9 @@ function App() {
       toast.success(`Order ${order.orderNumber} created successfully.`);
 
     } catch (cause: unknown) {
+      if (cause instanceof ApiError && cause.details) {
+        setFormErrors(fieldErrorsFrom(cause.details))
+      }
       setCreateError(
         cause instanceof Error ? cause.message : 'Unable to create order.',
       )
@@ -314,12 +373,12 @@ function App() {
                 </p> */}
               </div>
             </div>
-            {activeSection === 'sellers' && (
+            {/* {activeSection === 'sellers' && (
               <p className="reference-note">
                 Orders are currently shared. Seller accounts and per-seller
                 order access are not enabled.
               </p>
-            )}
+            )} */}
             <ReferenceManager kind={activeSection} />
           </section>
         ) : selectedId ? (
@@ -328,7 +387,22 @@ function App() {
               <span aria-hidden="true">←</span> All orders
             </button>
             {detailLoading && <p className="message">Loading order details…</p>}
-            {detailError && <p className="message error">{detailError}</p>}
+            {detailError && (
+              <div className="message error" role="alert">
+                <p>{detailError}</p>
+                <button
+                  className="secondary-button"
+                  type="button"
+                  onClick={() => {
+                    setDetailLoading(true)
+                    setDetailError(null)
+                    setDetailReload((attempt) => attempt + 1)
+                  }}
+                >
+                  Retry
+                </button>
+              </div>
+            )}
             {selectedOrder && (
               <>
                 <div className="detail-heading">
@@ -422,87 +496,115 @@ function App() {
               <form className="create-form" onSubmit={submitOrder}>
                 <h2>Create a shipping order</h2>
                 <div className="form-grid">
-                  <label>
+                  <label htmlFor="order-customer-name">
                     Customer name
                     <input
+                      id="order-customer-name"
                       required
                       maxLength={120}
+                      aria-invalid={Boolean(formErrors.customerName)}
+                      aria-describedby={formErrors.customerName ? 'customer-name-error' : undefined}
                       value={form.customerName}
                       onChange={(event) =>
                         updateForm({ customerName: event.target.value })
                       }
                     />
+                    {formErrors.customerName && <span className="field-error" id="customer-name-error">{formErrors.customerName}</span>}
                   </label>
-                  <label>
+                  <label htmlFor="order-origin">
                     Origin
                     <input
+                      id="order-origin"
                       required
                       maxLength={120}
+                      aria-invalid={Boolean(formErrors.origin)}
+                      aria-describedby={formErrors.origin ? 'origin-error' : undefined}
                       value={form.origin}
                       onChange={(event) =>
                         updateForm({ origin: event.target.value })
                       }
                     />
+                    {formErrors.origin && <span className="field-error" id="origin-error">{formErrors.origin}</span>}
                   </label>
-                  <label>
+                  <label htmlFor="order-destination">
                     Destination
                     <input
+                      id="order-destination"
                       required
                       maxLength={120}
+                      aria-invalid={Boolean(formErrors.destination)}
+                      aria-describedby={formErrors.destination ? 'destination-error' : undefined}
                       value={form.destination}
                       onChange={(event) =>
                         updateForm({ destination: event.target.value })
                       }
                     />
+                    {formErrors.destination && <span className="field-error" id="destination-error">{formErrors.destination}</span>}
                   </label>
-                  <label>
+                  <label htmlFor="order-shipment-date">
                     Shipment date
                     <input
+                      id="order-shipment-date"
                       required
                       type="date"
+                      aria-invalid={Boolean(formErrors.shipmentDate)}
+                      aria-describedby={formErrors.shipmentDate ? 'shipment-date-error' : undefined}
                       value={form.shipmentDate}
                       onChange={(event) =>
                         updateForm({ shipmentDate: event.target.value })
                       }
                     />
+                    {formErrors.shipmentDate && <span className="field-error" id="shipment-date-error">{formErrors.shipmentDate}</span>}
                   </label>
-                  <label>
+                  <label htmlFor="order-estimated-delivery">
                     Estimated delivery
                     <input
+                      id="order-estimated-delivery"
                       required
                       type="date"
                       min={form.shipmentDate}
+                      aria-invalid={Boolean(formErrors.estimatedDelivery)}
+                      aria-describedby={formErrors.estimatedDelivery ? 'estimated-delivery-error' : undefined}
                       value={form.estimatedDelivery}
                       onChange={(event) =>
                         updateForm({ estimatedDelivery: event.target.value })
                       }
                     />
+                    {formErrors.estimatedDelivery && <span className="field-error" id="estimated-delivery-error">{formErrors.estimatedDelivery}</span>}
                   </label>
-                  <label>
+                  <label htmlFor="order-package-count">
                     Packages
                     <input
+                      id="order-package-count"
                       required
                       type="number"
                       min="1"
                       step="1"
+                      aria-invalid={Boolean(formErrors.packageCount)}
+                      aria-describedby={formErrors.packageCount ? 'package-count-error' : undefined}
                       value={form.packageCount}
                       onChange={(event) =>
                         updateForm({ packageCount: Number(event.target.value) })
                       }
                     />
+                    {formErrors.packageCount && <span className="field-error" id="package-count-error">{formErrors.packageCount}</span>}
                   </label>
-                  <label>
+                  <label htmlFor="order-weight">
                     Total weight (kg)
                     <input
+                      id="order-weight"
                       required
                       type="number"
-                      min="0.1"
-                      step="0.1"
+                      min="0.01"
+                      step="0.01"
+                      aria-invalid={Boolean(formErrors.weightKg)}
+                      aria-describedby={formErrors.weightKg ? 'weight-error' : undefined}
                       value={form.weightKg}
                       onChange={(event) =>
                         updateForm({ weightKg: Number(event.target.value) })
                       }
                     />
+                    {formErrors.weightKg && <span className="field-error" id="weight-error">{formErrors.weightKg}</span>}
                   </label>
                 </div>
                 {createError && (
@@ -520,15 +622,39 @@ function App() {
               </form>
             )}
 
-            {loading && <p className="message">Loading orders…</p>}
-            {error && <p className="message error">{error}</p>}
+            {loading && <p className="message" role="status">Loading orders…</p>}
+            {error && (
+              <div className="message error" role="alert">
+                <p>{error}</p>
+                <button
+                  className="secondary-button"
+                  type="button"
+                  onClick={() => {
+                    setLoading(true)
+                    setError(null)
+                    setOrdersReload((attempt) => attempt + 1)
+                  }}
+                >
+                  Retry
+                </button>
+              </div>
+            )}
             {statusError && <p className="message error" role="alert">{statusError}</p>}
             {!loading && !error && orders.length === 0 && (
-              <p className="message">
+              <div className="message">
                 {customerSearch
                   ? `No orders found for "${customerSearch}".`
                   : 'No shipping orders yet.'}
-              </p>
+                {!customerSearch && (
+                  <button
+                    className="secondary-button"
+                    type="button"
+                    onClick={() => setCreateOpen(true)}
+                  >
+                    Create your first order
+                  </button>
+                )}
+              </div>
             )}
             {!loading && !error && orders.length > 0 && (
               <div className="table-card">

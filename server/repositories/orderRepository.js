@@ -1,8 +1,6 @@
 import { Order } from '../models/Order.js'
+import escapeRegex from '../utils/regex.js'
 
-function escapeRegex(value) {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-}
 
 export const orderRepository = {
   listPage: async (skip, limit, customerName) => {

@@ -9,6 +9,7 @@ services:
       CLIENT_ORIGIN: ${CLIENT_ORIGIN:-http://localhost:5173}
       MONGODB_URI: mongodb://mongo:27017/shiphub
       DATABASE_URL: postgresql://shiphub:${POSTGRES_PASSWORD:-shiphub_local}@postgres:5432/shiphub
+      USER_ADMIN_API_KEY: ${USER_ADMIN_API_KEY:-}
     ports:
       - "${API_PORT:-4000}:4000"
     depends_on:

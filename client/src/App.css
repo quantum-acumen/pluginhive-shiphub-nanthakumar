@@ -191,6 +191,16 @@ h1 {
   outline: 3px solid rgb(35 86 216 / 12%);
 }
 
+.form-grid input[aria-invalid="true"] {
+  border-color: #b42318;
+}
+
+.field-error {
+  color: #a82b2b;
+  font-size: 12px;
+  font-weight: 500;
+}
+
 .reference-note {
   margin: -12px 0 22px;
   color: #718096;

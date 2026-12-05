@@ -3,6 +3,11 @@ const apiBaseUrl = configuredApiBaseUrl
   .replace(/\/api\/v1\/?$/, '')
   .replace(/\/+$/, '')
 
+export class ApiError extends Error {
+  code?: string
+  details?: string[]
+}
+
 export async function request<T>(
   path: string,
   init?: RequestInit,
@@ -17,13 +22,24 @@ export async function request<T>(
 
   if (!response.ok) {
     const body = (await response.json().catch(() => null)) as
-      | { error?: string | { message?: string } }
+      | {
+          error?: string | {
+            code?: string
+            message?: string
+            details?: string[]
+          }
+        }
       | null
     const message =
       typeof body?.error === 'string'
         ? body.error
         : body?.error?.message
-    throw new Error(message ?? `Request failed (${response.status})`)
+    const error = new ApiError(message ?? `Request failed (${response.status})`)
+    if (typeof body?.error === 'object') {
+      error.code = body.error.code
+      error.details = body.error.details
+    }
+    throw error
   }
 
   if (response.status === 204) return undefined as T

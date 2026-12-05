@@ -1,10 +1,11 @@
 import mongoose from 'mongoose'
 import { Order } from '../models/Order.js'
+import { User } from '../models/users.js'
 
 export async function connectMongo(uri) {
   if (!uri) throw new Error('MONGODB_URI is required.')
   await mongoose.connect(uri, { serverSelectionTimeoutMS: 5000 })
-  await Order.init()
+  await Promise.all([Order.init(), User.init()])
 }
 
 export async function disconnectMongo() {
