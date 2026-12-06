@@ -1,0 +1,308 @@
+import { useEffect, useState } from 'react'
+import type { FormEvent } from 'react'
+import {
+  createShippingLabel,
+  getOrder,
+  getCarrierRates,
+  getShipment,
+  selectCarrierRate,
+} from '../api/orders'
+import { ApiError } from '../api/request'
+import type {
+  CarrierRate,
+  PackageDimensions,
+  ShippingOrder,
+  ShippingShipment,
+} from '../types/order'
+
+interface FulfilmentPanelProps {
+  order: ShippingOrder
+  onOrderUpdated: (order: ShippingOrder) => void
+}
+
+const initialDimensions: PackageDimensions = {
+  lengthCm: 30,
+  widthCm: 20,
+  heightCm: 10,
+}
+
+function errorMessage(error: unknown, fallback: string): string {
+  if (!(error instanceof Error)) return fallback
+  if (error instanceof ApiError && error.details?.length) {
+    return `${error.message} ${error.details.join(' ')}`
+  }
+  return error.message
+}
+
+function FulfilmentPanel({ order, onOrderUpdated }: FulfilmentPanelProps) {
+  const [dimensions, setDimensions] =
+    useState<PackageDimensions>(initialDimensions)
+  const [rates, setRates] = useState<CarrierRate[]>([])
+  const [hasRequestedRates, setHasRequestedRates] = useState(false)
+  const [shipment, setShipment] = useState<ShippingShipment | null>(null)
+  const [shipmentLoading, setShipmentLoading] = useState(true)
+  const [shipmentError, setShipmentError] = useState<string | null>(null)
+  const [ratesLoading, setRatesLoading] = useState(false)
+  const [selectingRate, setSelectingRate] = useState<string | null>(null)
+  const [labelLoading, setLabelLoading] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  const refreshShipment = async () => {
+    setShipmentLoading(true)
+    setShipmentError(null)
+    try {
+      const [currentShipment, currentOrder] = await Promise.all([
+        getShipment(order.id),
+        getOrder(order.id),
+      ])
+      setShipment(currentShipment)
+      onOrderUpdated(currentOrder)
+    } catch (cause) {
+      setShipmentError(errorMessage(cause, 'Unable to load shipment tracking.'))
+    } finally {
+      setShipmentLoading(false)
+    }
+  }
+
+  useEffect(() => {
+    let active = true
+    getShipment(order.id)
+      .then((result) => {
+        if (active) setShipment(result)
+      })
+      .catch((cause: unknown) => {
+        if (active) {
+          setShipmentError(
+            errorMessage(cause, 'Unable to load shipment tracking.'),
+          )
+        }
+      })
+      .finally(() => {
+        if (active) setShipmentLoading(false)
+      })
+    return () => {
+      active = false
+    }
+  }, [order.id])
+
+  const requestRates = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    setRatesLoading(true)
+    setError(null)
+    try {
+      setRates(await getCarrierRates(order.id, dimensions))
+      setHasRequestedRates(true)
+    } catch (cause) {
+      setError(errorMessage(cause, 'Unable to retrieve carrier rates.'))
+    } finally {
+      setRatesLoading(false)
+    }
+  }
+
+  const chooseRate = async (rateId: string) => {
+    setSelectingRate(rateId)
+    setError(null)
+    try {
+      const updated = await selectCarrierRate(order.id, rateId, dimensions)
+      onOrderUpdated(updated)
+      setRates([])
+    } catch (cause) {
+      setError(errorMessage(cause, 'Unable to select this carrier rate.'))
+    } finally {
+      setSelectingRate(null)
+    }
+  }
+
+  const generateLabel = async () => {
+    setLabelLoading(true)
+    setError(null)
+    try {
+      setShipment(await createShippingLabel(order.id))
+    } catch (cause) {
+      setError(errorMessage(cause, 'Unable to generate a shipping label.'))
+    } finally {
+      setLabelLoading(false)
+    }
+  }
+
+  return (
+    <section className="fulfilment-panel" aria-labelledby="fulfilment-heading">
+      <div className="fulfilment-heading">
+        <div>
+          <p className="eyebrow">CARRIER &amp; TRACKING</p>
+          <h2 id="fulfilment-heading">Shipment fulfilment</h2>
+        </div>
+        {shipment && (
+          <button
+            className="secondary-button"
+            type="button"
+            disabled={shipmentLoading}
+            onClick={() => void refreshShipment()}
+          >
+            {shipmentLoading ? 'Refreshing…' : 'Refresh tracking'}
+          </button>
+        )}
+      </div>
+
+      {shipmentLoading && <p className="message" role="status">Loading shipment…</p>}
+      {shipmentError && (
+        <div className="message error" role="alert">
+          <p>{shipmentError}</p>
+          <button
+            className="secondary-button"
+            type="button"
+            disabled={shipmentLoading}
+            onClick={() => void refreshShipment()}
+          >
+            Retry
+          </button>
+        </div>
+      )}
+
+      {!shipmentLoading && shipment && (
+        <div className="shipment-card" aria-live="polite">
+          <div className="shipment-summary">
+            <div>
+              <span className="field-label">Tracking number</span>
+              <strong>{shipment.trackingNumber}</strong>
+            </div>
+            <span className={`status status-${shipment.status.toLowerCase()}`}>
+              {shipment.status.replace(/([a-z])([A-Z])/g, '$1 $2')}
+            </span>
+          </div>
+          <dl className="detail-grid shipment-details">
+            <div><dt>Carrier</dt><dd>{shipment.carrierName} · {shipment.serviceName}</dd></div>
+            <div><dt>Label reference</dt><dd>{shipment.labelReference}</dd></div>
+            <div>
+              <dt>Shipping cost</dt>
+              <dd>{shipment.currency} {shipment.price.toFixed(2)}</dd>
+            </div>
+          </dl>
+          <h3>Tracking activity</h3>
+          {shipment.events.length ? (
+            <ol className="tracking-events">
+              {[...shipment.events].reverse().map((event) => (
+                <li key={event.eventId}>
+                  <strong>{event.status.replace(/([a-z])([A-Z])/g, '$1 $2')}</strong>
+                  {event.message && <span>{event.message}</span>}
+                  <time dateTime={event.occurredAt}>
+                    {new Intl.DateTimeFormat('en', {
+                      dateStyle: 'medium',
+                      timeStyle: 'short',
+                    }).format(new Date(event.occurredAt))}
+                  </time>
+                </li>
+              ))}
+            </ol>
+          ) : (
+            <p className="muted-copy">No carrier tracking updates yet.</p>
+          )}
+        </div>
+      )}
+
+      {!shipmentLoading && !shipment && !shipmentError && (
+        <>
+          {order.selectedRate ? (
+            <div className="selected-rate">
+              <div>
+                <span className="field-label">Selected service</span>
+                <strong>
+                  {order.selectedRate.carrierName} · {order.selectedRate.serviceName}
+                </strong>
+                <span>
+                  {order.selectedRate.currency} {order.selectedRate.price.toFixed(2)}
+                  {' · '}
+                  {order.selectedRate.estimatedDeliveryDays} day
+                  {order.selectedRate.estimatedDeliveryDays === 1 ? '' : 's'}
+                </span>
+              </div>
+              <button
+                className="create-button"
+                type="button"
+                disabled={labelLoading}
+                onClick={() => void generateLabel()}
+              >
+                {labelLoading ? 'Generating label…' : 'Generate shipping label'}
+              </button>
+            </div>
+          ) : (
+            <form className="dimensions-form" onSubmit={requestRates}>
+              <p className="muted-copy">
+                Enter package dimensions to compare live carrier quotes.
+              </p>
+              <div className="dimension-fields">
+                {(
+                  [
+                    ['lengthCm', 'Length (cm)'],
+                    ['widthCm', 'Width (cm)'],
+                    ['heightCm', 'Height (cm)'],
+                  ] as const
+                ).map(([field, label]) => (
+                  <label key={field} htmlFor={`${field}-${order.id}`}>
+                    {label}
+                    <input
+                      id={`${field}-${order.id}`}
+                      type="number"
+                      min="0.01"
+                      max="300"
+                      step="0.1"
+                      required
+                      value={dimensions[field]}
+                      onChange={(event) =>
+                        setDimensions((current) => ({
+                          ...current,
+                          [field]: Number(event.target.value),
+                        }))
+                      }
+                    />
+                  </label>
+                ))}
+                <button
+                  className="create-button"
+                  type="submit"
+                  disabled={ratesLoading}
+                >
+                  {ratesLoading ? 'Comparing rates…' : 'Compare rates'}
+                </button>
+              </div>
+              {rates.length === 0 && !ratesLoading && (
+                <p className="muted-copy">
+                  {hasRequestedRates
+                    ? 'No carrier services can deliver this shipment with those details.'
+                    : 'Compare rates to see available carrier services and prices.'}
+                </p>
+              )}
+              {rates.length > 0 && (
+                <ul className="rate-list">
+                  {rates.map((rate) => (
+                    <li key={rate.rateId} className="rate-card">
+                      <div>
+                        <strong>{rate.carrierName} · {rate.serviceName}</strong>
+                        <span>
+                          {rate.estimatedDeliveryDays} day
+                          {rate.estimatedDeliveryDays === 1 ? '' : 's'}
+                        </span>
+                      </div>
+                      <strong>{rate.currency} {rate.price.toFixed(2)}</strong>
+                      <button
+                        className="secondary-button"
+                        type="button"
+                        disabled={selectingRate !== null}
+                        onClick={() => void chooseRate(rate.rateId)}
+                      >
+                        {selectingRate === rate.rateId ? 'Selecting…' : 'Select'}
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </form>
+          )}
+        </>
+      )}
+      {error && <p className="message error" role="alert">{error}</p>}
+    </section>
+  )
+}
+
+export default FulfilmentPanel

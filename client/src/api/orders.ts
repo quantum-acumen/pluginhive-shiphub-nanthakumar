@@ -1,6 +1,9 @@
 import type {
   CreateOrderInput,
+  CarrierRate,
   OrderStatus,
+  PackageDimensions,
+  ShippingShipment,
   ShippingOrder,
 } from '../types/order'
 import { request } from './request'
@@ -53,5 +56,45 @@ export function updateOrderStatus(
       method: 'PATCH',
       body: JSON.stringify({ status }),
     },
+  )
+}
+
+export async function getCarrierRates(
+  orderId: string,
+  dimensions: PackageDimensions,
+): Promise<CarrierRate[]> {
+  const response = await request<{ data: CarrierRate[] }>(
+    `/api/v1/orders/${encodeURIComponent(orderId)}/rates`,
+    { method: 'POST', body: JSON.stringify({ dimensions }) },
+  )
+  return response.data
+}
+
+export function selectCarrierRate(
+  orderId: string,
+  rateId: string,
+  dimensions: PackageDimensions,
+): Promise<ShippingOrder> {
+  return request<ShippingOrder>(
+    `/api/v1/orders/${encodeURIComponent(orderId)}/rate`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ rateId, dimensions }),
+    },
+  )
+}
+
+export function getShipment(orderId: string): Promise<ShippingShipment | null> {
+  return request<ShippingShipment | null>(
+    `/api/v1/orders/${encodeURIComponent(orderId)}/shipment`,
+  )
+}
+
+export function createShippingLabel(
+  orderId: string,
+): Promise<ShippingShipment> {
+  return request<ShippingShipment>(
+    `/api/v1/orders/${encodeURIComponent(orderId)}/shipments/labels`,
+    { method: 'POST', body: JSON.stringify({}) },
   )
 }

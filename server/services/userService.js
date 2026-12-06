@@ -1,4 +1,8 @@
-import { randomBytes, scrypt as scryptCallback } from 'node:crypto'
+import {
+  randomBytes,
+  scrypt as scryptCallback,
+  timingSafeEqual,
+} from 'node:crypto'
 import { promisify } from 'node:util'
 import mongoose from 'mongoose'
 import { HttpError, notFound } from '../errors.js'
@@ -6,6 +10,8 @@ import { userRepository } from '../repositories/userRepository.js'
 
 const scrypt = promisify(scryptCallback)
 const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
+const sellerIdPattern =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 const editableFields = new Set(['name', 'email', 'password'])
 
 function toUserResponse(user) {
@@ -79,10 +85,21 @@ function validateInput(input, partial = false) {
   return output
 }
 
-async function hashPassword(password) {
+export async function hashUserPassword(password) {
   const salt = randomBytes(16).toString('hex')
   const derivedKey = await scrypt(password, salt, 64)
   return `scrypt$${salt}$${derivedKey.toString('hex')}`
+}
+
+export async function verifyUserPassword(password, encodedHash) {
+  if (typeof encodedHash !== 'string') return false
+  const [algorithm, salt, expectedHex] = encodedHash.split('$')
+  if (algorithm !== 'scrypt' || !salt || !/^[\da-f]{128}$/i.test(expectedHex ?? '')) {
+    return false
+  }
+  const actual = await scrypt(password, salt, 64)
+  const expected = Buffer.from(expectedHex, 'hex')
+  return timingSafeEqual(actual, expected)
 }
 
 function validateId(id) {
@@ -140,7 +157,7 @@ export function createUserService(repository = userRepository) {
     },
     async createUser(input) {
       const data = validateInput(input)
-      data.password = await hashPassword(data.password)
+      data.password = await hashUserPassword(data.password)
       try {
         return toUserResponse(await repository.create(data))
       } catch (error) {
@@ -150,7 +167,9 @@ export function createUserService(repository = userRepository) {
     async updateUser(id, input) {
       validateId(id)
       const changes = validateInput(input, true)
-      if (changes.password) changes.password = await hashPassword(changes.password)
+      if (changes.password) {
+        changes.password = await hashUserPassword(changes.password)
+      }
       let user
       try {
         user = await repository.update(id, changes)
@@ -159,6 +178,20 @@ export function createUserService(repository = userRepository) {
       }
       if (!user) throw notFound('User')
       return toUserResponse(user)
+    },
+    async createSellerUser(input, sellerId) {
+      if (typeof sellerId !== 'string' || !sellerIdPattern.test(sellerId)) {
+        throw new HttpError(400, 'INVALID_SELLER_ID', 'Seller ID must be a valid UUID.')
+      }
+      const data = validateInput(input)
+      data.password = await hashUserPassword(data.password)
+      try {
+        return toUserResponse(
+          await repository.create({ ...data, sellerId, role: 'seller' }),
+        )
+      } catch (error) {
+        handleDuplicateEmail(error)
+      }
     },
     async deleteUser(id) {
       validateId(id)

@@ -1,5 +1,62 @@
-export const ORDER_STATUSES = ['Pending', 'In Transit', 'Delivered'] as const
+export const ORDER_STATUSES = [
+  'Pending',
+  'In Transit',
+  'Delivered',
+  'Cancelled',
+] as const
 export type OrderStatus = (typeof ORDER_STATUSES)[number]
+
+export interface PackageDimensions {
+  lengthCm: number
+  widthCm: number
+  heightCm: number
+}
+
+export interface CarrierRate {
+  rateId: string
+  carrierCode: string
+  carrierName: string
+  serviceName: string
+  price: number
+  currency: string
+  estimatedDeliveryDays: number
+  dimensions?: PackageDimensions
+  selectedAt?: string
+}
+
+export type ShipmentStatus =
+  | 'LabelCreated'
+  | 'PickedUp'
+  | 'InTransit'
+  | 'OutForDelivery'
+  | 'Delivered'
+  | 'Exception'
+  | 'Cancelled'
+
+export interface ShipmentEvent {
+  eventId: string
+  eventType: string
+  status: ShipmentStatus
+  occurredAt: string
+  message: string | null
+}
+
+export interface ShippingShipment {
+  id: string
+  orderId: string
+  carrierCode: string
+  carrierName: string
+  serviceName: string
+  rateId: string
+  price: number
+  currency: string
+  trackingNumber: string
+  labelReference: string
+  status: ShipmentStatus
+  events: ShipmentEvent[]
+  createdAt: string
+  updatedAt: string
+}
 
 export interface ShippingOrder {
   id: string
@@ -12,6 +69,8 @@ export interface ShippingOrder {
   estimatedDelivery: string
   packageCount: number
   weightKg: number
+  sellerId: string
+  selectedRate: CarrierRate | null
   createdAt: string
 }
 

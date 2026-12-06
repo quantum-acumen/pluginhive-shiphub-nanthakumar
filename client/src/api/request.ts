@@ -6,21 +6,30 @@ const apiBaseUrl = configuredApiBaseUrl
 export class ApiError extends Error {
   code?: string
   details?: string[]
+  status?: number
 }
 
 export async function request<T>(
   path: string,
   init?: RequestInit,
 ): Promise<T> {
+  const token =
+    typeof sessionStorage === 'undefined'
+      ? null
+      : sessionStorage.getItem('shiphub.accessToken')
   const response = await fetch(`${apiBaseUrl}${path}`, {
     ...init,
     headers: {
       ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
       ...init?.headers,
     },
   })
 
   if (!response.ok) {
+    if (response.status === 401 && typeof window !== 'undefined') {
+      window.dispatchEvent(new Event('shiphub:unauthorized'))
+    }
     const body = (await response.json().catch(() => null)) as
       | {
           error?: string | {
@@ -35,6 +44,7 @@ export async function request<T>(
         ? body.error
         : body?.error?.message
     const error = new ApiError(message ?? `Request failed (${response.status})`)
+    error.status = response.status
     if (typeof body?.error === 'object') {
       error.code = body.error.code
       error.details = body.error.details

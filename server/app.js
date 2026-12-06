@@ -8,13 +8,23 @@ import { createSellersRouter } from './routes/sellers.js'
 import { createCarriersRouter } from './routes/carriers.js'
 import { createGraphqlHandler } from './graphql/schema.js'
 import { createUsersRouter } from './routes/users.js'
+import { createAuthRouter } from './routes/auth.js'
+import { createWebhookRouter } from './routes/webhooks.js'
+import { createSellerAuth } from './middleware/sellerAuth.js'
 
 const projectDirectory = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
   '..',
 )
 
-export function createApp({ orderService, referenceService, userService }) {
+export function createApp({
+  orderService,
+  referenceService,
+  userService,
+  authService,
+  rateService,
+  shipmentService,
+}) {
   const app = express()
   const allowedOrigin = process.env.CLIENT_ORIGIN ?? 'http://localhost:5173'
 
@@ -23,20 +33,43 @@ export function createApp({ orderService, referenceService, userService }) {
     response.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, DELETE, OPTIONS')
     response.setHeader(
       'Access-Control-Allow-Headers',
-      'Content-Type, Idempotency-Key, Authorization',
+      'Content-Type, Idempotency-Key, Authorization, X-Carrier-Signature',
     )
     response.setHeader('Vary', 'Origin')
     if (request.method === 'OPTIONS') return response.status(204).end()
     next()
   })
-  app.use(express.json({ limit: '1mb' }))
+  app.use(
+    express.json({
+      limit: '1mb',
+      verify: (request, _response, buffer) => {
+        request.rawBody = Buffer.from(buffer)
+      },
+    }),
+  )
   app.get('/health', (_request, response) => response.json({ status: 'ok' }))
   app.post(
     '/graphql',
-    createGraphqlHandler({ orderService, referenceService, userService }),
+    createGraphqlHandler({
+      orderService,
+      referenceService,
+      userService,
+      authService,
+    }),
   )
 
-  app.use('/api/v1/orders', createOrdersRouter(orderService))
+  const authenticate = createSellerAuth(authService)
+  app.use('/api/v1/auth', createAuthRouter(authService))
+  app.use(
+    '/api/v1/orders',
+    createOrdersRouter({
+      orderService,
+      rateService,
+      shipmentService,
+      authenticate,
+    }),
+  )
+  app.use('/api/v1/webhooks', createWebhookRouter(shipmentService))
   app.use('/api/v1/sellers', createSellersRouter(referenceService))
   app.use('/api/v1/carriers', createCarriersRouter(referenceService))
   app.use('/api/v1/users', createUsersRouter(userService))

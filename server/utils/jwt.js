@@ -1,0 +1,96 @@
+import { createHmac, timingSafeEqual } from 'node:crypto'
+import { HttpError } from '../errors.js'
+
+const issuer = 'shiphub'
+const audience = 'shiphub-api'
+const tokenLifetimeSeconds = 60 * 60
+
+function getSecret(secret = process.env.JWT_SECRET) {
+  if (typeof secret !== 'string' || Buffer.byteLength(secret) < 32) {
+    throw new HttpError(
+      503,
+      'AUTH_NOT_CONFIGURED',
+      'Seller authentication is not configured.',
+    )
+  }
+  return secret
+}
+
+export function ensureJwtSecret(secret) {
+  return getSecret(secret)
+}
+
+function encode(value) {
+  return Buffer.from(JSON.stringify(value)).toString('base64url')
+}
+
+function signature(input, secret) {
+  return createHmac('sha256', secret).update(input).digest('base64url')
+}
+
+export function createSellerToken(user, secret) {
+  const signingSecret = getSecret(secret)
+  const now = Math.floor(Date.now() / 1000)
+  const header = encode({ alg: 'HS256', typ: 'JWT' })
+  const payload = encode({
+    iss: issuer,
+    aud: audience,
+    sub: String(user.id ?? user._id),
+    sellerId: user.sellerId,
+    role: 'seller',
+    iat: now,
+    exp: now + tokenLifetimeSeconds,
+  })
+  const content = `${header}.${payload}`
+  return `${content}.${signature(content, signingSecret)}`
+}
+
+export function verifySellerToken(token, secret) {
+  const signingSecret = getSecret(secret)
+  if (typeof token !== 'string' || token.length > 4096) {
+    throw new HttpError(401, 'UNAUTHORIZED', 'A valid seller bearer token is required.')
+  }
+
+  const parts = token.split('.')
+  if (parts.length !== 3) {
+    throw new HttpError(401, 'UNAUTHORIZED', 'A valid seller bearer token is required.')
+  }
+
+  let header
+  let payload
+  try {
+    header = JSON.parse(Buffer.from(parts[0], 'base64url').toString('utf8'))
+    payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'))
+  } catch {
+    throw new HttpError(401, 'UNAUTHORIZED', 'A valid seller bearer token is required.')
+  }
+  const expected = Buffer.from(signature(`${parts[0]}.${parts[1]}`, signingSecret))
+  const supplied = Buffer.from(parts[2])
+  if (
+    header.alg !== 'HS256' ||
+    header.typ !== 'JWT' ||
+    supplied.length !== expected.length ||
+    !timingSafeEqual(supplied, expected) ||
+    payload.iss !== issuer ||
+    payload.aud !== audience ||
+    payload.role !== 'seller' ||
+    typeof payload.sub !== 'string' ||
+    typeof payload.sellerId !== 'string' ||
+    !Number.isInteger(payload.exp) ||
+    payload.exp <= Math.floor(Date.now() / 1000)
+  ) {
+    throw new HttpError(401, 'UNAUTHORIZED', 'A valid seller bearer token is required.')
+  }
+  return payload
+}
+
+export function bearerToken(authorization) {
+  const match =
+    typeof authorization === 'string'
+      ? authorization.match(/^Bearer\s+([^\s]+)$/i)
+      : null
+  if (!match) {
+    throw new HttpError(401, 'UNAUTHORIZED', 'A valid seller bearer token is required.')
+  }
+  return match[1]
+}

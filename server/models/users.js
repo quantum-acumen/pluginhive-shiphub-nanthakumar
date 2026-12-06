@@ -23,8 +23,13 @@ const userSchema = new mongoose.Schema({
   },
   role: {
     type: String,
-    enum: ['admin', 'user'],
+    enum: ['admin', 'seller', 'user'],
     default: 'user',
+  },
+  sellerId: {
+    type: String,
+    default: null,
+    index: true,
   },
   isActive: {
     type: Boolean,

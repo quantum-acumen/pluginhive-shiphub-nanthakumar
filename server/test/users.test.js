@@ -66,7 +66,30 @@ function createTestApp(userService) {
     updateCarrier: async () => ({}),
     deleteCarrier: async () => {},
   }
-  return createApp({ orderService, referenceService, userService })
+  const authService = {
+    authenticate: async () => ({
+      userId: '65f1a2b3c4d5e6f7890a1234',
+      sellerId: 'a7f74b15-b2e1-4d3b-ae28-78ca9724ef7a',
+      role: 'seller',
+    }),
+    registerSeller: async () => ({}),
+    login: async () => ({}),
+    currentUser: async () => ({}),
+  }
+  const rateService = { getRates: async () => [], selectRate: async () => ({}) }
+  const shipmentService = {
+    getShipment: async () => null,
+    createLabel: async () => ({ shipment: {}, replayed: false }),
+    processCarrierEvent: async () => ({}),
+  }
+  return createApp({
+    orderService,
+    referenceService,
+    userService,
+    authService,
+    rateService,
+    shipmentService,
+  })
 }
 
 beforeEach(() => {

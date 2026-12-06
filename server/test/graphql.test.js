@@ -3,6 +3,9 @@ import request from 'supertest'
 import { createApp } from '../app.js'
 import { HttpError } from '../errors.js'
 
+const adminAuthorization = 'Bearer test-graphql-admin-key'
+process.env.USER_ADMIN_API_KEY = 'test-graphql-admin-key'
+
 const order = {
   id: '65f1a2b3c4d5e6f7890a1234',
   orderNumber: 'SH-2026-ABC12345',
@@ -60,7 +63,31 @@ function createTestApp(overrides = {}) {
     deleteUser: async () => true,
     ...overrides.userService,
   }
-  return createApp({ orderService, referenceService, userService })
+  const authService = {
+    authenticate: async () => ({
+      userId: '65f1a2b3c4d5e6f7890a1234',
+      sellerId: 'a7f74b15-b2e1-4d3b-ae28-78ca9724ef7a',
+      role: 'seller',
+    }),
+    registerSeller: async () => ({}),
+    login: async () => ({}),
+    currentUser: async () => ({}),
+    ...overrides.authService,
+  }
+  const rateService = { getRates: async () => [], selectRate: async () => ({}) }
+  const shipmentService = {
+    getShipment: async () => null,
+    createLabel: async () => ({ shipment: {}, replayed: false }),
+    processCarrierEvent: async () => ({}),
+  }
+  return createApp({
+    orderService,
+    referenceService,
+    userService,
+    authService,
+    rateService,
+    shipmentService,
+  })
 }
 
 describe('GraphQL API', () => {
@@ -92,12 +119,13 @@ describe('GraphQL API', () => {
     expect(listOrders).toHaveBeenCalledWith({
       page: 2,
       pageSize: 5,
-    })
+    }, undefined, 'a7f74b15-b2e1-4d3b-ae28-78ca9724ef7a')
   })
 
   test('loads seller details from the reference service', async () => {
     const response = await request(createTestApp())
       .post('/graphql')
+      .set('Authorization', adminAuthorization)
       .send({
         query: '{ sellers { id name email carrierName createdAt updatedAt } }',
       })
@@ -113,6 +141,14 @@ describe('GraphQL API', () => {
         updatedAt: '2026-12-03T08:00:00.000Z',
       },
     ])
+  })
+
+  test('protects seller details behind user-admin authorization', async () => {
+    const response = await request(createTestApp())
+      .post('/graphql')
+      .send({ query: '{ sellers { id email } }' })
+
+    expect(response.body.errors[0].extensions.code).toBe('UNAUTHORIZED')
   })
 
   test('reuses order creation and status-update business logic', async () => {
@@ -161,11 +197,16 @@ describe('GraphQL API', () => {
       id: order.id,
       orderNumber: order.orderNumber,
     })
-    expect(createOrder).toHaveBeenCalledWith(input, 'graphql-create-1')
+    expect(createOrder).toHaveBeenCalledWith(
+      input,
+      'graphql-create-1',
+      undefined,
+      'a7f74b15-b2e1-4d3b-ae28-78ca9724ef7a',
+    )
     expect(updated.body.data.updateOrderStatus.status).toBe('In Transit')
     expect(updateOrderStatus).toHaveBeenCalledWith(order.id, {
       status: 'In Transit',
-    })
+    }, undefined, 'a7f74b15-b2e1-4d3b-ae28-78ca9724ef7a')
   })
 
   test('returns safe invalid-ID and missing-record service errors', async () => {

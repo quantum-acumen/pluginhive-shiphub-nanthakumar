@@ -1,0 +1,95 @@
+import { HttpError } from '../errors.js'
+
+export function createCarrierClient({
+  baseUrl = process.env.CARRIER_API_URL,
+  apiKey = process.env.CARRIER_MOCK_API_KEY,
+  timeoutMs = Number(process.env.CARRIER_TIMEOUT_MS ?? 3000),
+  fetchImpl = fetch,
+} = {}) {
+  async function post(path, payload) {
+    if (!baseUrl || !apiKey) {
+      throw new HttpError(
+        503,
+        'CARRIER_NOT_CONFIGURED',
+        'Carrier rate service is not configured.',
+      )
+    }
+
+    let response
+    try {
+      response = await fetchImpl(new URL(path, baseUrl), {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Api-Key': apiKey,
+        },
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(timeoutMs),
+      })
+    } catch (error) {
+      throw new HttpError(
+        503,
+        'CARRIER_UNAVAILABLE',
+        error?.name === 'TimeoutError'
+          ? 'Carrier service timed out. Please try again.'
+          : 'Carrier service is currently unavailable.',
+      )
+    }
+
+    let body
+    try {
+      body = await response.json()
+    } catch {
+      throw new HttpError(
+        502,
+        'INVALID_CARRIER_RESPONSE',
+        'Carrier service returned an invalid response.',
+      )
+    }
+    if (!response.ok) {
+      if (response.status === 400 || response.status === 409) {
+        throw new HttpError(
+          response.status,
+          body?.error?.code ?? 'CARRIER_REQUEST_REJECTED',
+          body?.error?.message ?? 'Carrier service rejected the request.',
+          body?.error?.details,
+        )
+      }
+      throw new HttpError(
+        503,
+        'CARRIER_UNAVAILABLE',
+        'Carrier service is currently unavailable.',
+      )
+    }
+    return body
+  }
+
+  return {
+    getRates: async (shipment) => {
+      const result = await post('/rates', shipment)
+      if (!Array.isArray(result?.rates)) {
+        throw new HttpError(
+          502,
+          'INVALID_CARRIER_RESPONSE',
+          'Carrier service returned an invalid rate list.',
+        )
+      }
+      return result.rates
+    },
+    async createLabel(shipment) {
+      const result = await post('/labels', shipment)
+      if (
+        typeof result?.trackingNumber !== 'string' ||
+        typeof result?.labelReference !== 'string' ||
+        typeof result?.carrierCode !== 'string'
+      ) {
+        throw new HttpError(
+          502,
+          'INVALID_CARRIER_RESPONSE',
+          'Carrier service returned an invalid label response.',
+        )
+      }
+      return result
+    },
+  }
+}

@@ -9,6 +9,10 @@ import { createReferenceRepository } from './repositories/referenceRepository.js
 import { userRepository } from './repositories/userRepository.js'
 import { createReferenceService } from './services/referenceService.js'
 import { createUserService } from './services/userService.js'
+import { createAuthService } from './services/authService.js'
+import { createCarrierClient } from './services/carrierClient.js'
+import { createRateService } from './services/rateService.js'
+import { createShipmentService } from './services/shipmentService.js'
 import * as orderService from './services/orderService.js'
 
 const port = Number(process.env.PORT ?? 4000)
@@ -34,10 +38,23 @@ export async function startServer() {
     throw error
   }
 
+  const referenceService = createReferenceService(
+    createReferenceRepository(pool),
+  )
+  const userService = createUserService(userRepository)
+  const carrierClient = createCarrierClient()
+  const authService = createAuthService({
+    userService,
+    referenceService,
+    users: userRepository,
+  })
   const app = createApp({
     orderService,
-    referenceService: createReferenceService(createReferenceRepository(pool)),
-    userService: createUserService(userRepository),
+    referenceService,
+    userService,
+    authService,
+    rateService: createRateService({ orderService, carrierClient }),
+    shipmentService: createShipmentService({ orderService, carrierClient }),
   })
   const server = createServer(app)
   try {

@@ -152,27 +152,56 @@ async function resolveSafely(resolver) {
   }
 }
 
-export function createGraphqlHandler({ orderService, referenceService, userService }) {
+export function createGraphqlHandler({
+  orderService,
+  referenceService,
+  userService,
+  authService,
+}) {
   const rootValue = {
-    orders: (args) =>
-      resolveSafely(() => orderService.listOrders(args)),
-    order: ({ id }) =>
-      resolveSafely(() => orderService.getOrder(id)),
-    sellers: () =>
-      resolveSafely(async () =>
-        (await referenceService.listSellers()).map(toSellerResponse),
-      ),
-    seller: ({ id }) =>
-      resolveSafely(async () =>
-        toSellerResponse(await referenceService.getSeller(id)),
-      ),
-    createOrder: ({ input, idempotencyKey }) =>
+    orders: (args, context) =>
       resolveSafely(async () => {
-        const result = await orderService.createOrder(input, idempotencyKey)
+        const auth = await authService.authenticate(context.authorization)
+        return orderService.listOrders(args, undefined, auth.sellerId)
+      }),
+    order: async ({ id }, context) =>
+      resolveSafely(async () => {
+        const auth = await authService.authenticate(context.authorization)
+        return orderService.getOrder(id, undefined, auth.sellerId)
+      }),
+    sellers: (_args, context) =>
+      resolveSafely(() => {
+        requireUserAdmin(context.authorization)
+        return referenceService.listSellers().then((sellers) =>
+          sellers.map(toSellerResponse),
+        )
+      }),
+    seller: ({ id }, context) =>
+      resolveSafely(() => {
+        requireUserAdmin(context.authorization)
+        return referenceService.getSeller(id).then(toSellerResponse)
+      }),
+    createOrder: ({ input, idempotencyKey }, context) =>
+      resolveSafely(async () => {
+        const auth = await authService.authenticate(context.authorization)
+        const result = await orderService.createOrder(
+          input,
+          idempotencyKey,
+          undefined,
+          auth.sellerId,
+        )
         return result.order
       }),
-    updateOrderStatus: ({ id, status }) =>
-      resolveSafely(() => orderService.updateOrderStatus(id, { status })),
+    updateOrderStatus: ({ id, status }, context) =>
+      resolveSafely(async () => {
+        const auth = await authService.authenticate(context.authorization)
+        return orderService.updateOrderStatus(
+          id,
+          { status },
+          undefined,
+          auth.sellerId,
+        )
+      }),
     users: (args, context) =>
       resolveSafely(() => {
         requireUserAdmin(context.authorization)

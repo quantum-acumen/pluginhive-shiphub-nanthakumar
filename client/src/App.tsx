@@ -4,11 +4,15 @@ import {
   createOrder as createOrderRequest,
   getOrder,
   getOrders,
-  updateOrderStatus as updateOrderStatusRequest,
 } from './api/orders'
-import ReferenceManager from './components/ReferenceManager'
-import type { CreateOrderInput, OrderStatus, ShippingOrder } from './types/order'
-import { ORDER_STATUSES } from './types/order'
+import {
+  clearSellerSession,
+  getCurrentSeller,
+} from './api/auth'
+import type { SellerAccount } from './api/auth'
+import FulfilmentPanel from './components/FulfilmentPanel'
+import SellerLogin from './components/SellerLogin'
+import type { CreateOrderInput, ShippingOrder } from './types/order'
 import './App.css'
 import { ToastContainer, toast } from 'react-toastify';
 import { ApiError } from './api/request'
@@ -80,14 +84,12 @@ function formatDate(date: string): string {
   }).format(new Date(`${date}T00:00:00Z`))
 }
 
-function isOrderStatus(value: string): value is OrderStatus {
-  return ORDER_STATUSES.some((status) => status === value)
+interface SellerDashboardProps {
+  seller: SellerAccount
+  onLogout: () => void
 }
 
-function App() {
-  const [activeSection, setActiveSection] = useState<
-    'orders' | 'sellers' | 'carriers'
-  >('orders')
+function SellerDashboard({ seller, onLogout }: SellerDashboardProps) {
   const [orders, setOrders] = useState<ShippingOrder[]>([])
   const [page, setPage] = useState(1)
   const [pagination, setPagination] = useState({
@@ -110,8 +112,6 @@ function App() {
   const [formErrors, setFormErrors] = useState<OrderFieldErrors>({})
   const [searchText, setSearchText] = useState('')
   const [customerSearch, setCustomerSearch] = useState('')
-  const [statusUpdatingId, setStatusUpdatingId] = useState<string | null>(null)
-  const [statusError, setStatusError] = useState<string | null>(null)
   const [form, setForm] = useState<CreateOrderInput>(emptyOrderForm)
   const pendingCreatedOrders = useRef(new Map<string, ShippingOrder>())
   const submissionKey = useRef<string | null>(null)
@@ -206,13 +206,6 @@ function App() {
   }
 
   const showOrders = () => {
-    setActiveSection('orders')
-    window.location.hash = '/'
-  }
-
-  const showReferenceSection = (section: 'sellers' | 'carriers') => {
-    setActiveSection(section)
-    setSelectedId(null)
     window.location.hash = '/'
   }
 
@@ -248,27 +241,6 @@ function App() {
     setLoading(true)
     setCustomerSearch('')
     setPage(1)
-  }
-
-  const updateStatus = async (order: ShippingOrder, status: OrderStatus) => {
-    setStatusUpdatingId(order.id)
-    setStatusError(null)
-    try {
-      const updatedOrder = await updateOrderStatusRequest(order.id, status)
-      setOrders((current) =>
-        current.map((item) => (item.id === order.id ? updatedOrder : item)),
-      )
-      setSelectedOrder((current) =>
-        current?.id === order.id ? updatedOrder : current,
-      )
-      toast.success(`${order.orderNumber} updated to ${status}.`)
-    } catch (cause: unknown) {
-      setStatusError(
-        cause instanceof Error ? cause.message : 'Unable to update order status.',
-      )
-    } finally {
-      setStatusUpdatingId(null)
-    }
   }
 
   const submitOrder = async (event: FormEvent<HTMLFormElement>) => {
@@ -333,55 +305,24 @@ function App() {
         </a>
         <nav className="primary-nav" aria-label="Main navigation">
           <button
-            className={activeSection === 'orders' ? 'active' : ''}
-            aria-current={activeSection === 'orders' ? 'page' : undefined}
+            className="active"
+            aria-current="page"
             onClick={showOrders}
             type="button"
           >
             Orders
           </button>
-          <button
-            className={activeSection === 'sellers' ? 'active' : ''}
-            aria-current={activeSection === 'sellers' ? 'page' : undefined}
-            onClick={() => showReferenceSection('sellers')}
-            type="button"
-          >
-            Sellers
-          </button>
-          <button
-            className={activeSection === 'carriers' ? 'active' : ''}
-            aria-current={activeSection === 'carriers' ? 'page' : undefined}
-            onClick={() => showReferenceSection('carriers')}
-            type="button"
-          >
-            Carriers
-          </button>
         </nav>
+        <div className="account-controls">
+          <span className="account-name">{seller.name}</span>
+          <button className="secondary-button" type="button" onClick={onLogout}>
+            Sign out
+          </button>
+        </div>
       </header>
 
       <main className="page-content">
-        {activeSection !== 'orders' ? (
-          <section aria-labelledby="reference-heading">
-            <div className="page-heading">
-              <div>
-                {/* <p className="eyebrow">REFERENCE DATA</p> */}
-                <h1 id="reference-heading">
-                  {activeSection === 'sellers' ? 'Sellers' : 'Carriers'}
-                </h1>
-                {/* <p className="subtitle">
-                  Keep seller and carrier contact details up to date.
-                </p> */}
-              </div>
-            </div>
-            {/* {activeSection === 'sellers' && (
-              <p className="reference-note">
-                Orders are currently shared. Seller accounts and per-seller
-                order access are not enabled.
-              </p>
-            )} */}
-            <ReferenceManager kind={activeSection} />
-          </section>
-        ) : selectedId ? (
+        {selectedId ? (
           <section aria-labelledby="detail-heading">
             <button className="back-button" onClick={showOrders} type="button">
               <span aria-hidden="true">←</span> All orders
@@ -435,6 +376,18 @@ function App() {
                     <div><dt>Created</dt><dd>{formatDate(selectedOrder.createdAt.slice(0, 10))}</dd></div>
                   </dl>
                 </div>
+                <FulfilmentPanel
+                  key={selectedOrder.id}
+                  order={selectedOrder}
+                  onOrderUpdated={(updatedOrder) => {
+                    setSelectedOrder(updatedOrder)
+                    setOrders((current) =>
+                      current.map((item) =>
+                        item.id === updatedOrder.id ? updatedOrder : item,
+                      ),
+                    )
+                  }}
+                />
               </>
             )}
           </section>
@@ -639,7 +592,6 @@ function App() {
                 </button>
               </div>
             )}
-            {statusError && <p className="message error" role="alert">{statusError}</p>}
             {!loading && !error && orders.length === 0 && (
               <div className="message">
                 {customerSearch
@@ -694,23 +646,9 @@ function App() {
                           <td>{formatDate(order.shipmentDate)}</td>
                           <td>{formatDate(order.estimatedDelivery)}</td>
                           <td>
-                            <select
-                              className={`status-select status-${order.status.toLowerCase().replace(' ', '-')}`}
-                              aria-label={`Update status for ${order.orderNumber}`}
-                              value={order.status}
-                              disabled={statusUpdatingId !== null}
-                              onClick={(event) => event.stopPropagation()}
-                              onChange={(event) => {
-                                const nextStatus = event.target.value
-                                if (isOrderStatus(nextStatus)) {
-                                  void updateStatus(order, nextStatus)
-                                }
-                              }}
-                            >
-                              {ORDER_STATUSES.map((status) => (
-                                <option key={status} value={status}>{status}</option>
-                              ))}
-                            </select>
+                            <span className={`status status-${order.status.toLowerCase().replace(' ', '-')}`}>
+                              {order.status}
+                            </span>
                           </td>
                         </tr>
                       ))}
@@ -750,6 +688,71 @@ function App() {
       <ToastContainer />
       {/* <footer className="footer">ShipHub <span>·</span> Shipping management</footer> */}
     </div>
+  )
+}
+
+function App() {
+  const [seller, setSeller] = useState<SellerAccount | null>(null)
+  const [authLoading, setAuthLoading] = useState(true)
+  const [authError, setAuthError] = useState<string | null>(null)
+
+  useEffect(() => {
+    let active = true
+    const handleUnauthorized = () => {
+      clearSellerSession()
+      if (active) {
+        setSeller(null)
+        setAuthError('Your session has expired. Please sign in again.')
+      }
+    }
+
+    window.addEventListener('shiphub:unauthorized', handleUnauthorized)
+    getCurrentSeller()
+      .then((currentSeller) => {
+        if (active) setSeller(currentSeller)
+      })
+      .catch((cause: unknown) => {
+        if (active) {
+          setAuthError(
+            cause instanceof Error
+              ? cause.message
+              : 'Unable to verify your seller session.',
+          )
+        }
+      })
+      .finally(() => {
+        if (active) setAuthLoading(false)
+      })
+
+    return () => {
+      active = false
+      window.removeEventListener('shiphub:unauthorized', handleUnauthorized)
+    }
+  }, [])
+
+  if (authLoading) {
+    return <main className="auth-page"><p role="status">Checking seller session…</p></main>
+  }
+  if (!seller) {
+    return (
+      <SellerLogin
+        initialError={authError}
+        onAuthenticated={(authenticatedSeller) => {
+          setAuthError(null)
+          setSeller(authenticatedSeller)
+        }}
+      />
+    )
+  }
+  return (
+    <SellerDashboard
+      seller={seller}
+      onLogout={() => {
+        clearSellerSession()
+        setAuthError(null)
+        setSeller(null)
+      }}
+    />
   )
 }
 

@@ -11,7 +11,7 @@ const orderFields = new Set([
   'weightKg',
 ]);
 
-const orderStatuses = new Set(['Pending', 'In Transit', 'Delivered']);
+const orderStatuses = new Set(['Pending', 'In Transit', 'Delivered', 'Cancelled']);
 
 
 export  function validateOrderStatusInput(input) {
@@ -25,7 +25,7 @@ export  function validateOrderStatusInput(input) {
     errors.push(`Unsupported fields: ${unknownFields.join(', ')}.`)
   }
   if (!orderStatuses.has(input.status)) {
-    errors.push('status must be Pending, In Transit, or Delivered.')
+    errors.push('status must be Pending, In Transit, Delivered, or Cancelled.')
   }
   if (errors.length) {
     throw new HttpError(400, 'VALIDATION_ERROR', 'Order status is invalid.', errors)
