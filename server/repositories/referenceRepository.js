@@ -5,7 +5,7 @@ export function createReferenceRepository(pool) {
     async listSellers() {
       const { rows } = await pool.query(`
           SELECT
-            s.public_id AS id,
+            s.id AS id,
             s.name,
             s.email AS email,
             s.address,
@@ -24,7 +24,7 @@ export function createReferenceRepository(pool) {
     async getSeller(id) {
       const { rows } = await pool.query(`
     SELECT
-      s.public_id AS id,
+      s.id AS id,
       s.name,
       s.email,
       s.address,

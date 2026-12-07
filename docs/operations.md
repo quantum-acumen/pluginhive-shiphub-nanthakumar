@@ -5,7 +5,7 @@
 The application reads configuration at runtime. Keep environment values out of application code and images:
 
 - **Development:** create `.env` from `.env.example` if it does not already exist, generate local secrets, and run `npm run dev`. The API reads `.env`; Vite reads `client/.env`. Start the mock carrier separately when testing rates, labels, or tracking; see the local run instructions in the README.
-- **Tests:** run `NODE_ENV=test LOG_LEVEL=error npm test`. Tests use fake repositories and do not require live databases or production credentials.
+- **Tests:** run `NODE_ENV=test LOG_LEVEL=error npm test`. Unit, API, and carrier-backed E2E tests use isolated test doubles; database integration tests additionally require dedicated test database URLs.
 - **Production-like Compose:** the API and carrier containers run with `NODE_ENV=production` and `COMPOSE_LOG_LEVEL` (default `info`). Compose uses service DNS names for database and carrier communication. The same images can use different runtime environment values.
 
 The Compose setup requires `JWT_SECRET`, `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `USER_ADMIN_API_KEY`, `CARRIER_MOCK_API_KEY`, and `CARRIER_WEBHOOK_SECRET`. The Admin email and password bootstrap the first Admin account and are also used by the shared web login. Generate the secret values independently with:
@@ -37,6 +37,8 @@ The web app uses a role-specific JWT for Admin and Seller access. The legacy `US
 | `CARRIER_API_URL` | API-to-carrier URL | Local: `http://localhost:4010`; Compose: carrier service DNS |
 | `CARRIER_MOCK_API_KEY` | API-to-mock-carrier credential | At least 32 bytes |
 | `CARRIER_WEBHOOK_SECRET` | HMAC webhook signing secret | At least 32 bytes; shared only by API and mock carrier |
+| `CARRIER_FAULTS_ENABLED` | Enable carrier failure simulation | Mock carrier only; defaults to `false`; set to `true` only for controlled testing |
+| `CARRIER_FAULT_ADMIN_KEY` | Manage simulated carrier failures | Mock carrier only; required when fault simulation is enabled; at least 32 bytes and different from `CARRIER_MOCK_API_KEY` |
 | `SHIPHUB_WEBHOOK_URL` | Mock-to-API webhook URL | Local uses `localhost`; Compose uses the `api` service name |
 | `CARRIER_TIMEOUT_MS` | Outbound carrier timeout | Defaults to 3000 ms |
 | `CARRIER_MAX_REQUEST_BYTES` | Mock carrier request limit | Defaults to 16384; range 1024–1048576 |
@@ -52,6 +54,14 @@ The web app uses a role-specific JWT for Admin and Seller access. The legacy `US
 | `VITE_API_BASE_URL` | Browser-visible API origin | Set in `client/.env` only when relative same-origin requests are unsuitable |
 
 The server accepts Docker-secret file mounts through `JWT_SECRET_FILE`, `USER_ADMIN_API_KEY_FILE`, `CARRIER_MOCK_API_KEY_FILE`, and `CARRIER_WEBHOOK_SECRET_FILE`. When set, the file value takes precedence over the corresponding environment variable. Mount secret files read-only using the deployment platform’s secret mechanism; do not copy them into the image or commit them. Compose environment values are convenient for local development but are visible to users with access to container metadata; use mounted secrets or an external secret manager in production.
+
+### Test and schema checks
+
+Use `npm test` for Jest unit, API, and shipping E2E tests; `npm run test:carrier` runs the mock carrier's Node test suite. `npm run lint` and `npm run build` provide static and frontend build checks. The shipping E2E starts a separate carrier process with in-memory order/shipment repositories. Database integration tests only run when both `TEST_MONGODB_URI` and `TEST_DATABASE_URL` point to dedicated test databases. The MongoDB database is dropped by the test suite, so never use a development or production URL.
+
+The PostgreSQL schema is an idempotent baseline applied at API startup. Validate forward setup, transactional rollback, and repeat application with `npm run validate:migrations` against an isolated database in `DATABASE_URL`. The validator expects an empty schema, verifies that rollback removes the created tables, then applies the schema twice and checks the carrier UUID relationship. GitHub Actions runs it against a disposable PostgreSQL service. Before introducing data-destructive migrations, provide a tested down migration and a database backup/restore plan; do not treat this baseline validator as a production rollback tool.
+
+CI stages are dependency installation, server lint, frontend build, PostgreSQL schema validation, Jest (including MongoDB/PostgreSQL integration tests and the carrier-backed E2E flow), then mock-carrier tests. A failed command fails the job. CI services and credentials are disposable test-only values; no deployment occurs.
 
 Configuration is validated before the API starts. Missing secrets, invalid ports, unsupported log levels, or malformed URLs produce an error naming the setting, never its value. Logs redact configured credentials and bearer tokens. Check whether a variable is set without printing it:
 

@@ -16,7 +16,7 @@ export function createShippingController(rateService, shipmentService) {
         await rateService.selectRate(
           request.params.id,
           request.body,
-          request.body.sellerId,
+          request.auth.sellerId,
         ),
       )
     }),
@@ -31,7 +31,7 @@ export function createShippingController(rateService, shipmentService) {
     createLabel: asyncHandler(async (request, response) => {
       const result = await shipmentService.createLabel(
         request.params.id,
-        request.body.sellerId,
+        request.auth.sellerId,
       )
       response.status(result.replayed ? 200 : 201).json(result.shipment)
     }),

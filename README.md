@@ -63,6 +63,35 @@ The client uses a common email/password login. Admins see all orders and can cre
 
 Then update the password in `DATABASE_URL` in `.env` to the same value and restart the API.
 
+## Tests and CI
+
+The project uses Jest for API/service tests, Node's test runner for the carrier simulator, and Supertest for HTTP boundaries. Unit tests cover order validation/idempotency, rate selection, shipment transitions, and webhook behavior. API tests cover authentication, authorization, invalid requests, and error responses. The shipping E2E test starts the actual carrier mock process and uses isolated in-memory ShipHub repositories to verify order creation → quote retrieval → rate selection → label generation → signed tracking. It also covers invalid input and a simulated carrier outage. Database integration tests run against dedicated test databases; they verify MongoDB persistence through the order API, shipment event duplicate handling, and PostgreSQL seller/carrier reads and writes.
+
+```sh
+npm ci
+npm run lint
+npm run build
+npm test
+npm run test:carrier
+```
+
+To run the real database boundary tests locally, start isolated services and set the two test-only URLs. Do not point these variables at development or production databases; the Mongo test drops its selected database.
+
+```sh
+docker compose up -d mongo postgres
+docker compose exec postgres psql -U shiphub -d postgres -c 'CREATE DATABASE shiphub_test;'
+export TEST_MONGODB_URI=mongodb://127.0.0.1:27018/shiphub_test
+export TEST_DATABASE_URL=postgresql://shiphub:shiphub_local@127.0.0.1:5433/shiphub_test
+DATABASE_URL="$TEST_DATABASE_URL" npm run validate:migrations
+npm test
+```
+
+`npm run test:e2e` runs only the shipping workflow. `npm run test:api` runs only the order API suite. `.github/workflows/ci.yml` runs lint, frontend build, PostgreSQL schema validation, Jest (including the database tests), and carrier simulator tests for pushes and pull requests. CI uses disposable MongoDB and PostgreSQL services and test-only credentials.
+
+PostgreSQL currently uses the idempotent `server/db/postgres-schema.sql` baseline during startup rather than versioned migration files. `npm run validate:migrations` applies it inside a transaction, verifies rollback leaves no tables, then applies it twice and checks the UUID foreign-key type. CI runs this against its disposable PostgreSQL database. For a future versioned migration, add explicit forward and down scripts and test both against a fresh disposable database before deployment; back up persistent data before applying any destructive down migration.
+
+See [docs/iteration-5-review.md](./docs/iteration-5-review.md) for the code-review findings corrected in this iteration.
+
 ## REST API
 
 All API routes use the `/api/v1` prefix. JSON errors have a consistent shape:

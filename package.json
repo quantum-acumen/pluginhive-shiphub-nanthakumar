@@ -12,6 +12,9 @@
     "start": "node --env-file-if-exists=.env server/index.js",
     "test": "node --experimental-vm-modules ./node_modules/jest/bin/jest.js --runInBand",
     "test:api": "npm test -- --runTestsByPath server/test/orders.test.js",
+    "test:e2e": "npm test -- --runTestsByPath server/test/shipping.e2e.test.js",
+    "test:carrier": "node --test carrier-mock/test/*.test.js",
+    "validate:migrations": "node server/scripts/validate-postgres-schema.js",
     "lint": "eslint server"
   },
   "engines": {

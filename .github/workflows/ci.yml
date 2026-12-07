@@ -1,0 +1,64 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_DB: shiphub_ci
+          POSTGRES_USER: shiphub
+          POSTGRES_PASSWORD: shiphub_ci_only
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U shiphub -d shiphub_ci"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+      mongo:
+        image: mongo:8.0
+        ports:
+          - 27017:27017
+        options: >-
+          --health-cmd "mongosh --quiet --eval 'db.adminCommand(\"ping\").ok'"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql://shiphub:shiphub_ci_only@localhost:5432/shiphub_ci
+      TEST_DATABASE_URL: postgresql://shiphub:shiphub_ci_only@localhost:5432/shiphub_ci
+      TEST_MONGODB_URI: mongodb://localhost:27017/shiphub_ci_test
+      NODE_ENV: test
+      LOG_LEVEL: error
+      JWT_SECRET: ci-only-jwt-secret-000000000000000000000000
+      CARRIER_MOCK_API_KEY: ci-only-carrier-key-000000000000000000000
+      CARRIER_WEBHOOK_SECRET: ci-only-webhook-secret-0000000000000000000
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20.19
+          cache: npm
+      - name: Install dependencies
+        run: npm ci
+      - name: Lint server code
+        run: npm run lint
+      - name: Build frontend
+        run: npm run build
+      - name: Validate PostgreSQL schema and rollback
+        run: npm run validate:migrations
+      - name: Run unit, API integration, and shipping E2E tests
+        run: npm test
+      - name: Run carrier simulator tests
+        run: npm run test:carrier

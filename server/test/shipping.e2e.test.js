@@ -1,0 +1,291 @@
+import { spawn } from 'node:child_process'
+import { createHmac } from 'node:crypto'
+import { createServer } from 'node:http'
+import net from 'node:net'
+import { fileURLToPath } from 'node:url'
+import request from 'supertest'
+import { createApp } from '../app.js'
+import { createCarrierClient } from '../services/carrierClient.js'
+import { createRateService } from '../services/rateService.js'
+import { createShipmentService } from '../services/shipmentService.js'
+import * as orders from '../services/orderService.js'
+
+const sellerId = 'a7f74b15-b2e1-4d3b-ae28-78ca9724ef7a'
+const apiKey = 'e2e-carrier-api-key-01234567890123456789'
+const webhookSecret = 'e2e-carrier-webhook-secret-0123456789'
+const adminKey = 'e2e-carrier-fault-admin-key-0123456789'
+const carrierServerFile = fileURLToPath(new URL('../../carrier-mock/server.js', import.meta.url))
+
+function createMemoryRepositories() {
+  const data = { orders: new Map(), shipments: new Map() }
+  let nextOrder = 0
+  let nextShipment = 0
+  const orderRepository = {
+    async findByIdempotencyKey(key) {
+      return [...data.orders.values()].find((order) => order.idempotencyKey === key) ?? null
+    },
+    async create(input) {
+      const id = `65f1a2b3c4d5e6f7890a${String(++nextOrder).padStart(4, '0')}`
+      const order = { _id: id, orderNumber: `SH-2026-${String(nextOrder).padStart(8, '0')}`, status: 'Pending', createdAt: new Date(), ...input }
+      data.orders.set(id, order)
+      return order
+    },
+    async findById(id, owner) {
+      const order = data.orders.get(String(id))
+      return order && (!owner || order.sellerId === owner) ? order : null
+    },
+    async selectRate(id, owner, selectedRate) {
+      const order = await this.findById(id, owner)
+      if (!order || order.status !== 'Pending') return null
+      order.selectedRate = selectedRate
+      return order
+    },
+    async updateStatus(id, status, owner, previousStatus) {
+      const order = await this.findById(id, owner)
+      if (!order || (previousStatus && order.status !== previousStatus)) return null
+      order.status = status
+      return order
+    },
+  }
+  const shipmentRepository = {
+    async findByOrder(orderId, owner) {
+      return [...data.shipments.values()].find((item) => item.orderId === orderId && item.sellerId === owner) ?? null
+    },
+    async findByTrackingNumber(trackingNumber) {
+      return [...data.shipments.values()].find((item) => item.trackingNumber === trackingNumber) ?? null
+    },
+    async create(input) {
+      const shipment = { _id: `65f1a2b3c4d5e6f7890b${String(++nextShipment).padStart(4, '0')}`, createdAt: new Date(), updatedAt: new Date(), ...input }
+      data.shipments.set(shipment._id, shipment)
+      return shipment
+    },
+    async applyEvent(id, allowed, event) {
+      const shipment = data.shipments.get(String(id))
+      if (!shipment) return null
+      if (shipment.events.some((item) => item.eventId === event.eventId)) return { shipment, duplicate: true }
+      if (!allowed.includes(shipment.status)) return null
+      shipment.status = event.status
+      shipment.events.push(event)
+      shipment.updatedAt = new Date()
+      return { shipment, duplicate: false }
+    },
+  }
+  return { data, orderRepository, shipmentRepository }
+}
+
+async function waitForHealth(url, child, getLogs) {
+  for (let attempt = 0; attempt < 60; attempt += 1) {
+    if (child.exitCode !== null) throw new Error(`Carrier exited early: ${getLogs()}`)
+    try {
+      if ((await fetch(`${url}/health`)).ok) return
+    } catch {
+      // The child may still be binding its listener.
+    }
+    await new Promise((resolve) => setTimeout(resolve, 100))
+  }
+  throw new Error(`Carrier failed to become healthy: ${getLogs()}`)
+}
+
+async function getFreePort() {
+  const server = net.createServer()
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const { port } = server.address()
+  await new Promise((resolve) => server.close(resolve))
+  return port
+}
+
+describe('shipping workflow with the real mock carrier', () => {
+  let apiServer
+  let carrier
+  let carrierBase
+  let app
+  let stores
+  let carrierLogs = ''
+
+  beforeAll(async () => {
+    stores = createMemoryRepositories()
+    const orderService = {
+      ...orders,
+      createOrder: (input, key, _repository, owner) => orders.createOrder(input, key, stores.orderRepository, owner),
+      getOrder: (id, _repository, owner) => orders.getOrder(id, stores.orderRepository, owner),
+      selectOrderRate: (id, selected, owner) => orders.selectOrderRate(id, selected, owner, stores.orderRepository),
+      updateOrderStatus: (id, input, _repository, owner) => orders.updateOrderStatus(id, input, stores.orderRepository, owner),
+    }
+    const sink = createServer()
+    apiServer = sink
+    const carrierClient = createCarrierClient({ baseUrl: 'http://127.0.0.1:1', apiKey })
+    const rateService = createRateService({ orderService, carrierClient })
+    const shipmentService = createShipmentService({ orderService, carrierClient, repository: stores.shipmentRepository })
+    const authService = {
+      async authenticate(header) {
+        if (header === 'Bearer admin-token') return { role: 'admin', sellerId: null }
+        if (header === 'Bearer seller-token') return { role: 'seller', sellerId }
+        const error = new Error('Unauthorized')
+        error.status = 401
+        error.code = 'UNAUTHORIZED'
+        throw error
+      },
+    }
+    const referenceService = { getSeller: async () => ({ isActive: true }) }
+    app = createApp({
+      orderService,
+      referenceService,
+      userService: { getSellerAccount: async () => ({ isActive: true }) },
+      authService,
+      rateService,
+      shipmentService,
+      carrierWebhookSecret: webhookSecret,
+    })
+    await new Promise((resolve) => sink.listen(0, '127.0.0.1', resolve))
+    const apiBase = `http://127.0.0.1:${sink.address().port}`
+    carrier = spawn(process.execPath, [carrierServerFile], {
+      env: {
+        PATH: process.env.PATH,
+        PORT: String(await getFreePort()),
+        HOST: '127.0.0.1',
+        LOG_LEVEL: 'info',
+        CARRIER_MOCK_API_KEY: apiKey,
+        CARRIER_WEBHOOK_SECRET: webhookSecret,
+        SHIPHUB_WEBHOOK_URL: `${apiBase}/api/v1/webhooks/carriers`,
+        CARRIER_FAULTS_ENABLED: 'true',
+        CARRIER_FAULT_ADMIN_KEY: adminKey,
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+    let stdout = ''
+    carrier.stdout.on('data', (chunk) => { stdout += chunk })
+    carrier.stderr.on('data', (chunk) => { carrierLogs += chunk })
+    const discovered = await new Promise((resolve, reject) => {
+      const timeout = setTimeout(() => reject(new Error(`Carrier did not announce its port: ${carrierLogs}`)), 5000)
+      const poll = () => {
+        const match = stdout.match(/Mock carrier service listening at http:\/\/127\.0\.0\.1:(\d+)/)
+        if (match) { clearTimeout(timeout); resolve(Number(match[1])); return }
+        if (carrier.exitCode !== null) { clearTimeout(timeout); reject(new Error(`Carrier exited: ${carrierLogs}`)); return }
+        setTimeout(poll, 20)
+      }
+      poll()
+    })
+    carrierBase = `http://127.0.0.1:${discovered}`
+    await waitForHealth(carrierBase, carrier, () => carrierLogs)
+    const liveClient = createCarrierClient({ baseUrl: carrierBase, apiKey })
+    app = createApp({
+      orderService,
+      referenceService,
+      userService: { getSellerAccount: async () => ({ isActive: true }) },
+      authService,
+      rateService: createRateService({ orderService, carrierClient: liveClient }),
+      shipmentService: createShipmentService({ orderService, carrierClient: liveClient, repository: stores.shipmentRepository }),
+      carrierWebhookSecret: webhookSecret,
+    })
+    // Replace the temporary listener handler with the app while retaining its ephemeral port.
+    apiServer.close()
+    apiServer = createServer(app)
+    await new Promise((resolve) => apiServer.listen(Number(new URL(apiBase).port), '127.0.0.1', resolve))
+  }, 30_000)
+
+  afterAll(async () => {
+    if (carrier && carrier.exitCode === null) carrier.kill('SIGTERM')
+    if (apiServer?.listening) await new Promise((resolve) => apiServer.close(resolve))
+  })
+
+  test('creates, rates, selects, labels, and applies signed carrier tracking', async () => {
+    const created = await request(app)
+      .post('/api/v1/orders')
+      .set('Authorization', 'Bearer admin-token')
+      .set('Idempotency-Key', 'e2e-order-001')
+      .send({ sellerId, customerName: 'E2E Goods', origin: 'Austin, TX', destination: 'Dallas, TX', shipmentDate: '2026-12-10', estimatedDelivery: '2026-12-12', packageCount: 1, weightKg: 2 })
+    expect(created.status).toBe(201)
+    expect(created.body.status).toBe('Pending')
+
+    const dims = { lengthCm: 30, widthCm: 20, heightCm: 10 }
+    const quotes = await request(app).post(`/api/v1/orders/${created.body.id}/rates`).set('Authorization', 'Bearer seller-token').send({ dimensions: dims })
+    expect(quotes.status).toBe(200)
+    expect(quotes.body.data.length).toBeGreaterThan(0)
+    const selected = await request(app).post(`/api/v1/orders/${created.body.id}/rate`).set('Authorization', 'Bearer seller-token').send({ rateId: quotes.body.data[0].rateId, dimensions: dims })
+    expect(selected.status).toBe(200)
+    expect(selected.body.selectedRate.rateId).toBe(quotes.body.data[0].rateId)
+
+    const label = await request(app).post(`/api/v1/orders/${created.body.id}/shipments/labels`).set('Authorization', 'Bearer seller-token').send({})
+    expect(label.status).toBe(201)
+    expect(label.body.status).toBe('LabelCreated')
+    const repeatedLabel = await request(app).post(`/api/v1/orders/${created.body.id}/shipments/labels`).set('Authorization', 'Bearer seller-token').send({})
+    expect(repeatedLabel.status).toBe(200)
+    expect(repeatedLabel.body.trackingNumber).toBe(label.body.trackingNumber)
+
+    const delivered = await fetch(`${carrierBase}/events`, {
+      method: 'POST',
+      headers: { 'X-Api-Key': apiKey, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ carrierCode: label.body.carrierCode, trackingNumber: label.body.trackingNumber, eventType: 'PICKED_UP' }),
+    })
+    expect(delivered.status).toBe(202)
+    let tracked
+    for (let i = 0; i < 30; i += 1) {
+      tracked = await request(app).get(`/api/v1/orders/${created.body.id}/shipment`).set('Authorization', 'Bearer seller-token')
+      if (tracked.body.status === 'PickedUp') break
+      await new Promise((resolve) => setTimeout(resolve, 50))
+    }
+    expect(tracked.body.status).toBe('PickedUp')
+    expect(stores.data.orders.get(created.body.id).status).toBe('In Transit')
+    const event = {
+      eventId: tracked.body.events[0].eventId,
+      trackingNumber: tracked.body.trackingNumber,
+      eventType: tracked.body.events[0].eventType,
+      occurredAt: tracked.body.events[0].occurredAt,
+    }
+    const signature = createHmac('sha256', webhookSecret).update(JSON.stringify(event)).digest('hex')
+    const duplicate = await request(app)
+      .post(`/api/v1/webhooks/carriers/${label.body.carrierCode}`)
+      .set('X-Carrier-Signature', signature)
+      .send(event)
+    expect(duplicate.status).toBe(200)
+    expect(duplicate.body.duplicate).toBe(true)
+
+    const invalidEvent = { ...event, eventId: 'invalid-event', eventType: 'TELEPORTED' }
+    const invalidSignature = createHmac('sha256', webhookSecret).update(JSON.stringify(invalidEvent)).digest('hex')
+    const rejectedEvent = await request(app)
+      .post(`/api/v1/webhooks/carriers/${label.body.carrierCode}`)
+      .set('X-Carrier-Signature', invalidSignature)
+      .send(invalidEvent)
+    expect(rejectedEvent.status).toBe(400)
+  })
+
+  test('reports real carrier outages and rejects invalid order input', async () => {
+    const invalid = await request(app).post('/api/v1/orders').set('Authorization', 'Bearer admin-token').send({ sellerId, customerName: '' })
+    expect(invalid.status).toBe(400)
+    const pending = await request(app)
+      .post('/api/v1/orders')
+      .set('Authorization', 'Bearer admin-token')
+      .set('Idempotency-Key', 'e2e-outage-order-002')
+      .send({ sellerId, customerName: 'Outage Goods', origin: 'Austin, TX', destination: 'Dallas, TX', shipmentDate: '2026-12-10', estimatedDelivery: '2026-12-12', packageCount: 1, weightKg: 2 })
+    const order = pending.body
+    const faultHeaders = { 'X-Admin-Key': adminKey, 'Content-Type': 'application/json' }
+    const addFault = (rule) => fetch(`${carrierBase}/admin/faults`, {
+      method: 'POST', headers: faultHeaders, body: JSON.stringify(rule),
+    })
+    for (const carrierCode of ['swiftship', 'parcelpost', 'greenfreight']) {
+      expect((await addFault({ mode: 'unavailable', endpoint: 'rates', carrierCode })).status).toBe(201)
+    }
+    const dims = { lengthCm: 30, widthCm: 20, heightCm: 10 }
+    const noRates = await request(app).post(`/api/v1/orders/${order.id}/rates`).set('Authorization', 'Bearer seller-token').send({ dimensions: dims })
+    expect(noRates.status).toBe(200)
+    expect(noRates.body.data).toEqual([])
+    await fetch(`${carrierBase}/admin/faults`, { method: 'DELETE', headers: { 'X-Admin-Key': adminKey } })
+
+    const quotes = await request(app).post(`/api/v1/orders/${order.id}/rates`).set('Authorization', 'Bearer seller-token').send({ dimensions: dims })
+    const selected = await request(app).post(`/api/v1/orders/${order.id}/rate`).set('Authorization', 'Bearer seller-token').send({ rateId: quotes.body.data[0].rateId, dimensions: dims })
+    expect(selected.status).toBe(200)
+    expect((await addFault({ mode: 'unavailable', endpoint: 'labels' })).status).toBe(201)
+    const labelFailure = await request(app).post(`/api/v1/orders/${order.id}/shipments/labels`).set('Authorization', 'Bearer seller-token').send({})
+    expect(labelFailure.status).toBe(503)
+    await fetch(`${carrierBase}/admin/faults`, { method: 'DELETE', headers: { 'X-Admin-Key': adminKey } })
+    const recoveredLabel = await request(app).post(`/api/v1/orders/${order.id}/shipments/labels`).set('Authorization', 'Bearer seller-token').send({})
+    expect(recoveredLabel.status).toBe(201)
+
+    const rule = await addFault({ mode: 'unavailable', endpoint: 'rates' })
+    expect(rule.status).toBe(201)
+    const outage = await request(app).post(`/api/v1/orders/${order.id}/rates`).set('Authorization', 'Bearer seller-token').send({ dimensions: dims })
+    expect(outage.status).toBe(503)
+    expect(outage.body.error.code).toBe('CARRIER_UNAVAILABLE')
+    await fetch(`${carrierBase}/admin/faults`, { method: 'DELETE', headers: { 'X-Admin-Key': adminKey } })
+  })
+})
