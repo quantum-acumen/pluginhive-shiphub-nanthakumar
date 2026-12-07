@@ -38,11 +38,35 @@ export function getOrder(id: string): Promise<ShippingOrder> {
 export function createOrder(
   input: CreateOrderInput,
   idempotencyKey: string,
+  sellerId?: string,
 ): Promise<ShippingOrder> {
   return request<ShippingOrder>('/api/v1/orders', {
     method: 'POST',
-    body: JSON.stringify(input),
+    body: JSON.stringify({ ...input, ...(sellerId ? { sellerId } : {}) }),
     headers: { 'Idempotency-Key': idempotencyKey },
+  })
+}
+
+export function updateOrder(
+  id: string,
+  input: CreateOrderInput,
+): Promise<ShippingOrder> {
+  return request<ShippingOrder>(`/api/v1/orders/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    body: JSON.stringify(input),
+  })
+}
+
+export function assignOrder(id: string, sellerId: string): Promise<ShippingOrder> {
+  return request<ShippingOrder>(
+    `/api/v1/orders/${encodeURIComponent(id)}/seller`,
+    { method: 'PATCH', body: JSON.stringify({ sellerId }) },
+  )
+}
+
+export function deleteOrder(id: string): Promise<void> {
+  return request<void>(`/api/v1/orders/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
   })
 }
 

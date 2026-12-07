@@ -4,6 +4,7 @@ export const userRepository = {
   create: (user) => User.create(user),
   findById: (id) => User.findById(id).lean(),
   findByEmail: (email) => User.findOne({ email }).lean(),
+  findBySellerId: (sellerId) => User.findOne({ sellerId }).lean(),
   findCredentialsByEmail: (email) =>
     User.findOne({ email }).select('+password').lean(),
   update: (id, user) =>

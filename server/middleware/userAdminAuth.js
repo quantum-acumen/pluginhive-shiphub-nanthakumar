@@ -26,11 +26,17 @@ export function requireUserAdmin(authorization, expectedKey = process.env.USER_A
   }
 }
 
-export function userAdminAuth(request, _response, next) {
-  try {
-    requireUserAdmin(request.get('Authorization'))
-    next()
-  } catch (error) {
-    next(error)
+export function createUserAdminAuth(expectedKey = process.env.USER_ADMIN_API_KEY) {
+  return (request, _response, next) => {
+    try {
+      requireUserAdmin(request.get('Authorization'), expectedKey)
+      next()
+    } catch (error) {
+      next(error)
+    }
   }
+}
+
+export function userAdminAuth(request, response, next) {
+  return createUserAdminAuth()(request, response, next)
 }

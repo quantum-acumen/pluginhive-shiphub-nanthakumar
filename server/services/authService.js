@@ -1,12 +1,14 @@
 import { HttpError } from '../errors.js'
 import {
   bearerToken,
+  createAccessToken,
   createSellerToken,
   ensureJwtSecret,
-  verifySellerToken,
+  verifyAccessToken,
 } from '../utils/jwt.js'
 import { userRepository } from '../repositories/userRepository.js'
-import { verifyUserPassword } from './userService.js'
+import { hashUserPassword, verifyUserPassword } from './userService.js'
+import { logger } from '../logger.js'
 
 const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 
@@ -16,7 +18,7 @@ function userResponse(user) {
     name: user.name,
     email: user.email,
     role: user.role,
-    sellerId: user.sellerId,
+    sellerId: user.sellerId ?? null,
   }
 }
 
@@ -74,30 +76,31 @@ export function createAuthService({
   secret,
 }) {
   async function authenticate(authorization) {
-    const claims = verifySellerToken(bearerToken(authorization), secret)
+    const claims = verifyAccessToken(bearerToken(authorization), secret)
     const user = await users.findById(claims.sub)
     if (
       !user ||
       !user.isActive ||
-      user.role !== 'seller' ||
-      user.sellerId !== claims.sellerId
+      !['admin', 'seller'].includes(user.role) ||
+      user.role !== claims.role ||
+      (user.role === 'seller' &&
+        (!user.sellerId || user.sellerId !== claims.sellerId)) ||
+      (user.role === 'admin' && user.sellerId)
     ) {
-      throw new HttpError(401, 'UNAUTHORIZED', 'A valid seller bearer token is required.')
+      throw new HttpError(401, 'UNAUTHORIZED', 'A valid bearer token is required.')
     }
-    try {
-      const seller = await referenceService.getSeller(user.sellerId)
-      if (!seller) {
-        throw new HttpError(
-          401,
-          'UNAUTHORIZED',
-          'A valid seller bearer token is required.',
-        )
+    if (user.role === 'seller') {
+      try {
+        const seller = await referenceService.getSeller(user.sellerId)
+        if (!seller) {
+          throw new HttpError(401, 'UNAUTHORIZED', 'A valid seller bearer token is required.')
+        }
+      } catch (error) {
+        if (error instanceof HttpError && error.status === 404) {
+          throw new HttpError(401, 'UNAUTHORIZED', 'A valid seller bearer token is required.')
+        }
+        throw error
       }
-    } catch (error) {
-      if (error instanceof HttpError && error.status === 404) {
-        throw new HttpError(401, 'UNAUTHORIZED', 'A valid seller bearer token is required.')
-      }
-      throw error
     }
     return {
       userId: String(user._id ?? user.id),
@@ -129,7 +132,7 @@ export function createAuthService({
         try {
           await referenceService.deleteSeller(seller.id)
         } catch (rollbackError) {
-          console.error('Seller registration rollback failed:', rollbackError)
+          logger.error('Seller registration rollback failed:', rollbackError)
         }
         throw error
       }
@@ -155,22 +158,41 @@ export function createAuthService({
         : null
       if (
         !user ||
-        user.role !== 'seller' ||
+        !['admin', 'seller'].includes(user.role) ||
         !user.isActive ||
-        !user.sellerId ||
         !(await verifyUserPassword(input.password, user.password))
       ) {
         throw invalidCredentials()
       }
+      if (user.role === 'seller') {
+        if (!user.sellerId) throw invalidCredentials()
+        try {
+          if (!(await referenceService.getSeller(user.sellerId))) {
+            throw invalidCredentials()
+          }
+        } catch (error) {
+          if (error instanceof HttpError && error.status === 404) {
+            throw invalidCredentials()
+          }
+          throw error
+        }
+      }
+      const changes = { lastLogin: new Date() }
+      if (!user.password.startsWith('$2')) {
+        changes.password = await hashUserPassword(input.password)
+      }
+      if (users.update) {
+        await users.update(String(user._id ?? user.id), changes)
+      }
       const account = userResponse(user)
-      return { user: account, token: createSellerToken(account, secret) }
+      return { user: account, token: createAccessToken(account, secret) }
     },
     authenticate,
     async currentUser(authorization) {
       const auth = await authenticate(authorization)
       const user = await users.findById(auth.userId)
       if (!user) {
-        throw new HttpError(401, 'UNAUTHORIZED', 'A valid seller bearer token is required.')
+        throw new HttpError(401, 'UNAUTHORIZED', 'A valid bearer token is required.')
       }
       return userResponse(user)
     },

@@ -1,15 +1,12 @@
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto'
 import { createServer } from 'node:http'
+import { loadCarrierConfig } from './config.js'
+import { configureLogger, logger } from './logger.js'
 import { carrierProfiles, calculateRates, createMockLabel } from './rates.js'
 import { deliverWebhook } from './webhooks.js'
 
-const port = Number(process.env.PORT ?? 4010)
-const apiKey = process.env.CARRIER_MOCK_API_KEY
-const webhookSecret = process.env.CARRIER_WEBHOOK_SECRET
-const webhookUrl =
-  process.env.SHIPHUB_WEBHOOK_URL ??
-  'http://api:4000/api/v1/webhooks/carriers'
-const maximumRequestBytes = 16 * 1024
+const config = loadCarrierConfig()
+configureLogger(config.logLevel, [config.apiKey, config.webhookSecret])
 const eventTypes = [
   'PICKED_UP',
   'IN_TRANSIT',
@@ -30,7 +27,7 @@ function parseJson(request) {
     let bytes = 0
     request.on('data', (chunk) => {
       bytes += chunk.length
-      if (bytes > maximumRequestBytes) {
+      if (bytes > config.maximumRequestBytes) {
         reject(Object.assign(new Error('Request body is too large.'), { status: 413 }))
         request.destroy()
         return
@@ -50,15 +47,15 @@ function parseJson(request) {
 
 function hasApiKey(request) {
   const provided = request.headers['x-api-key']
-  if (!apiKey || typeof provided !== 'string') return false
+  if (typeof provided !== 'string') return false
   const suppliedDigest = createHash('sha256').update(provided).digest()
-  const expectedDigest = createHash('sha256').update(apiKey).digest()
+  const expectedDigest = createHash('sha256').update(config.apiKey).digest()
   return timingSafeEqual(suppliedDigest, expectedDigest)
 }
 
 function errorResponse(error) {
   const status = Number.isInteger(error?.status) ? error.status : 500
-  if (status === 500) console.error('Mock carrier request failed:', error)
+  if (status === 500) logger.error('Mock carrier request failed:', error)
   return {
     status,
     body: {
@@ -108,15 +105,6 @@ const server = createServer(async (request, response) => {
       return
     }
     if (request.method === 'POST' && url.pathname === '/events') {
-      if (!webhookSecret) {
-        send(response, 503, {
-          error: {
-            code: 'WEBHOOK_NOT_CONFIGURED',
-            message: 'Webhook delivery is not configured.',
-          },
-        })
-        return
-      }
       if (
         !carrierProfiles.some((carrier) => carrier.code === input?.carrierCode) ||
         typeof input?.trackingNumber !== 'string' ||
@@ -143,13 +131,15 @@ const server = createServer(async (request, response) => {
           : {}),
       }
       void deliverWebhook(event, {
-        baseUrl: webhookUrl,
-        secret: webhookSecret,
+        baseUrl: config.webhookUrl,
+        secret: config.webhookSecret,
       }).then((result) => {
         if (!result.delivered) {
-          console.error('Carrier webhook delivery failed:', result)
+          logger.error('Carrier webhook delivery failed:', result)
         } else {
-          console.info(`Carrier webhook delivered after ${result.attempts} attempt(s).`)
+          logger.info(
+            `Carrier webhook delivered after ${result.attempts} attempt(s).`,
+          )
         }
       })
       send(response, 202, { accepted: true, eventId: event.eventId })
@@ -164,6 +154,8 @@ const server = createServer(async (request, response) => {
   }
 })
 
-server.listen(port, '0.0.0.0', () => {
-  console.info(`Mock carrier service listening on port ${port}`)
+server.listen(config.port, config.host, () => {
+  logger.info(
+    `Mock carrier service listening at http://${config.host}:${config.port}.`,
+  )
 })

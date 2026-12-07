@@ -134,7 +134,7 @@ test('GraphQL user writes and REST reads share data and never return password ha
     role: 'user',
   })
   expect(repository.users.get(userId).password).not.toBe('a-strong-test-password')
-  expect(repository.users.get(userId).password).toMatch(/^scrypt\$/)
+  expect(repository.users.get(userId).password).toMatch(/^\$2[ab]\$/)
   expect(create.text).not.toContain('password')
 
   const passwordRead = await request(app)
@@ -176,7 +176,7 @@ test('GraphQL user writes and REST reads share data and never return password ha
   expect(deleteResult.body.data.deleteUser).toBe(true)
 })
 
-test('user management endpoints reject requests without the admin key', async () => {
+test('user management endpoints reject seller tokens and unauthenticated requests', async () => {
   const listUsers = jest.fn(async () => ({ data: [], pagination: {} }))
   const app = createTestApp({ listUsers })
   const rest = await request(app).get('/api/v1/users')
@@ -187,11 +187,11 @@ test('user management endpoints reject requests without the admin key', async ()
     .post('/graphql')
     .send({ query: '{ users { data { id } } }' })
 
-  expect(rest.status).toBe(401)
-  expect(rest.body.error.code).toBe('UNAUTHORIZED')
-  expect(invalidRest.status).toBe(401)
-  expect(invalidRest.body.error.code).toBe('UNAUTHORIZED')
-  expect(graphql.body.errors[0].extensions.code).toBe('UNAUTHORIZED')
+  expect(rest.status).toBe(403)
+  expect(rest.body.error.code).toBe('FORBIDDEN')
+  expect(invalidRest.status).toBe(403)
+  expect(invalidRest.body.error.code).toBe('FORBIDDEN')
+  expect(graphql.body.errors[0].extensions.code).toBe('FORBIDDEN')
   expect(listUsers).not.toHaveBeenCalled()
 })
 
@@ -235,13 +235,13 @@ test('duplicate emails return a conflict instead of an internal error', async ()
   ).rejects.toMatchObject({ status: 409, code: 'DUPLICATE_USER' })
 })
 
-test('user administration fails closed when the admin key is not configured', async () => {
+test('user administration remains unavailable to seller tokens without an admin key', async () => {
   delete process.env.USER_ADMIN_API_KEY
   const app = createTestApp({
     listUsers: async () => ({ data: [], pagination: {} }),
   })
   const response = await request(app).get('/api/v1/users')
 
-  expect(response.status).toBe(503)
-  expect(response.body.error.code).toBe('USER_ADMIN_AUTH_NOT_CONFIGURED')
+  expect(response.status).toBe(403)
+  expect(response.body.error.code).toBe('FORBIDDEN')
 })

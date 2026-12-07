@@ -4,6 +4,8 @@ import { HttpError, notFound } from '../errors.js'
 import { orderRepository } from '../repositories/orderRepository.js'
 import { validateIdempotencyKey, validateOrderInput, validateOrderStatusInput } from '../utils/validations.js';
 
+const sellerIdPattern =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 
 function toOrderResponse(order) {
   return {
@@ -175,9 +177,10 @@ export async function createOrder(
   repository = orderRepository,
   sellerId,
 ) {
+  conole.log("Creating order with input:", input, "idempotencyKey:", idempotencyKey, "sellerId:", sellerId);
   const data = validateOrderInput(input)
   validateIdempotencyKey(idempotencyKey)
-  const hash = requestHash(data)
+  const hash = requestHash({ ...data, sellerId: sellerId ?? null })
 
   if (idempotencyKey) {
     const existing = await repository.findByIdempotencyKey(idempotencyKey, sellerId)
@@ -199,5 +202,74 @@ export async function createOrder(
       if (existing) return replayResult(existing, hash)
     }
     throw error
+  }
+}
+
+export async function updateOrder(id, input, repository = orderRepository) {
+  if (!mongoose.isObjectIdOrHexString(id)) {
+    throw new HttpError(400, 'INVALID_ORDER_ID', 'Order ID must be a valid identifier.')
+  }
+  const changes = validateOrderInput(input)
+  const current = await repository.findById(id)
+  if (!current) throw notFound('Order')
+  if (current.status !== 'Pending' || current.selectedRate) {
+    throw new HttpError(
+      409,
+      'ORDER_NOT_EDITABLE',
+      'Only pending orders without a selected carrier rate can be edited.',
+    )
+  }
+  const updated = await repository.updateDetails(id, changes)
+  if (!updated) {
+    const latest = await repository.findById(id)
+    if (!latest) throw notFound('Order')
+    throw new HttpError(409, 'ORDER_NOT_EDITABLE', 'The order changed before it could be edited.')
+  }
+  return toOrderResponse(updated)
+}
+
+export async function assignOrder(id, sellerId, repository = orderRepository) {
+  if (!mongoose.isObjectIdOrHexString(id)) {
+    throw new HttpError(400, 'INVALID_ORDER_ID', 'Order ID must be a valid identifier.')
+  }
+  if (typeof sellerId !== 'string' || !sellerIdPattern.test(sellerId)) {
+    throw new HttpError(400, 'INVALID_SELLER_ID', 'Seller ID must be a valid UUID.')
+  }
+  const current = await repository.findById(id)
+  if (!current) throw notFound('Order')
+  if (current.status !== 'Pending' || current.selectedRate) {
+    throw new HttpError(
+      409,
+      'ORDER_NOT_ASSIGNABLE',
+      'Only pending orders without a selected carrier rate can be reassigned.',
+    )
+  }
+  const updated = await repository.assignSeller(id, sellerId)
+  if (!updated) {
+    const latest = await repository.findById(id)
+    if (!latest) throw notFound('Order')
+    throw new HttpError(409, 'ORDER_NOT_ASSIGNABLE', 'The order changed before it could be reassigned.')
+  }
+  return toOrderResponse(updated)
+}
+
+export async function deleteOrder(id, repository = orderRepository) {
+  if (!mongoose.isObjectIdOrHexString(id)) {
+    throw new HttpError(400, 'INVALID_ORDER_ID', 'Order ID must be a valid identifier.')
+  }
+  const current = await repository.findById(id)
+  if (!current) throw notFound('Order')
+  if (current.status !== 'Pending' || current.selectedRate) {
+    throw new HttpError(
+      409,
+      'ORDER_NOT_DELETABLE',
+      'Only pending orders without a selected carrier rate can be deleted.',
+    )
+  }
+  const deleted = await repository.deleteById(id)
+  if (!deleted) {
+    const latest = await repository.findById(id)
+    if (!latest) throw notFound('Order')
+    throw new HttpError(409, 'ORDER_NOT_DELETABLE', 'The order changed before it could be deleted.')
   }
 }

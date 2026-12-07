@@ -5,12 +5,12 @@ const issuer = 'shiphub'
 const audience = 'shiphub-api'
 const tokenLifetimeSeconds = 60 * 60
 
-function getSecret(secret = process.env.JWT_SECRET) {
+function getSecret(secret) {
   if (typeof secret !== 'string' || Buffer.byteLength(secret) < 32) {
     throw new HttpError(
       503,
       'AUTH_NOT_CONFIGURED',
-      'Seller authentication is not configured.',
+      'Authentication is not configured.',
     )
   }
   return secret
@@ -28,16 +28,22 @@ function signature(input, secret) {
   return createHmac('sha256', secret).update(input).digest('base64url')
 }
 
-export function createSellerToken(user, secret) {
+export function createAccessToken(user, secret) {
   const signingSecret = getSecret(secret)
+  if (!['admin', 'seller'].includes(user.role)) {
+    throw new HttpError(400, 'INVALID_ROLE', 'Only admin and seller accounts can sign in.')
+  }
+  if (user.role === 'seller' && typeof user.sellerId !== 'string') {
+    throw new HttpError(400, 'INVALID_SELLER_ID', 'Seller accounts require a seller ID.')
+  }
   const now = Math.floor(Date.now() / 1000)
   const header = encode({ alg: 'HS256', typ: 'JWT' })
   const payload = encode({
     iss: issuer,
     aud: audience,
     sub: String(user.id ?? user._id),
-    sellerId: user.sellerId,
-    role: 'seller',
+    ...(user.role === 'seller' ? { sellerId: user.sellerId } : {}),
+    role: user.role,
     iat: now,
     exp: now + tokenLifetimeSeconds,
   })
@@ -45,15 +51,19 @@ export function createSellerToken(user, secret) {
   return `${content}.${signature(content, signingSecret)}`
 }
 
-export function verifySellerToken(token, secret) {
+export function createSellerToken(user, secret) {
+  return createAccessToken({ ...user, role: 'seller' }, secret)
+}
+
+export function verifyAccessToken(token, secret) {
   const signingSecret = getSecret(secret)
   if (typeof token !== 'string' || token.length > 4096) {
-    throw new HttpError(401, 'UNAUTHORIZED', 'A valid seller bearer token is required.')
+    throw new HttpError(401, 'UNAUTHORIZED', 'A valid bearer token is required.')
   }
 
   const parts = token.split('.')
   if (parts.length !== 3) {
-    throw new HttpError(401, 'UNAUTHORIZED', 'A valid seller bearer token is required.')
+    throw new HttpError(401, 'UNAUTHORIZED', 'A valid bearer token is required.')
   }
 
   let header
@@ -62,7 +72,7 @@ export function verifySellerToken(token, secret) {
     header = JSON.parse(Buffer.from(parts[0], 'base64url').toString('utf8'))
     payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'))
   } catch {
-    throw new HttpError(401, 'UNAUTHORIZED', 'A valid seller bearer token is required.')
+    throw new HttpError(401, 'UNAUTHORIZED', 'A valid bearer token is required.')
   }
   const expected = Buffer.from(signature(`${parts[0]}.${parts[1]}`, signingSecret))
   const supplied = Buffer.from(parts[2])
@@ -73,12 +83,20 @@ export function verifySellerToken(token, secret) {
     !timingSafeEqual(supplied, expected) ||
     payload.iss !== issuer ||
     payload.aud !== audience ||
-    payload.role !== 'seller' ||
+    !['admin', 'seller'].includes(payload.role) ||
     typeof payload.sub !== 'string' ||
-    typeof payload.sellerId !== 'string' ||
+    (payload.role === 'seller' && typeof payload.sellerId !== 'string') ||
     !Number.isInteger(payload.exp) ||
     payload.exp <= Math.floor(Date.now() / 1000)
   ) {
+    throw new HttpError(401, 'UNAUTHORIZED', 'A valid bearer token is required.')
+  }
+  return payload
+}
+
+export function verifySellerToken(token, secret) {
+  const payload = verifyAccessToken(token, secret)
+  if (payload.role !== 'seller') {
     throw new HttpError(401, 'UNAUTHORIZED', 'A valid seller bearer token is required.')
   }
   return payload
@@ -90,7 +108,7 @@ export function bearerToken(authorization) {
       ? authorization.match(/^Bearer\s+([^\s]+)$/i)
       : null
   if (!match) {
-    throw new HttpError(401, 'UNAUTHORIZED', 'A valid seller bearer token is required.')
+    throw new HttpError(401, 'UNAUTHORIZED', 'A valid bearer token is required.')
   }
   return match[1]
 }

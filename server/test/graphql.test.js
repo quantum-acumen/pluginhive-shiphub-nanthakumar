@@ -8,6 +8,7 @@ process.env.USER_ADMIN_API_KEY = 'test-graphql-admin-key'
 
 const order = {
   id: '65f1a2b3c4d5e6f7890a1234',
+  sellerId: 'a7f74b15-b2e1-4d3b-ae28-78ca9724ef7a',
   orderNumber: 'SH-2026-ABC12345',
   customerName: 'Acme Goods',
   origin: 'Austin, TX',
@@ -44,7 +45,11 @@ function createTestApp(overrides = {}) {
         updatedAt: new Date('2026-12-03T08:00:00.000Z'),
       },
     ],
-    getSeller: async () => null,
+    getSeller: async (id) => ({
+      id,
+      name: 'Acme Goods',
+      email: 'sales@acme.example',
+    }),
     createSeller: async () => ({}),
     updateSeller: async () => ({}),
     deleteSeller: async () => {},
@@ -64,11 +69,18 @@ function createTestApp(overrides = {}) {
     ...overrides.userService,
   }
   const authService = {
-    authenticate: async () => ({
-      userId: '65f1a2b3c4d5e6f7890a1234',
-      sellerId: 'a7f74b15-b2e1-4d3b-ae28-78ca9724ef7a',
-      role: 'seller',
-    }),
+    authenticate: async (authorization) =>
+      authorization === 'Bearer test-admin-jwt'
+        ? {
+            userId: '65f1a2b3c4d5e6f7890a1234',
+            sellerId: null,
+            role: 'admin',
+          }
+        : {
+            userId: '65f1a2b3c4d5e6f7890a1234',
+            sellerId: 'a7f74b15-b2e1-4d3b-ae28-78ca9724ef7a',
+            role: 'seller',
+          },
     registerSeller: async () => ({}),
     login: async () => ({}),
     currentUser: async () => ({}),
@@ -87,6 +99,7 @@ function createTestApp(overrides = {}) {
     authService,
     rateService,
     shipmentService,
+    userAdminApiKey: overrides.userAdminApiKey,
   })
 }
 
@@ -102,7 +115,7 @@ describe('GraphQL API', () => {
         query: `
           query Orders($page: Int!, $pageSize: Int!) {
             orders(page: $page, pageSize: $pageSize) {
-              data { id customerName }
+              data { id customerName seller { id name } }
               pagination { page totalRecords }
             }
           }
@@ -113,7 +126,14 @@ describe('GraphQL API', () => {
     expect(response.status).toBe(200)
     expect(response.body.errors).toBeUndefined()
     expect(response.body.data.orders).toEqual({
-      data: [{ id: order.id, customerName: order.customerName }],
+      data: [{
+        id: order.id,
+        customerName: order.customerName,
+        seller: {
+          id: 'a7f74b15-b2e1-4d3b-ae28-78ca9724ef7a',
+          name: 'Acme Goods',
+        },
+      }],
       pagination: { page: 2, totalRecords: 6 },
     })
     expect(listOrders).toHaveBeenCalledWith({
@@ -148,7 +168,31 @@ describe('GraphQL API', () => {
       .post('/graphql')
       .send({ query: '{ sellers { id email } }' })
 
-    expect(response.body.errors[0].extensions.code).toBe('UNAUTHORIZED')
+    expect(response.body.errors[0].extensions.code).toBe('FORBIDDEN')
+  })
+
+  test('uses the injected admin key for GraphQL user deletion', async () => {
+    const previousKey = process.env.USER_ADMIN_API_KEY
+    delete process.env.USER_ADMIN_API_KEY
+    try {
+      const injectedKey = 'mounted-admin-key-for-graphql-delete'
+      const app = createTestApp({
+        userAdminApiKey: injectedKey,
+        userService: { deleteUser: async () => true },
+      })
+      const response = await request(app)
+        .post('/graphql')
+        .set('Authorization', `Bearer ${injectedKey}`)
+        .send({
+          query: 'mutation { deleteUser(id: "65f1a2b3c4d5e6f7890a1234") }',
+        })
+
+      expect(response.body.errors).toBeUndefined()
+      expect(response.body.data.deleteUser).toBe(true)
+    } finally {
+      if (previousKey === undefined) delete process.env.USER_ADMIN_API_KEY
+      else process.env.USER_ADMIN_API_KEY = previousKey
+    }
   })
 
   test('reuses order creation and status-update business logic', async () => {
@@ -159,6 +203,20 @@ describe('GraphQL API', () => {
     }))
     const app = createTestApp({
       orderService: { createOrder, updateOrderStatus },
+      authService: {
+        authenticate: async (authorization) =>
+          authorization === 'Bearer test-admin-jwt'
+            ? {
+                userId: '65f1a2b3c4d5e6f7890a1234',
+                sellerId: null,
+                role: 'admin',
+              }
+            : {
+                userId: '65f1a2b3c4d5e6f7890a1234',
+                sellerId: 'a7f74b15-b2e1-4d3b-ae28-78ca9724ef7a',
+                role: 'seller',
+              },
+      },
     })
     const input = {
       customerName: order.customerName,
@@ -175,13 +233,18 @@ describe('GraphQL API', () => {
       .send({
         query: `
           mutation CreateOrder($input: CreateOrderInput!) {
-            createOrder(input: $input, idempotencyKey: "graphql-create-1") {
+            createOrder(
+              input: $input,
+              sellerId: "a7f74b15-b2e1-4d3b-ae28-78ca9724ef7a",
+              idempotencyKey: "graphql-create-1"
+            ) {
               id orderNumber
             }
           }
         `,
         variables: { input },
       })
+      .set('Authorization', 'Bearer test-admin-jwt')
     const updated = await request(app)
       .post('/graphql')
       .send({

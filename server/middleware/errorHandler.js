@@ -1,4 +1,5 @@
 import { HttpError } from '../errors.js'
+import { logger } from '../logger.js'
 
 function isDatabaseUnavailable(error) {
   return (
@@ -63,7 +64,7 @@ export function errorHandler(error, _request, response, next) {
     message = 'A required database is currently unavailable.'
   }
 
-  if (status === 500) console.error('Request failed:', error)
+  if (status === 500) logger.error('Request failed:', error)
   response.status(status).json({
     error: {
       code,

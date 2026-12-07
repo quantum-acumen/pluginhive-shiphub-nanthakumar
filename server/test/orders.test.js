@@ -17,9 +17,15 @@ const order = {
   weightKg: 12.5,
   createdAt: '2026-12-03T08:00:00.000Z',
 }
+const sellerId = 'a7f74b15-b2e1-4d3b-ae28-78ca9724ef7a'
+const adminAuthorization = 'Bearer test-admin-token'
 
 function createTestApp(overrides = {}) {
-  const { authService: authServiceOverrides, ...serviceOverrides } = overrides
+  const {
+    authService: authServiceOverrides,
+    userService: userServiceOverrides,
+    ...serviceOverrides
+  } = overrides
   const service = {
     listOrders: async () => ({
       data: [order],
@@ -48,13 +54,21 @@ function createTestApp(overrides = {}) {
     createUser: async () => ({}),
     updateUser: async () => ({}),
     deleteUser: async () => true,
+    ...userServiceOverrides,
   }
   const authService = {
-    authenticate: async () => ({
-      userId: '65f1a2b3c4d5e6f7890a1234',
-      sellerId: 'a7f74b15-b2e1-4d3b-ae28-78ca9724ef7a',
-      role: 'seller',
-    }),
+    authenticate: async (authorization) =>
+      authorization === adminAuthorization
+        ? {
+            userId: '65f1a2b3c4d5e6f7890a1234',
+            sellerId: null,
+            role: 'admin',
+          }
+        : {
+            userId: '65f1a2b3c4d5e6f7890a1234',
+            sellerId,
+            role: 'seller',
+          },
     registerSeller: async () => ({}),
     login: async () => ({}),
     currentUser: async () => ({}),
@@ -156,12 +170,14 @@ describe('versioned order API', () => {
 
     const first = await request(app)
       .post('/api/v1/orders')
+      .set('Authorization', adminAuthorization)
       .set('Idempotency-Key', 'same-request')
-      .send({ customerName: 'Acme Goods' })
+      .send({ sellerId, customerName: 'Acme Goods' })
     const replay = await request(app)
       .post('/api/v1/orders')
+      .set('Authorization', adminAuthorization)
       .set('Idempotency-Key', 'same-request')
-      .send({ customerName: 'Acme Goods' })
+      .send({ sellerId, customerName: 'Acme Goods' })
     expect(first.status).toBe(201)
     expect(first.body.id).toBe(order.id)
     expect(first.headers['idempotency-replayed']).toBe('false')
@@ -171,8 +187,71 @@ describe('versioned order API', () => {
       { customerName: 'Acme Goods' },
       'same-request',
       undefined,
-      'a7f74b15-b2e1-4d3b-ae28-78ca9724ef7a',
+      sellerId,
     )
+  })
+
+  test('seller tokens cannot create orders', async () => {
+    const createOrder = jest.fn(async () => ({ order, replayed: false }))
+    const response = await request(createTestApp({ createOrder }))
+      .post('/api/v1/orders')
+      .set('Authorization', 'Bearer seller-token')
+      .send({ sellerId, customerName: 'Acme Goods' })
+
+    expect(response.status).toBe(403)
+    expect(response.body.error.code).toBe('FORBIDDEN')
+    expect(createOrder).not.toHaveBeenCalled()
+  })
+
+  test('admin order-management endpoints reuse the order service', async () => {
+    const updateOrder = jest.fn(async () => order)
+    const assignOrder = jest.fn(async () => order)
+    const deleteOrder = jest.fn(async () => {})
+    const app = createTestApp({ updateOrder, assignOrder, deleteOrder })
+    const authorization = { Authorization: adminAuthorization }
+    const updated = await request(app)
+      .put(`/api/v1/orders/${order.id}`)
+      .set(authorization)
+      .send({ customerName: 'Acme Goods' })
+    const reassigned = await request(app)
+      .patch(`/api/v1/orders/${order.id}/seller`)
+      .set(authorization)
+      .send({ sellerId })
+    const removed = await request(app)
+      .delete(`/api/v1/orders/${order.id}`)
+      .set(authorization)
+
+    expect(updated.status).toBe(200)
+    expect(updateOrder).toHaveBeenCalledWith(order.id, { customerName: 'Acme Goods' })
+    expect(reassigned.status).toBe(200)
+    expect(assignOrder).toHaveBeenCalledWith(order.id, sellerId)
+    expect(removed.status).toBe(204)
+    expect(deleteOrder).toHaveBeenCalledWith(order.id)
+  })
+
+  test('admin order operations reject inactive seller accounts', async () => {
+    const createOrder = jest.fn(async () => ({ order, replayed: false }))
+    const assignOrder = jest.fn(async () => order)
+    const app = createTestApp({
+      createOrder,
+      assignOrder,
+      userService: { getSellerAccount: async () => ({ isActive: false }) },
+    })
+    const create = await request(app)
+      .post('/api/v1/orders')
+      .set('Authorization', adminAuthorization)
+      .send({ sellerId, customerName: 'Acme Goods' })
+    const assign = await request(app)
+      .patch(`/api/v1/orders/${order.id}/seller`)
+      .set('Authorization', adminAuthorization)
+      .send({ sellerId })
+
+    expect(create.status).toBe(409)
+    expect(create.body.error.code).toBe('SELLER_ACCOUNT_INACTIVE')
+    expect(assign.status).toBe(409)
+    expect(assign.body.error.code).toBe('SELLER_ACCOUNT_INACTIVE')
+    expect(createOrder).not.toHaveBeenCalled()
+    expect(assignOrder).not.toHaveBeenCalled()
   })
 
   test('uses the consistent error response for invalid requests and missing orders', async () => {
@@ -190,7 +269,10 @@ describe('versioned order API', () => {
       },
     })
 
-    const invalid = await request(app).post('/api/v1/orders').send({})
+    const invalid = await request(app)
+      .post('/api/v1/orders')
+      .set('Authorization', adminAuthorization)
+      .send({ sellerId })
     const missing = await request(app).get('/api/v1/orders/65f1a2b3c4d5e6f7890a1234')
     const badId = await request(app).get('/api/v1/orders/not-an-id')
 
@@ -290,6 +372,28 @@ describe('order service', () => {
         if (!existing) return null
         existing.status = status
         return existing
+      },
+      updateDetails: async (id, changes) => {
+        const existing = orders.find(
+          (item) => String(item._id) === id && item.status === 'Pending',
+        )
+        if (!existing) return null
+        Object.assign(existing, changes)
+        return existing
+      },
+      assignSeller: async (id, sellerId) => {
+        const existing = orders.find(
+          (item) => String(item._id) === id && item.status === 'Pending',
+        )
+        if (!existing) return null
+        existing.sellerId = sellerId
+        return existing
+      },
+      deleteById: async (id) => {
+        const index = orders.findIndex(
+          (item) => String(item._id) === id && item.status === 'Pending',
+        )
+        return index < 0 ? null : orders.splice(index, 1)[0]
       },
       findByIdempotencyKey: async (key) =>
         orders.find((item) => item.idempotencyKey === key) ?? null,
@@ -474,5 +578,45 @@ describe('order service', () => {
         repository,
       ),
     ).rejects.toMatchObject({ status: 404, code: 'NOT_FOUND' })
+  })
+
+  test('supports validated admin edits, seller reassignment, and deletion', async () => {
+    const repository = fakeRepository()
+    const created = await orderService.createOrder(input, undefined, repository)
+    const updated = await orderService.updateOrder(
+      created.order.id,
+      { ...input, customerName: 'Updated customer' },
+      repository,
+    )
+    expect(updated.customerName).toBe('Updated customer')
+
+    const assigned = await orderService.assignOrder(
+      created.order.id,
+      sellerId,
+      repository,
+    )
+    expect(assigned.sellerId).toBe(sellerId)
+    await expect(
+      orderService.assignOrder(created.order.id, 'not-a-uuid', repository),
+    ).rejects.toMatchObject({ status: 400, code: 'INVALID_SELLER_ID' })
+
+    await orderService.deleteOrder(created.order.id, repository)
+    expect(repository.orders).toHaveLength(0)
+  })
+
+  test('does not allow admin edits to progressed or rated orders', async () => {
+    const repository = fakeRepository()
+    const created = await orderService.createOrder(input, undefined, repository)
+    repository.orders[0].status = 'In Transit'
+
+    await expect(
+      orderService.updateOrder(created.order.id, input, repository),
+    ).rejects.toMatchObject({ status: 409, code: 'ORDER_NOT_EDITABLE' })
+    await expect(
+      orderService.assignOrder(created.order.id, sellerId, repository),
+    ).rejects.toMatchObject({ status: 409, code: 'ORDER_NOT_ASSIGNABLE' })
+    await expect(
+      orderService.deleteOrder(created.order.id, repository),
+    ).rejects.toMatchObject({ status: 409, code: 'ORDER_NOT_DELETABLE' })
   })
 })

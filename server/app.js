@@ -11,6 +11,8 @@ import { createUsersRouter } from './routes/users.js'
 import { createAuthRouter } from './routes/auth.js'
 import { createWebhookRouter } from './routes/webhooks.js'
 import { createSellerAuth } from './middleware/sellerAuth.js'
+import { createAdminAuth } from './middleware/adminAuth.js'
+import { createCarrierWebhookAuth } from './middleware/carrierWebhookAuth.js'
 
 const projectDirectory = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -24,13 +26,17 @@ export function createApp({
   authService,
   rateService,
   shipmentService,
+  clientOrigin = 'http://localhost:5173',
+  userAdminApiKey = process.env.USER_ADMIN_API_KEY,
+  carrierWebhookSecret,
 }) {
   const app = express()
-  const allowedOrigin = process.env.CLIENT_ORIGIN ?? 'http://localhost:5173'
+  const adminAuth = createAdminAuth(authService, userAdminApiKey)
+  const webhookAuth = createCarrierWebhookAuth(carrierWebhookSecret)
 
   app.use((request, response, next) => {
-    response.setHeader('Access-Control-Allow-Origin', allowedOrigin)
-    response.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, DELETE, OPTIONS')
+    response.setHeader('Access-Control-Allow-Origin', clientOrigin)
+    response.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS')
     response.setHeader(
       'Access-Control-Allow-Headers',
       'Content-Type, Idempotency-Key, Authorization, X-Carrier-Signature',
@@ -55,6 +61,7 @@ export function createApp({
       referenceService,
       userService,
       authService,
+      userAdminApiKey,
     }),
   )
 
@@ -66,13 +73,18 @@ export function createApp({
       orderService,
       rateService,
       shipmentService,
+      referenceService,
+      userService,
       authenticate,
     }),
   )
-  app.use('/api/v1/webhooks', createWebhookRouter(shipmentService))
-  app.use('/api/v1/sellers', createSellersRouter(referenceService))
-  app.use('/api/v1/carriers', createCarriersRouter(referenceService))
-  app.use('/api/v1/users', createUsersRouter(userService))
+  app.use('/api/v1/webhooks', createWebhookRouter(shipmentService, webhookAuth))
+  app.use(
+    '/api/v1/sellers',
+    createSellersRouter(referenceService, adminAuth, { userService, authService }),
+  )
+  app.use('/api/v1/carriers', createCarriersRouter(referenceService, adminAuth))
+  app.use('/api/v1/users', createUsersRouter(userService, adminAuth))
   app.use('/api/v1', (_request, _response, next) => {
     next(new HttpError(404, 'ENDPOINT_NOT_FOUND', 'API endpoint not found.'))
   })

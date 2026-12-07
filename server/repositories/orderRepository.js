@@ -42,4 +42,22 @@ export const orderRepository = {
       .select('+requestHash +idempotencyKey')
       .lean(),
   create: (order) => Order.create(order),
+  updateDetails: (id, changes) =>
+    Order.findOneAndUpdate(
+      { _id: id, status: 'Pending', 'selectedRate.rateId': { $exists: false } },
+      { $set: changes },
+      { new: true, runValidators: true },
+    ).lean(),
+  assignSeller: (id, sellerId) =>
+    Order.findOneAndUpdate(
+      { _id: id, status: 'Pending', 'selectedRate.rateId': { $exists: false } },
+      { $set: { sellerId } },
+      { new: true, runValidators: true },
+    ).lean(),
+  deleteById: (id) =>
+    Order.findOneAndDelete({
+      _id: id,
+      status: 'Pending',
+      'selectedRate.rateId': { $exists: false },
+    }).lean(),
 }

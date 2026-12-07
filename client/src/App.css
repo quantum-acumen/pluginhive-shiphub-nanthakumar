@@ -357,7 +357,42 @@ h1 {
   padding-bottom: 0;
 }
 
-.table-card,
+.table-card {
+  overflow: hidden;
+  border: 1px solid #e4e8ef;
+  border-radius: 12px;
+  background: #fff;
+  box-shadow: 0 8px 24px rgb(26 44 79 / 4%);
+}
+
+.admin-order-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 12px;
+  margin: 18px 0 24px;
+}
+
+.admin-order-actions label {
+  display: grid;
+  min-width: 190px;
+  gap: 7px;
+  color: #52617a;
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.admin-order-actions select {
+  min-width: 190px;
+  padding: 10px 11px;
+  border: 1px solid #dce2eb;
+  border-radius: 7px;
+  color: #263650;
+  background: #fff;
+  font: inherit;
+  font-size: 14px;
+}
+
 .detail-card {
   overflow: hidden;
   border: 1px solid #e4e8ef;

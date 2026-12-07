@@ -48,7 +48,7 @@ function referenceRepository() {
   }
 }
 
-function createTestApp(referenceService) {
+function createTestApp(referenceService, overrides = {}) {
   const orderService = {
     listOrders: async () => ({ data: [], pagination: {} }),
     getOrder: async () => ({}),
@@ -60,6 +60,7 @@ function createTestApp(referenceService) {
     createUser: async () => ({}),
     updateUser: async () => ({}),
     deleteUser: async () => true,
+    ...overrides.userService,
   }
   const authService = {
     authenticate: async () => ({
@@ -70,6 +71,7 @@ function createTestApp(referenceService) {
     registerSeller: async () => ({}),
     login: async () => ({}),
     currentUser: async () => ({}),
+    ...overrides.authService,
   }
   const rateService = { getRates: async () => [], selectRate: async () => ({}) }
   const shipmentService = {
@@ -140,12 +142,80 @@ test('reference APIs reject invalid records and identifiers', async () => {
   expect(invalidId.body.error.code).toBe('INVALID_ID')
 })
 
-test('reference APIs require the user-admin key', async () => {
+test('reference APIs reject seller tokens', async () => {
   const app = createTestApp(createReferenceService(referenceRepository()))
   const response = await request(app).get('/api/v1/sellers')
 
-  expect(response.status).toBe(401)
-  expect(response.body.error.code).toBe('UNAUTHORIZED')
+  expect(response.status).toBe(403)
+  expect(response.body.error.code).toBe('FORBIDDEN')
+})
+
+test('reference APIs accept Admin JWTs and reject Seller JWTs', async () => {
+  const app = createTestApp(createReferenceService(referenceRepository()), {
+    authService: {
+      authenticate: async (authorization) => ({
+        userId: '65f1a2b3c4d5e6f7890a1234',
+        sellerId: null,
+        role: authorization === 'Bearer admin-jwt' ? 'admin' : 'seller',
+      }),
+    },
+  })
+
+  const admin = await request(app)
+    .get('/api/v1/sellers')
+    .set('Authorization', 'Bearer admin-jwt')
+  const seller = await request(app)
+    .get('/api/v1/sellers')
+    .set('Authorization', 'Bearer seller-jwt')
+
+  expect(admin.status).toBe(200)
+  expect(seller.status).toBe(403)
+})
+
+test('admin seller management creates linked accounts and deactivates them safely', async () => {
+  const service = createReferenceService(referenceRepository())
+  let account = null
+  const userService = {
+    getSellerAccount: async () => account,
+    setSellerActive: async (_sellerId, isActive) => {
+      account = { isActive }
+      return account
+    },
+  }
+  const authService = {
+    registerSeller: async (input) => {
+      const seller = await service.createSeller({
+        name: input.name,
+        email: input.email,
+        address: input.address ?? null,
+      })
+      account = { isActive: true }
+      return { user: { sellerId: seller.id } }
+    },
+  }
+  const app = createTestApp(service, { userService, authService })
+
+  const created = await request(app)
+    .post('/api/v1/sellers')
+    .set('Authorization', adminAuthorization)
+    .send({
+      name: 'Acme Seller',
+      email: 'account@example.com',
+      password: 'seller-password-123',
+    })
+  const deactivated = await request(app)
+    .patch(`/api/v1/sellers/${sellerId}`)
+    .set('Authorization', adminAuthorization)
+    .send({ isActive: false })
+  const listed = await request(app)
+    .get('/api/v1/sellers')
+    .set('Authorization', adminAuthorization)
+
+  expect(created.status).toBe(201)
+  expect(created.body).toMatchObject({ id: sellerId, isActive: true })
+  expect(created.body.token).toBeUndefined()
+  expect(deactivated.body.isActive).toBe(false)
+  expect(listed.body.data[0].isActive).toBe(false)
 })
 
 test('reference service returns 404 for a valid but missing record', async () => {

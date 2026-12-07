@@ -1,6 +1,6 @@
 # ShipHub Shipping Management
 
-ShipHub is a React/Vite seller portal backed by a versioned Node.js API. Orders and user accounts are stored in MongoDB; seller and carrier reference data is stored in PostgreSQL. Seller accounts own their orders and use bearer tokens for API access. A mock carrier runs alongside the API in Docker Compose for rate quotes, labels, and signed tracking webhooks.
+ShipHub is a React/Vite seller and admin portal backed by a versioned Node.js API. Orders and user accounts are stored in MongoDB; seller and carrier reference data is stored in PostgreSQL. Admins and sellers use the same email/password login and receive role-specific JWT access. Sellers can only access assigned orders; admins can manage orders and seller accounts. A mock carrier runs alongside the API in Docker Compose for rate quotes, labels, and signed tracking webhooks.
 
 ## Requirements
 
@@ -11,13 +11,15 @@ ShipHub is a React/Vite seller portal backed by a versioned Node.js API. Orders 
 ## Run the complete stack with Docker Compose
 
 ```sh
-cp .env.example .env
-# Set JWT_SECRET, CARRIER_MOCK_API_KEY, and CARRIER_WEBHOOK_SECRET in .env.
+test -f .env || cp .env.example .env
+# Set ADMIN_EMAIL, ADMIN_PASSWORD, USER_ADMIN_API_KEY, JWT_SECRET,
+# CARRIER_MOCK_API_KEY, CARRIER_WEBHOOK_SECRET, and CLIENT_ORIGIN in .env.
 # Generate each value with: node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"
+chmod 600 .env
 docker compose up --build
 ```
 
-Open `http://localhost:4000`. Compose starts the API, mock carrier, MongoDB, and PostgreSQL on a private network. Only the API and mock-carrier ports are published; database files use named volumes and remain after containers restart or are recreated. Set `USER_ADMIN_API_KEY` in `.env` if you need the separate administrative user, seller-reference, or carrier-reference APIs; seller registration and order fulfilment do not require it.
+Open `http://localhost:4000` and sign in using `ADMIN_EMAIL` and `ADMIN_PASSWORD` from the local `.env`. The API bootstraps that Admin account on startup. Compose starts the API, mock carrier, MongoDB, and PostgreSQL on a private network. Only the API and mock-carrier ports are published; database files use named volumes and remain after containers restart or are recreated. `USER_ADMIN_API_KEY` remains available for administrative API clients, while the web app uses the Admin JWT.
 
 ```sh
 docker compose logs -f api
@@ -26,6 +28,8 @@ docker compose down
 
 `docker compose down` keeps the database volumes. To delete the stored development data too, run `docker compose down -v`. The default PostgreSQL password is for local development only; set `POSTGRES_PASSWORD` in `.env` before using this setup outside a local machine.
 
+See [docs/operations.md](./docs/operations.md) for the environment-variable reference, secret-file support, production-like setup, and Linux/container troubleshooting commands.
+
 ## Run the API and frontend locally
 
 Install dependencies and configure the local database URLs:
@@ -33,13 +37,13 @@ Install dependencies and configure the local database URLs:
 ```sh
 npm ci
 npm ci --prefix client
-cp .env.example .env
-cp client/.env.example client/.env
+test -f .env || cp .env.example .env
+test -f client/.env || cp client/.env.example client/.env
 docker compose -f docker-compose.yml -f docker-compose.local.yml up -d mongo postgres
 npm run dev
 ```
 
-The API listens on `http://localhost:4000`; Vite runs on `http://localhost:5173` and proxies `/api/v1` to the API. `MONGODB_URI`, `DATABASE_URL`, `PORT`, `HOST`, `CLIENT_ORIGIN`, `JWT_SECRET`, `CARRIER_API_URL`, `CARRIER_MOCK_API_KEY`, and `CARRIER_WEBHOOK_SECRET` are read from the root `.env`. Configure `USER_ADMIN_API_KEY` to enable protected user and reference-data administration operations. PostgreSQL tables are created idempotently at API startup.
+The API listens on `http://localhost:4000`; Vite runs on `http://localhost:5173` and proxies `/api/v1` to the API. `MONGODB_URI`, `DATABASE_URL`, `PORT`, `HOST`, `CLIENT_ORIGIN`, `JWT_SECRET`, `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `CARRIER_API_URL`, `CARRIER_MOCK_API_KEY`, and `CARRIER_WEBHOOK_SECRET` are read from the root `.env`. PostgreSQL tables are created idempotently at API startup.
 
 The local override publishes MongoDB and PostgreSQL only on loopback (`27018` and `5433`) so the host-run API can reach them. The normal `docker compose up --build` setup does not publish database ports. Keep the password in `DATABASE_URL` synchronized with `POSTGRES_PASSWORD`. PostgreSQL only applies `POSTGRES_PASSWORD` when its data volume is initialized; changing it later does not change the stored role password. To apply a new password to an existing local Compose database, run:
 
@@ -55,7 +59,7 @@ PORT=4010 SHIPHUB_WEBHOOK_URL=http://localhost:4000/api/v1/webhooks/carriers \
   node --env-file-if-exists=.env carrier-mock/server.js
 ```
 
-The client provides seller registration and sign-in, an order list scoped to the signed-in seller, order creation, carrier-rate comparison, label generation, and tracking history. Order creation validates required fields and shipment dates, displays field-level and server errors, prevents repeated submissions, and shows loading, retry, and empty states. Seller and carrier reference data is an administrative API and is not exposed as seller-management UI.
+The client uses a common email/password login. Admins see all orders and can create, edit, reassign, and delete eligible orders, manage sellers, and update order statuses. Sellers see only assigned orders and can access their shipment and tracking details. Order forms validate required fields and dates and show loading, retry, and empty states.
 
 Then update the password in `DATABASE_URL` in `.env` to the same value and restart the API.
 
@@ -78,11 +82,14 @@ All API routes use the `/api/v1` prefix. JSON errors have a consistent shape:
 | Method | Path | Description |
 | --- | --- | --- |
 | `GET` | `/api/v1/orders?page=1&pageSize=10&customerName=Acme` | Paginated orders; customer search is optional and case-insensitive |
-| `POST` | `/api/v1/orders` | Create an order |
+| `POST` | `/api/v1/orders` | Admin-only order creation with `sellerId` |
 | `GET` | `/api/v1/orders/:id` | Get one order |
 | `PATCH` | `/api/v1/orders/:id/status` | Apply a valid order-status transition (`Pending`, `In Transit`, `Delivered`, `Cancelled`) |
+| `PUT` | `/api/v1/orders/:id` | Admin-only edit of an eligible pending order |
+| `PATCH` | `/api/v1/orders/:id/seller` | Admin-only assignment to an active seller |
+| `DELETE` | `/api/v1/orders/:id` | Admin-only deletion of an eligible pending order |
 
-Every order route requires `Authorization: Bearer <seller-jwt>` and returns only orders owned by that seller. Register or sign in using the authentication endpoints below. `page` defaults to `1`; `pageSize` defaults to `10` and is limited to `100`. The list response includes order records and page totals:
+Every order route requires a valid role JWT. Sellers receive only their own orders; Admins can view all orders. Sellers cannot create, edit, reassign, or delete orders. Status updates are available to Admins and are limited to a seller's own orders for seller tokens. Order details, assignment, and deletion are limited to pending orders without a selected carrier rate. `page` defaults to `1`; `pageSize` defaults to `10` and is limited to `100`. The list response includes order records and page totals:
 
 ```json
 {
@@ -112,15 +119,15 @@ Valid order statuses are `Pending`, `In Transit`, `Delivered`, and `Cancelled`; 
 | Method | Path | Description |
 | --- | --- | --- |
 | `POST` | `/api/v1/auth/register` | Create a seller and linked login account |
-| `POST` | `/api/v1/auth/login` | Exchange seller credentials for a JWT |
-| `GET` | `/api/v1/auth/me` | Return the authenticated seller account |
+| `POST` | `/api/v1/auth/login` | Exchange Admin or seller credentials for a role JWT |
+| `GET` | `/api/v1/auth/me` | Return the authenticated account and role |
 | `POST` | `/api/v1/orders/:id/rates` | Compare carrier rates for package dimensions |
 | `POST` | `/api/v1/orders/:id/rate` | Select a currently available rate |
 | `GET` | `/api/v1/orders/:id/shipment` | Retrieve label and tracking details |
 | `POST` | `/api/v1/orders/:id/shipments/labels` | Generate a label for the selected rate |
 | `POST` | `/api/v1/webhooks/carriers/:carrierCode` | Receive an HMAC-signed carrier tracking event |
 
-Registration accepts `name`, `email`, `password` (8–128 characters), and optional `address`; it creates both a PostgreSQL seller and a linked MongoDB seller user. Login returns `{ "user": ..., "token": ... }`. The UI stores the JWT in session storage and sends it as a bearer token. Orders created by accounts before seller ownership was introduced are not automatically assigned to any seller; they remain inaccessible through seller-scoped APIs until an administrator safely reconciles ownership.
+The Admin account is bootstrapped from `ADMIN_EMAIL` and `ADMIN_PASSWORD`. Admins create linked seller accounts from the Admin dashboard. The legacy registration endpoint accepts `name`, `email`, `password` (8–128 characters), and optional `address`; it creates both a PostgreSQL seller and a linked MongoDB seller user. Login returns `{ "user": ..., "token": ... }`; the common UI stores the JWT in session storage and shows the dashboard matching the account role. Orders created before seller ownership was introduced are not automatically assigned to a seller and remain inaccessible through seller-scoped APIs until reconciled by an administrator.
 
 Rate and rate-selection requests take dimensions in centimeters, each greater than `0` and at most `300`:
 
@@ -142,11 +149,17 @@ Manual end-to-end seller and carrier check:
 export API=http://localhost:4000
 export CARRIER=http://localhost:4010
 export CARRIER_MOCK_API_KEY='the-value-from-.env'
+curl -sS "$API/api/v1/auth/login" \
+  -H 'Content-Type: application/json' \
+  -d '{"email":"the-ADMIN_EMAIL-from-.env","password":"the-ADMIN_PASSWORD-from-.env"}'
+export ADMIN_JWT='paste-the-returned-admin-token-here'
 
-# Register and keep the returned token for subsequent calls.
-curl -sS "$API/api/v1/auth/register" \
+# Create a seller login as Admin; copy its id into SELLER_ID.
+curl -sS "$API/api/v1/sellers" \
+  -H "Authorization: Bearer $ADMIN_JWT" \
   -H 'Content-Type: application/json' \
   -d '{"name":"Test Seller","email":"seller@example.com","password":"replace-with-a-test-password"}'
+export SELLER_ID='paste-the-returned-seller-id-here'
 
 # Sign in after registration; copy the token into SELLER_TOKEN.
 curl -sS "$API/api/v1/auth/login" \
@@ -154,12 +167,12 @@ curl -sS "$API/api/v1/auth/login" \
   -d '{"email":"seller@example.com","password":"replace-with-a-test-password"}'
 export SELLER_TOKEN='paste-the-returned-token-here'
 
-# Create an order. Copy its id into ORDER_ID.
+# Admin creates and assigns the order. Copy its id into ORDER_ID.
 curl -sS "$API/api/v1/orders" \
-  -H "Authorization: Bearer $SELLER_TOKEN" \
+  -H "Authorization: Bearer $ADMIN_JWT" \
   -H 'Content-Type: application/json' \
   -H 'Idempotency-Key: manual-shipping-check-001' \
-  -d '{"customerName":"Acme Goods","origin":"Austin, TX","destination":"Dallas, TX","shipmentDate":"2026-12-10","estimatedDelivery":"2026-12-12","packageCount":1,"weightKg":2}'
+  -d "{\"sellerId\":\"$SELLER_ID\",\"customerName\":\"Acme Goods\",\"origin\":\"Austin, TX\",\"destination\":\"Dallas, TX\",\"shipmentDate\":\"2026-12-10\",\"estimatedDelivery\":\"2026-12-12\",\"packageCount\":1,\"weightKg\":2}"
 export ORDER_ID='paste-the-returned-order-id-here'
 
 # Compare quotes, then copy one returned rateId into RATE_ID.
@@ -204,11 +217,11 @@ curl http://localhost:4000/graphql \
   }'
 ```
 
-The schema provides seller-authenticated `orders(page, pageSize, customerName)` and `order(id)` queries and order mutations. Seller-reference queries (`sellers`, `seller(id)`) and user operations require the separate `USER_ADMIN_API_KEY` bearer token. `createOrder(input, idempotencyKey)` and `updateOrderStatus(id, status)` mutations reuse the REST order validation and business logic. Include `Authorization: Bearer <seller-jwt>` for order operations.
+The schema provides role-authenticated `orders(page, pageSize, customerName)` and `order(id)` queries: sellers see only their own orders and Admins see all orders. An order includes its `sellerId` and a `seller` relationship. Seller-reference queries and user operations require an Admin JWT (the legacy `USER_ADMIN_API_KEY` is also accepted). `createOrder(input, sellerId, idempotencyKey)` is Admin-only and assigns the order to an active seller. `updateOrderStatus(id, status)` reuses the REST business logic; seller tokens remain owner-scoped.
 
 ```graphql
-mutation CreateOrder($input: CreateOrderInput!) {
-  createOrder(input: $input, idempotencyKey: "seller-app-order-001") {
+mutation CreateOrder($input: CreateOrderInput!, $sellerId: ID!) {
+  createOrder(input: $input, sellerId: $sellerId, idempotencyKey: "admin-order-001") {
     id
     orderNumber
     status
@@ -216,28 +229,28 @@ mutation CreateOrder($input: CreateOrderInput!) {
 }
 ```
 
-For a quick seller query:
+For an Admin seller query:
 
 ```sh
 curl -sS http://localhost:4000/graphql \
   -H 'Content-Type: application/json' \
-  -H "Authorization: Bearer $USER_ADMIN_API_KEY" \
+  -H "Authorization: Bearer $ADMIN_JWT" \
   -d '{"query":"{ sellers { id name email carrierName } }"}'
 ```
 
 Provide the order input fields `customerName`, `origin`, `destination`, `shipmentDate`, `estimatedDelivery`, `packageCount`, and `weightKg`. Dates use `YYYY-MM-DD`. GraphQL errors include a safe message and a machine-readable `extensions.code`; invalid IDs, validation failures, and missing records use the same service-level errors as REST. The endpoint accepts GraphQL operations over JSON POST requests.
 
-User, seller-reference, and carrier-reference administration is protected separately with an `Authorization: Bearer <USER_ADMIN_API_KEY>` header. Generate a long random key, put it in `.env`, and recreate the API container after changing it; Compose passes it to the API. User queries and mutations return `UNAUTHORIZED` when the key is missing or incorrect, and `USER_ADMIN_AUTH_NOT_CONFIGURED` if the server has no key configured. User management is disabled until configured. The API only accepts `name`, `email`, and `password` for user writes, assigns the default `user` role, hashes passwords with scrypt, and omits password hashes from both APIs. This administrator key is separate from seller JWTs.
+User, seller-reference, and carrier-reference administration requires an Admin JWT. The legacy `USER_ADMIN_API_KEY` is also accepted by these APIs for existing integrations. User writes only accept approved fields, password hashes are never returned, and passwords are stored with bcrypt (legacy scrypt hashes are upgraded on successful login).
 
-Manual user-flow check (after setting `USER_ADMIN_API_KEY` and starting the stack):
+Manual user-flow check (after signing in as Admin and setting `ADMIN_JWT` to the returned token):
 
 ```sh
-export USER_ADMIN_API_KEY='your-local-admin-key'
+export ADMIN_JWT='paste-the-admin-token-here'
 
 # Create a user using GraphQL.
 curl -sS http://localhost:4000/graphql \
   -H 'Content-Type: application/json' \
-  -H "Authorization: Bearer $USER_ADMIN_API_KEY" \
+  -H "Authorization: Bearer $ADMIN_JWT" \
   -d '{
     "query": "mutation CreateUser($input: CreateUserInput!) { createUser(input: $input) { id name email role } }",
     "variables": {
@@ -251,12 +264,12 @@ curl -sS http://localhost:4000/graphql \
 
 # List users via REST; the new GraphQL-created user should appear.
 curl -sS 'http://localhost:4000/api/v1/users?page=1&pageSize=10' \
-  -H "Authorization: Bearer $USER_ADMIN_API_KEY"
+  -H "Authorization: Bearer $ADMIN_JWT"
 
 # Query users via GraphQL; no password field exists in the schema.
 curl -sS http://localhost:4000/graphql \
   -H 'Content-Type: application/json' \
-  -H "Authorization: Bearer $USER_ADMIN_API_KEY" \
+  -H "Authorization: Bearer $ADMIN_JWT" \
   -d '{"query":"{ users { data { id name email role } pagination { totalRecords } } }"}'
 ```
 
@@ -292,7 +305,7 @@ The idempotency key is optional for API callers, but clients should send one for
 | `PATCH` | `/api/v1/users/:id` | Update name, email, or password |
 | `DELETE` | `/api/v1/users/:id` | Remove a user |
 
-Every user, seller-reference, and carrier-reference endpoint requires `Authorization: Bearer <USER_ADMIN_API_KEY>`. Creation requires `name`, `email`, and a password of 8–128 characters; updates accept any non-empty subset of those fields. Passwords are stored as scrypt hashes and are never returned. User role/status fields cannot be changed through these APIs. Invalid IDs/input return `400`, missing users return `404`, and duplicate emails return `409`.
+Every user, seller-reference, and carrier-reference endpoint requires Admin authorization. User password hashes are never returned. Seller account creation through `/api/v1/sellers` accepts a password and creates both the PostgreSQL seller and linked MongoDB login. Seller accounts can be deactivated with `PATCH /api/v1/sellers/:id` and `{"isActive":false}`; deactivated users cannot log in or use existing JWTs.
 
 ### Sellers and carriers (PostgreSQL)
 
@@ -303,7 +316,7 @@ Every user, seller-reference, and carrier-reference endpoint requires `Authoriza
 | `GET` / `POST` | `/api/v1/carriers` | List / create carriers |
 | `GET` / `PATCH` / `DELETE` | `/api/v1/carriers/:id` | Retrieve / update / remove a carrier |
 
-Seller creation requires `name` and `email`; `address` and a nullable `carrierId` are optional. Carrier creation requires `name`; `contactEmail` and `phone` are optional. Emails and carrier names are unique. A seller can reference a preferred carrier; deleting a carrier clears that reference. Seller reads join carrier names, and carrier lists group sellers to return a `sellerCount`.
+Seller-account creation requires `name`, `email`, and `password`; `address` and a nullable `carrierId` are optional. It creates a PostgreSQL seller and linked MongoDB login. A seller without a login can still be created by omitting `password` for legacy integrations. Deleting a linked seller through the API deactivates the login rather than removing the reference row. Carrier creation requires `name`; `contactEmail` and `phone` are optional. Emails and carrier names are unique. A seller can reference a preferred carrier; deleting a carrier clears that reference. Seller reads join carrier names, and carrier lists group sellers to return a `sellerCount`.
 
 Example seller request:
 
@@ -334,7 +347,7 @@ The image includes the production API dependencies and built frontend, but no da
 
 The React/Vite app starts in `client/src/main.tsx`; `App.tsx` handles seller session state, order listing, and order details. REST request functions live in `client/src/api/`; seller sign-in and fulfilment UI components live in `client/src/components/`; shared order types are in `client/src/types/order.ts`, and styles are in `client/src/App.css` and `client/src/index.css`.
 
-Run the frontend on its own with `npm ci --prefix client` and `npm run dev --prefix client`. It uses the Vite `/api/v1` proxy by default. To point it at another API origin, set the optional `VITE_API_BASE_URL` in `client/.env` (for example `http://localhost:4000`); the API's `CLIENT_ORIGIN` must allow the frontend origin for cross-origin requests. Seller accounts register or sign in through the UI; administrative reference-data routes require `USER_ADMIN_API_KEY` and are intentionally not part of the seller portal.
+Run the frontend on its own with `npm ci --prefix client` and `npm run dev --prefix client`. The Vite proxy uses `API_PROXY_TARGET` from `client/.env` when set; otherwise it uses the API `PORT` from the workspace `.env` (default `4000`). `VITE_API_BASE_URL` is only needed when the browser must call a different public API origin. The API's `CLIENT_ORIGIN` must allow the frontend origin for cross-origin requests. Admins create and deactivate seller accounts from the Sellers tab; the common login redirects each role into the same application shell with role-appropriate controls.
 
 ## Quality checks and tests
 

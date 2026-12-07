@@ -1,11 +1,11 @@
 import { Router } from 'express'
 import { createUserController } from '../controllers/userController.js'
-import { userAdminAuth } from '../middleware/userAdminAuth.js'
+import { createUserAdminAuth } from '../middleware/userAdminAuth.js'
 
-export function createUsersRouter(service) {
+export function createUsersRouter(service, authenticate = createUserAdminAuth()) {
   const router = Router()
   const controller = createUserController(service)
-  router.use(userAdminAuth)
+  router.use(authenticate)
   router.get('/', controller.list)
   router.post('/', controller.create)
   router.get('/:id', controller.get)

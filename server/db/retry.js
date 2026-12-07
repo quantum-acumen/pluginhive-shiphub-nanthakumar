@@ -1,14 +1,20 @@
+import { logger } from '../logger.js'
+
 const nonRetryableCodes = new Set(['28P01', '28000', '3D000', 18])
 
 const pause = (milliseconds) =>
   new Promise((resolve) => setTimeout(resolve, milliseconds))
 
-export async function connectWithRetry(connect, label) {
+export async function connectWithRetry(
+  connect,
+  label,
+  { attempts = 12, delayMs = 1500 } = {},
+) {
   let lastError
-  for (let attempt = 1; attempt <= 12; attempt += 1) {
+  for (let attempt = 1; attempt <= attempts; attempt += 1) {
     try {
       await connect()
-      console.info(`${label} database connected.`)
+      logger.info(`${label} database connected.`)
       return
     } catch (error) {
       if (nonRetryableCodes.has(error.code)) {
@@ -22,10 +28,10 @@ export async function connectWithRetry(connect, label) {
       }
 
       lastError = error
-      console.error(
-        `${label} database connection attempt ${attempt}/12 failed: ${error.message}`,
+      logger.warn(
+        `${label} database connection attempt ${attempt}/${attempts} failed: ${error.message}`,
       )
-      if (attempt < 12) await pause(1500)
+      if (attempt < attempts) await pause(delayMs)
     }
   }
   throw lastError

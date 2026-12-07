@@ -1,9 +1,9 @@
 import { HttpError } from '../errors.js'
 
 export function createCarrierClient({
-  baseUrl = process.env.CARRIER_API_URL,
-  apiKey = process.env.CARRIER_MOCK_API_KEY,
-  timeoutMs = Number(process.env.CARRIER_TIMEOUT_MS ?? 3000),
+  baseUrl,
+  apiKey,
+  timeoutMs = 3000,
   fetchImpl = fetch,
 } = {}) {
   async function post(path, payload) {

@@ -4,18 +4,30 @@ services:
       context: .
       dockerfile: Dockerfile
     environment:
-      PORT: 4000
+      NODE_ENV: production
+      LOG_LEVEL: ${COMPOSE_LOG_LEVEL:-info}
+      PORT: ${API_CONTAINER_PORT:-4000}
       HOST: 0.0.0.0
-      CLIENT_ORIGIN: ${CLIENT_ORIGIN:-http://localhost:5173}
+      CLIENT_ORIGIN: ${CLIENT_ORIGIN:?Set CLIENT_ORIGIN in .env}
       MONGODB_URI: mongodb://mongo:27017/shiphub
-      DATABASE_URL: postgresql://shiphub:${POSTGRES_PASSWORD:-shiphub_local}@postgres:5432/shiphub
-      USER_ADMIN_API_KEY: ${USER_ADMIN_API_KEY:-}
+      DATABASE_URL: postgresql://shiphub:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/shiphub
+      MONGO_SERVER_SELECTION_TIMEOUT_MS: ${MONGO_SERVER_SELECTION_TIMEOUT_MS:-5000}
+      POSTGRES_CONNECTION_TIMEOUT_MS: ${POSTGRES_CONNECTION_TIMEOUT_MS:-5000}
+      POSTGRES_POOL_MAX: ${POSTGRES_POOL_MAX:-10}
+      DATABASE_CONNECT_ATTEMPTS: ${DATABASE_CONNECT_ATTEMPTS:-12}
+      DATABASE_RETRY_DELAY_MS: ${DATABASE_RETRY_DELAY_MS:-1500}
+      USER_ADMIN_API_KEY: ${USER_ADMIN_API_KEY:?Set USER_ADMIN_API_KEY in .env}
       JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env}
-      CARRIER_API_URL: http://carrier-mock:4010
+      ADMIN_NAME: ${ADMIN_NAME:-ShipHub Admin}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:?Set ADMIN_EMAIL in .env}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?Set ADMIN_PASSWORD in .env}
+      CARRIER_API_URL: http://carrier-mock:${CARRIER_CONTAINER_PORT:-4010}
+      CARRIER_TIMEOUT_MS: ${CARRIER_TIMEOUT_MS:-3000}
       CARRIER_MOCK_API_KEY: ${CARRIER_MOCK_API_KEY:?Set CARRIER_MOCK_API_KEY in .env}
       CARRIER_WEBHOOK_SECRET: ${CARRIER_WEBHOOK_SECRET:?Set CARRIER_WEBHOOK_SECRET in .env}
+      CARRIER_MAX_REQUEST_BYTES: ${CARRIER_MAX_REQUEST_BYTES:-16384}
     ports:
-      - "${API_PORT:-4000}:4000"
+      - "${API_PORT:-4000}:${API_CONTAINER_PORT:-4000}"
     depends_on:
       mongo:
         condition: service_healthy
@@ -28,7 +40,7 @@ services:
         - CMD
         - node
         - -e
-        - "fetch('http://127.0.0.1:4000/health').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
+        - "fetch('http://127.0.0.1:' + process.env.PORT + '/health').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
       interval: 10s
       timeout: 3s
       retries: 5
@@ -40,18 +52,22 @@ services:
       context: ./carrier-mock
       dockerfile: Dockerfile
     environment:
-      PORT: 4010
+      NODE_ENV: production
+      LOG_LEVEL: ${COMPOSE_LOG_LEVEL:-info}
+      PORT: ${CARRIER_CONTAINER_PORT:-4010}
+      HOST: 0.0.0.0
       CARRIER_MOCK_API_KEY: ${CARRIER_MOCK_API_KEY:?Set CARRIER_MOCK_API_KEY in .env}
       CARRIER_WEBHOOK_SECRET: ${CARRIER_WEBHOOK_SECRET:?Set CARRIER_WEBHOOK_SECRET in .env}
-      SHIPHUB_WEBHOOK_URL: http://api:4000/api/v1/webhooks/carriers
+      SHIPHUB_WEBHOOK_URL: http://api:${API_CONTAINER_PORT:-4000}/api/v1/webhooks/carriers
+      CARRIER_MAX_REQUEST_BYTES: ${CARRIER_MAX_REQUEST_BYTES:-16384}
     ports:
-      - "127.0.0.1:${CARRIER_MOCK_PORT:-4010}:4010"
+      - "127.0.0.1:${CARRIER_MOCK_PORT:-4010}:${CARRIER_CONTAINER_PORT:-4010}"
     healthcheck:
       test:
         - CMD
         - node
         - -e
-        - "fetch('http://127.0.0.1:4010/health').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
+        - "fetch('http://127.0.0.1:' + process.env.PORT + '/health').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
       interval: 10s
       timeout: 3s
       retries: 5
@@ -75,7 +91,7 @@ services:
     environment:
       POSTGRES_DB: shiphub
       POSTGRES_USER: shiphub
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-shiphub_local}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
     volumes:
       - postgres-data:/var/lib/postgresql/data
     healthcheck:

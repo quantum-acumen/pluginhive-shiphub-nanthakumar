@@ -1,6 +1,7 @@
+import { randomBytes, scryptSync } from 'node:crypto'
 import { createAuthService } from '../services/authService.js'
 import { createUserService } from '../services/userService.js'
-import { verifySellerToken } from '../utils/jwt.js'
+import { verifyAccessToken, verifySellerToken } from '../utils/jwt.js'
 
 const sellerId = 'c0a80101-0000-4000-8000-000000000001'
 const userId = '65f1a2b3c4d5e6f7890a1234'
@@ -15,6 +16,14 @@ function createRepositories() {
     findCredentialsByEmail: async (email) =>
       [...users.values()].find((user) => user.email === email) ?? null,
     findById: async (id) => users.get(id) ?? null,
+    findBySellerId: async (id) =>
+      [...users.values()].find((user) => user.sellerId === id) ?? null,
+    update: async (id, changes) => {
+      const user = users.get(id)
+      if (!user) return null
+      Object.assign(user, changes)
+      return user
+    },
     create: async (data) => {
       const user = {
         _id: userId,
@@ -77,11 +86,15 @@ test('seller registration, login, and JWT authentication use the linked seller a
   )
   expect(authenticated).toEqual({ userId, sellerId, role: 'seller' })
 
+  const legacySalt = randomBytes(16).toString('hex')
+  users.get(userId).password =
+    `scrypt$${legacySalt}$${scryptSync('seller-password-123', legacySalt, 64).toString('hex')}`
   const loggedIn = await authService.login({
     email: 'seller@example.com',
     password: 'seller-password-123',
   })
   expect(loggedIn.token).toBeTruthy()
+  expect(users.get(userId).password).toMatch(/^\$2[ab]\$/)
   await expect(
     authService.login({
       email: 'seller@example.com',
@@ -136,4 +149,44 @@ test('registration rolls back the seller row when user creation fails', async ()
     }),
   ).rejects.toThrow('Mongo write failed')
   expect(sellers.size).toBe(0)
+})
+
+test('bootstraps and authenticates an Admin account with a role-specific JWT', async () => {
+  const { users, userRepository, referenceService } = createRepositories()
+  const userService = createUserService(userRepository)
+  const authService = createAuthService({
+    userService,
+    referenceService,
+    users: userRepository,
+    secret,
+  })
+
+  const admin = await userService.ensureAdminAccount({
+    name: 'ShipHub Admin',
+    email: 'ADMIN@example.com',
+    password: 'admin-password-12345',
+  })
+  expect(admin).toMatchObject({
+    email: 'admin@example.com',
+    role: 'admin',
+    sellerId: null,
+    isActive: true,
+  })
+  expect(users.get(userId).password).toMatch(/^\$2[ab]\$/)
+
+  const login = await authService.login({
+    email: 'admin@example.com',
+    password: 'admin-password-12345',
+  })
+  expect(login.user.role).toBe('admin')
+  expect(login.user.sellerId).toBeNull()
+  expect(verifyAccessToken(login.token, secret)).toMatchObject({
+    sub: userId,
+    role: 'admin',
+  })
+  expect(await authService.authenticate(`Bearer ${login.token}`)).toEqual({
+    userId,
+    sellerId: null,
+    role: 'admin',
+  })
 })

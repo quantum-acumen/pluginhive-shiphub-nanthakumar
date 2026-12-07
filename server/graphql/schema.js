@@ -1,6 +1,7 @@
-import { GraphQLError, buildSchema, graphql } from 'graphql'
+import { GraphQLError, buildSchema, defaultFieldResolver, graphql } from 'graphql'
 import { HttpError } from '../errors.js'
-import { requireUserAdmin } from '../middleware/userAdminAuth.js'
+import { authenticateAdmin } from '../middleware/adminAuth.js'
+import { logger } from '../logger.js'
 
 const schema = buildSchema(`
   type Order {
@@ -12,6 +13,8 @@ const schema = buildSchema(`
     status: String!
     shipmentDate: String!
     estimatedDelivery: String!
+    sellerId: ID!
+    seller: Seller
     packageCount: Int!
     weightKg: Float!
     createdAt: String!
@@ -45,6 +48,7 @@ const schema = buildSchema(`
     name: String!
     email: String!
     role: String!
+    sellerId: ID
     isActive: Boolean!
     isEmailVerified: Boolean!
     lastLogin: String
@@ -89,7 +93,7 @@ const schema = buildSchema(`
   }
 
   type Mutation {
-    createOrder(input: CreateOrderInput!, idempotencyKey: String): Order!
+    createOrder(input: CreateOrderInput!, sellerId: ID!, idempotencyKey: String): Order!
     updateOrderStatus(id: ID!, status: String!): Order!
     createUser(input: CreateUserInput!): User!
     updateUser(id: ID!, input: UpdateUserInput!): User!
@@ -145,7 +149,7 @@ async function resolveSafely(resolver) {
         extensions: { code: 'DATABASE_UNAVAILABLE' },
       })
     }
-    console.error('GraphQL request failed:', error)
+    logger.error('GraphQL request failed:', error)
     throw new GraphQLError('An unexpected error occurred.', {
       extensions: { code: 'INTERNAL_ERROR' },
     })
@@ -157,6 +161,7 @@ export function createGraphqlHandler({
   referenceService,
   userService,
   authService,
+  userAdminApiKey = process.env.USER_ADMIN_API_KEY,
 }) {
   const rootValue = {
     orders: (args, context) =>
@@ -170,25 +175,46 @@ export function createGraphqlHandler({
         return orderService.getOrder(id, undefined, auth.sellerId)
       }),
     sellers: (_args, context) =>
-      resolveSafely(() => {
-        requireUserAdmin(context.authorization)
+      resolveSafely(async () => {
+        await authenticateAdmin(context.authorization, authService, userAdminApiKey)
         return referenceService.listSellers().then((sellers) =>
           sellers.map(toSellerResponse),
         )
       }),
     seller: ({ id }, context) =>
-      resolveSafely(() => {
-        requireUserAdmin(context.authorization)
+      resolveSafely(async () => {
+        await authenticateAdmin(context.authorization, authService, userAdminApiKey)
         return referenceService.getSeller(id).then(toSellerResponse)
       }),
-    createOrder: ({ input, idempotencyKey }, context) =>
+    createOrder: ({ input, sellerId, idempotencyKey }, context) =>
       resolveSafely(async () => {
         const auth = await authService.authenticate(context.authorization)
+        if (auth.role !== 'admin') {
+          throw new HttpError(403, 'FORBIDDEN', 'Admin access is required to create orders.')
+        }
+        if (typeof sellerId !== 'string') {
+          throw new HttpError(
+            400,
+            'SELLER_ASSIGNMENT_REQUIRED',
+            'Assign the order to a seller before creating it.',
+          )
+        }
+        await referenceService.getSeller(sellerId)
+        if (typeof userService.getSellerAccount === 'function') {
+          const account = await userService.getSellerAccount(sellerId)
+          if (!account?.isActive) {
+            throw new HttpError(
+              409,
+              'SELLER_ACCOUNT_INACTIVE',
+              'Orders can only be assigned to an active seller account.',
+            )
+          }
+        }
         const result = await orderService.createOrder(
           input,
           idempotencyKey,
           undefined,
-          auth.sellerId,
+          sellerId,
         )
         return result.order
       }),
@@ -203,28 +229,28 @@ export function createGraphqlHandler({
         )
       }),
     users: (args, context) =>
-      resolveSafely(() => {
-        requireUserAdmin(context.authorization)
+      resolveSafely(async () => {
+        await authenticateAdmin(context.authorization, authService, userAdminApiKey)
         return userService.listUsers(args)
       }),
     user: ({ id }, context) =>
-      resolveSafely(() => {
-        requireUserAdmin(context.authorization)
+      resolveSafely(async () => {
+        await authenticateAdmin(context.authorization, authService, userAdminApiKey)
         return userService.getUser(id)
       }),
     createUser: ({ input }, context) =>
-      resolveSafely(() => {
-        requireUserAdmin(context.authorization)
+      resolveSafely(async () => {
+        await authenticateAdmin(context.authorization, authService, userAdminApiKey)
         return userService.createUser(input)
       }),
     updateUser: ({ id, input }, context) =>
-      resolveSafely(() => {
-        requireUserAdmin(context.authorization)
+      resolveSafely(async () => {
+        await authenticateAdmin(context.authorization, authService, userAdminApiKey)
         return userService.updateUser(id, input)
       }),
     deleteUser: ({ id }, context) =>
-      resolveSafely(() => {
-        requireUserAdmin(context.authorization)
+      resolveSafely(async () => {
+        await authenticateAdmin(context.authorization, authService, userAdminApiKey)
         return userService.deleteUser(id)
       }),
   }
@@ -245,6 +271,17 @@ export function createGraphqlHandler({
       variableValues: variables,
       operationName,
       contextValue: { authorization: request.get('Authorization') },
+      fieldResolver: (source, args, context, info) => {
+        if (info.parentType.name === 'Order' && info.fieldName === 'seller') {
+          return resolveSafely(async () => {
+            if (typeof source.sellerId !== 'string') return null
+            return toSellerResponse(
+              await referenceService.getSeller(source.sellerId),
+            )
+          })
+        }
+        return defaultFieldResolver(source, args, context, info)
+      },
     })
     response.json(result)
   }

@@ -4,25 +4,40 @@ export function createReferenceRepository(pool) {
   return {
     async listSellers() {
       const { rows } = await pool.query(`
-        SELECT s.id, s.name, s.email, s.address, s.carrier_id AS "carrierId",
-               c.name AS "carrierName", s.created_at AS "createdAt",
-               s.updated_at AS "updatedAt"
-        FROM sellers s
-        LEFT JOIN carriers c ON c.id = s.carrier_id
-        ORDER BY s.created_at DESC
-      `)
+          SELECT
+            s.public_id AS id,
+            s.name,
+            s.email AS email,
+            s.address,
+            s.is_active AS "isActive",
+            s.carrier_id AS "carrierId",
+            c.name AS "carrierName",
+            s.created_at AS "createdAt",
+            s.updated_at AS "updatedAt"
+          FROM sellers s
+          LEFT JOIN carriers c
+            ON c.id = s.carrier_id
+          ORDER BY s.created_at DESC
+        `)
       return rows
     },
     async getSeller(id) {
       const { rows } = await pool.query(`
-        SELECT s.id, s.name, s.email, s.address, s.carrier_id AS "carrierId",
-               c.name AS "carrierName", s.created_at AS "createdAt",
-               s.updated_at AS "updatedAt"
-        FROM sellers s
-        LEFT JOIN carriers c ON c.id = s.carrier_id
-        WHERE s.id = $1
-      `, [id])
-      return rows[0] ?? null
+    SELECT
+      s.public_id AS id,
+      s.name,
+      s.email,
+      s.address,
+      s.carrier_id AS "carrierId",
+      c.name AS "carrierName",
+      s.created_at AS "createdAt",
+      s.updated_at AS "updatedAt"
+    FROM sellers s
+    LEFT JOIN carriers c
+      ON c.id = s.carrier_id
+    WHERE s.public_id = $1
+  `, [id])
+  return rows[0] ?? null
     },
     async createSeller(seller) {
       const id = randomUUID()

@@ -1,15 +1,15 @@
 import { ApiError, request } from './request'
 
-export interface SellerAccount {
+export interface AuthUser {
   id: string
   name: string
   email: string
-  role: 'seller'
-  sellerId: string
+  role: 'admin' | 'seller'
+  sellerId: string | null
 }
 
-interface SellerSession {
-  user: SellerAccount
+interface AuthSession {
+  user: AuthUser
   token: string
 }
 
@@ -20,16 +20,16 @@ export interface SellerRegistration {
   address?: string
 }
 
-function saveSession(session: SellerSession): SellerAccount {
+function saveSession(session: AuthSession): AuthUser {
   sessionStorage.setItem('shiphub.accessToken', session.token)
   return session.user
 }
 
 export async function registerSeller(
   input: SellerRegistration,
-): Promise<SellerAccount> {
+): Promise<AuthUser> {
   return saveSession(
-    await request<SellerSession>('/api/v1/auth/register', {
+    await request<AuthSession>('/api/v1/auth/register', {
       method: 'POST',
       body: JSON.stringify(input),
     }),
@@ -39,28 +39,31 @@ export async function registerSeller(
 export async function loginSeller(
   email: string,
   password: string,
-): Promise<SellerAccount> {
+): Promise<AuthUser> {
   return saveSession(
-    await request<SellerSession>('/api/v1/auth/login', {
+    await request<AuthSession>('/api/v1/auth/login', {
       method: 'POST',
       body: JSON.stringify({ email, password }),
     }),
   )
 }
 
-export async function getCurrentSeller(): Promise<SellerAccount | null> {
+export async function getCurrentUser(): Promise<AuthUser | null> {
   if (!sessionStorage.getItem('shiphub.accessToken')) return null
   try {
-    return await request<SellerAccount>('/api/v1/auth/me')
+    return await request<AuthUser>('/api/v1/auth/me')
   } catch (error) {
     if (error instanceof ApiError && error.status === 401) {
-      clearSellerSession()
+      clearSession()
       return null
     }
     throw error
   }
 }
 
-export function clearSellerSession(): void {
+export function clearSession(): void {
   sessionStorage.removeItem('shiphub.accessToken')
 }
+
+export const getCurrentSeller = getCurrentUser
+export const clearSellerSession = clearSession

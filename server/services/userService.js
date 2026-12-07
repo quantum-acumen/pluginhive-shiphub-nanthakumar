@@ -1,10 +1,11 @@
 import {
-  randomBytes,
+  createHash,
   scrypt as scryptCallback,
   timingSafeEqual,
 } from 'node:crypto'
 import { promisify } from 'node:util'
 import mongoose from 'mongoose'
+import bcrypt from 'bcryptjs'
 import { HttpError, notFound } from '../errors.js'
 import { userRepository } from '../repositories/userRepository.js'
 
@@ -12,7 +13,8 @@ const scrypt = promisify(scryptCallback)
 const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 const sellerIdPattern =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
-const editableFields = new Set(['name', 'email', 'password'])
+const editableFields = new Set(['name', 'email', 'password', 'isActive'])
+const bcryptHashPattern = /^\$2[abxy]\$\d{2}\$[./A-Za-z0-9]{53}$/
 
 function toUserResponse(user) {
   return {
@@ -20,6 +22,7 @@ function toUserResponse(user) {
     name: user.name,
     email: user.email,
     role: user.role,
+    sellerId: user.sellerId ?? null,
     isActive: user.isActive,
     isEmailVerified: user.isEmailVerified,
     lastLogin: user.lastLogin ? new Date(user.lastLogin).toISOString() : null,
@@ -79,6 +82,14 @@ function validateInput(input, partial = false) {
     }
   }
 
+  if (partial && Object.hasOwn(input, 'isActive')) {
+    if (typeof input.isActive !== 'boolean') {
+      errors.push('isActive must be a boolean.')
+    } else {
+      output.isActive = input.isActive
+    }
+  }
+
   if (errors.length) {
     throw new HttpError(400, 'VALIDATION_ERROR', 'User details are invalid.', errors)
   }
@@ -86,13 +97,25 @@ function validateInput(input, partial = false) {
 }
 
 export async function hashUserPassword(password) {
-  const salt = randomBytes(16).toString('hex')
-  const derivedKey = await scrypt(password, salt, 64)
-  return `scrypt$${salt}$${derivedKey.toString('hex')}`
+  const bcryptInput = createHash('sha256')
+    .update('shiphub-password\0')
+    .update(password)
+    .digest('hex')
+  return bcrypt.hash(bcryptInput, 12)
 }
 
 export async function verifyUserPassword(password, encodedHash) {
   if (typeof encodedHash !== 'string') return false
+  if (bcryptHashPattern.test(encodedHash)) {
+    const bcryptInput = createHash('sha256')
+      .update('shiphub-password\0')
+      .update(password)
+      .digest('hex')
+    return (
+      (await bcrypt.compare(bcryptInput, encodedHash)) ||
+      bcrypt.compare(password, encodedHash)
+    )
+  }
   const [algorithm, salt, expectedHex] = encodedHash.split('$')
   if (algorithm !== 'scrypt' || !salt || !/^[\da-f]{128}$/i.test(expectedHex ?? '')) {
     return false
@@ -164,6 +187,52 @@ export function createUserService(repository = userRepository) {
         handleDuplicateEmail(error)
       }
     },
+    async ensureAdminAccount(input) {
+      const data = validateInput(input)
+      const existing = await repository.findCredentialsByEmail(data.email)
+      if (existing && existing.role !== 'admin') {
+        throw new Error('ADMIN_EMAIL already belongs to a non-admin account.')
+      }
+
+      const passwordMatches = existing
+        ? await verifyUserPassword(data.password, existing.password)
+        : false
+      const needsPasswordUpgrade =
+        existing && !bcryptHashPattern.test(existing.password ?? '')
+      if (
+        existing &&
+        passwordMatches &&
+        !needsPasswordUpgrade &&
+        existing.isActive &&
+        existing.name === data.name &&
+        !existing.sellerId
+      ) {
+        return toUserResponse(existing)
+      }
+
+      const changes = {
+        name: data.name,
+        email: data.email,
+        password: await hashUserPassword(data.password),
+        role: 'admin',
+        sellerId: null,
+        isActive: true,
+      }
+      if (existing) {
+        const updated = await repository.update(
+          String(existing._id ?? existing.id),
+          changes,
+        )
+        if (!updated) throw new Error('Configured Admin account could not be updated.')
+        return toUserResponse(updated)
+      }
+
+      try {
+        return toUserResponse(await repository.create(changes))
+      } catch (error) {
+        handleDuplicateEmail(error)
+      }
+    },
     async updateUser(id, input) {
       validateId(id)
       const changes = validateInput(input, true)
@@ -192,6 +261,50 @@ export function createUserService(repository = userRepository) {
       } catch (error) {
         handleDuplicateEmail(error)
       }
+    },
+    async getSellerAccount(sellerId) {
+      if (typeof sellerId !== 'string' || !sellerIdPattern.test(sellerId)) {
+        throw new HttpError(400, 'INVALID_SELLER_ID', 'Seller ID must be a valid UUID.')
+      }
+      const user = await repository.findBySellerId(sellerId)
+      return user?.role === 'seller' ? toUserResponse(user) : null
+    },
+    async updateSellerAccount(sellerId, input) {
+      if (typeof sellerId !== 'string' || !sellerIdPattern.test(sellerId)) {
+        throw new HttpError(400, 'INVALID_SELLER_ID', 'Seller ID must be a valid UUID.')
+      }
+      const user = await repository.findBySellerId(sellerId)
+      if (!user || user.role !== 'seller') return null
+      const changes = validateInput(input, true)
+      if (changes.password) {
+        changes.password = await hashUserPassword(changes.password)
+      }
+      try {
+        const updated = await repository.update(
+          String(user._id ?? user.id),
+          changes,
+        )
+        return updated ? toUserResponse(updated) : null
+      } catch (error) {
+        handleDuplicateEmail(error)
+      }
+    },
+    async setSellerActive(sellerId, isActive) {
+      if (!sellerIdPattern.test(sellerId) || typeof isActive !== 'boolean') {
+        throw new HttpError(
+          400,
+          'VALIDATION_ERROR',
+          'Seller account status is invalid.',
+        )
+      }
+      const user = await repository.findBySellerId(sellerId)
+      if (!user || user.role !== 'seller') throw notFound('Seller account')
+      const updated = await repository.update(
+        String(user._id ?? user.id),
+        { isActive },
+      )
+      if (!updated) throw notFound('Seller account')
+      return toUserResponse(updated)
     },
     async deleteUser(id) {
       validateId(id)
