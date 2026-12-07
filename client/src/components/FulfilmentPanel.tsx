@@ -103,7 +103,7 @@ function FulfilmentPanel({ order, onOrderUpdated }: FulfilmentPanelProps) {
     setSelectingRate(rateId)
     setError(null)
     try {
-      const updated = await selectCarrierRate(order.id, rateId, dimensions)
+      const updated = await selectCarrierRate(order.id, rateId, dimensions , order.sellerId)
       onOrderUpdated(updated)
       setRates([])
     } catch (cause) {
@@ -117,7 +117,7 @@ function FulfilmentPanel({ order, onOrderUpdated }: FulfilmentPanelProps) {
     setLabelLoading(true)
     setError(null)
     try {
-      setShipment(await createShippingLabel(order.id))
+      setShipment(await createShippingLabel(order.id , order.sellerId))
     } catch (cause) {
       setError(errorMessage(cause, 'Unable to generate a shipping label.'))
     } finally {
@@ -227,9 +227,9 @@ function FulfilmentPanel({ order, onOrderUpdated }: FulfilmentPanelProps) {
             </div>
           ) : (
             <form className="dimensions-form" onSubmit={requestRates}>
-              <p className="muted-copy">
+              {/* <p className="muted-copy">
                 Enter package dimensions to compare live carrier quotes.
-              </p>
+              </p> */}
               <div className="dimension-fields">
                 {(
                   [
@@ -240,7 +240,7 @@ function FulfilmentPanel({ order, onOrderUpdated }: FulfilmentPanelProps) {
                 ).map(([field, label]) => (
                   <label key={field} htmlFor={`${field}-${order.id}`}>
                     {label}
-                    <input
+                    {/* <input
                       id={`${field}-${order.id}`}
                       type="number"
                       min="0.01"
@@ -254,7 +254,23 @@ function FulfilmentPanel({ order, onOrderUpdated }: FulfilmentPanelProps) {
                           [field]: Number(event.target.value),
                         }))
                       }
+                    /> */}
+                    <input
+                      id={`${field}-${order.id}`}
+                      type="number"
+                      min="0.1"
+                      max="300"
+                      step="0.1"
+                      required
+                      value={dimensions[field]}
+                      onChange={(event) =>
+                        setDimensions((current) => ({
+                          ...current,
+                          [field]: Number(event.target.value),
+                        }))
+                      }
                     />
+
                   </label>
                 ))}
                 <button

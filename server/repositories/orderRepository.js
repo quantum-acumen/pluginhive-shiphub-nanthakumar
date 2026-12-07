@@ -34,10 +34,10 @@ export const orderRepository = {
       { selectedRate },
       { new: true, runValidators: true },
     ).lean(),
-  findByIdempotencyKey: (key, sellerId) =>
+  findByIdempotencyKey: (key) =>
     Order.findOne({
       idempotencyKey: key,
-      ...(sellerId ? { sellerId } : {}),
+      // ...(sellerId ? { sellerId } : {}),
     })
       .select('+requestHash +idempotencyKey')
       .lean(),

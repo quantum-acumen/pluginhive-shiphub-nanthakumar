@@ -1,6 +1,6 @@
 const levels = { debug: 10, info: 20, warn: 30, error: 40, silent: 100 }
 const sensitiveEnvironmentKey =
-  /(SECRET|PASSWORD|TOKEN|API_KEY|DATABASE_URL|MONGODB_URI)/i
+  /(SECRET|PASSWORD|TOKEN|API[_-]?KEY|ADMIN[_-]?KEY|DATABASE_URL|MONGODB_URI)/i
 
 let threshold = levels[process.env.LOG_LEVEL] ?? levels.info
 let configuredSensitiveValues = []

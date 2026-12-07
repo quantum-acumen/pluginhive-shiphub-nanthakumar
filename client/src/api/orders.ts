@@ -98,12 +98,13 @@ export function selectCarrierRate(
   orderId: string,
   rateId: string,
   dimensions: PackageDimensions,
+  sellerId?: string,
 ): Promise<ShippingOrder> {
   return request<ShippingOrder>(
     `/api/v1/orders/${encodeURIComponent(orderId)}/rate`,
     {
       method: 'POST',
-      body: JSON.stringify({ rateId, dimensions }),
+      body: JSON.stringify({ rateId, dimensions ,sellerId}),
     },
   )
 }
@@ -116,9 +117,10 @@ export function getShipment(orderId: string): Promise<ShippingShipment | null> {
 
 export function createShippingLabel(
   orderId: string,
+  sellerId: string
 ): Promise<ShippingShipment> {
   return request<ShippingShipment>(
     `/api/v1/orders/${encodeURIComponent(orderId)}/shipments/labels`,
-    { method: 'POST', body: JSON.stringify({}) },
+    { method: 'POST', body: JSON.stringify({ sellerId }) },
   )
 }

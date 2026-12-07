@@ -17,7 +17,7 @@ export function createSellersRouter(
       const data = await Promise.all(
         sellers.map(async (seller) => {
           const account = await userService?.getSellerAccount?.(seller.id)
-          return { ...seller, isActive: account?.isActive ?? null }
+          return { ...seller, isActive: account?.isActive ?? seller.isActive ?? null }
         }),
       )
       response.json({ data })
@@ -42,7 +42,7 @@ export function createSellersRouter(
     asyncHandler(async (request, response) => {
       const seller = await referenceService.getSeller(request.params.id)
       const account = await userService?.getSellerAccount?.(seller.id)
-      response.json({ ...seller, isActive: account?.isActive ?? null })
+      response.json({ ...seller, isActive: account?.isActive ?? seller.isActive ?? null })
     }),
   )
 
@@ -80,7 +80,7 @@ export function createSellersRouter(
       }
 
       const account = await userService?.getSellerAccount?.(seller.id)
-      response.json({ ...seller, isActive: account?.isActive ?? null })
+      response.json({ ...seller, isActive: account?.isActive ?? seller.isActive ?? null })
     }),
   )
 

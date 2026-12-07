@@ -35,6 +35,14 @@ function parseMaximumRequestBytes(value) {
   return maximum
 }
 
+function parseBoolean(value, name) {
+  if (value === undefined || value.trim() === '') return false
+  const normalized = value.trim().toLowerCase()
+  if (normalized === 'true') return true
+  if (normalized === 'false') return false
+  throw new Error(`${name} must be true or false.`)
+}
+
 function parseUrl(value) {
   if (!value) throw new Error('SHIPHUB_WEBHOOK_URL is required.')
   try {
@@ -51,11 +59,26 @@ export function loadCarrierConfig(env = process.env) {
   if (!['debug', 'info', 'warn', 'error', 'silent'].includes(logLevel)) {
     throw new Error('LOG_LEVEL must be debug, info, warn, error, or silent.')
   }
+  const faultsEnabled = parseBoolean(
+    env.CARRIER_FAULTS_ENABLED,
+    'CARRIER_FAULTS_ENABLED',
+  )
+  const apiKey = requiredSecret(env, 'CARRIER_MOCK_API_KEY')
+  // Fault simulation is opt-in. When enabled it needs its own admin key so that
+  // ordinary API clients cannot reconfigure (or switch off) the failures.
+  const faultAdminKey = faultsEnabled
+    ? requiredSecret(env, 'CARRIER_FAULT_ADMIN_KEY')
+    : null
+  if (faultAdminKey !== null && faultAdminKey === apiKey) {
+    throw new Error('CARRIER_FAULT_ADMIN_KEY must differ from CARRIER_MOCK_API_KEY.')
+  }
   return {
     port: parsePort(env.PORT),
     host: env.HOST?.trim() || '0.0.0.0',
     logLevel,
-    apiKey: requiredSecret(env, 'CARRIER_MOCK_API_KEY'),
+    apiKey,
+    faultsEnabled,
+    faultAdminKey,
     webhookSecret: requiredSecret(env, 'CARRIER_WEBHOOK_SECRET'),
     webhookUrl: parseUrl(env.SHIPHUB_WEBHOOK_URL),
     maximumRequestBytes: parseMaximumRequestBytes(

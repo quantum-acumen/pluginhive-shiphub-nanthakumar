@@ -177,13 +177,11 @@ export async function createOrder(
   repository = orderRepository,
   sellerId,
 ) {
-  conole.log("Creating order with input:", input, "idempotencyKey:", idempotencyKey, "sellerId:", sellerId);
   const data = validateOrderInput(input)
   validateIdempotencyKey(idempotencyKey)
   const hash = requestHash({ ...data, sellerId: sellerId ?? null })
-
   if (idempotencyKey) {
-    const existing = await repository.findByIdempotencyKey(idempotencyKey, sellerId)
+    const existing = await repository.findByIdempotencyKey(idempotencyKey)
     if (existing) return replayResult(existing, hash)
   }
 

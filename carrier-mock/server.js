@@ -1,12 +1,18 @@
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto'
 import { createServer } from 'node:http'
 import { loadCarrierConfig } from './config.js'
+import { createFaultRegistry, faultLimits } from './faults.js'
 import { configureLogger, logger } from './logger.js'
 import { carrierProfiles, calculateRates, createMockLabel } from './rates.js'
 import { deliverWebhook } from './webhooks.js'
 
 const config = loadCarrierConfig()
-configureLogger(config.logLevel, [config.apiKey, config.webhookSecret])
+configureLogger(config.logLevel, [
+  config.apiKey,
+  config.webhookSecret,
+  config.faultAdminKey,
+])
+const faults = createFaultRegistry()
 const eventTypes = [
   'PICKED_UP',
   'IN_TRANSIT',
@@ -16,8 +22,15 @@ const eventTypes = [
   'CANCELLED',
 ]
 
-function send(response, status, body) {
-  response.writeHead(status, { 'Content-Type': 'application/json' })
+function send(response, status, body, headers = {}) {
+  response.writeHead(status, {
+    'Content-Type': 'application/json',
+    'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
+    // After a 413 the unread request body is abandoned, so close the connection.
+    ...(status === 413 ? { Connection: 'close' } : {}),
+    ...headers,
+  })
   response.end(JSON.stringify(body))
 }
 
@@ -25,16 +38,29 @@ function parseJson(request) {
   return new Promise((resolve, reject) => {
     const chunks = []
     let bytes = 0
+    let rejected = false
+    const tooLarge = () => {
+      rejected = true
+      // Stop reading, but keep the socket so the 413 reaches the client. The
+      // response carries "Connection: close" (see send).
+      request.pause()
+      reject(Object.assign(new Error('Request body is too large.'), { status: 413 }))
+    }
+    if (Number(request.headers['content-length']) > config.maximumRequestBytes) {
+      tooLarge()
+      return
+    }
     request.on('data', (chunk) => {
+      if (rejected) return
       bytes += chunk.length
       if (bytes > config.maximumRequestBytes) {
-        reject(Object.assign(new Error('Request body is too large.'), { status: 413 }))
-        request.destroy()
+        tooLarge()
         return
       }
       chunks.push(chunk)
     })
     request.on('end', () => {
+      if (rejected) return
       try {
         resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')))
       } catch {
@@ -45,13 +71,15 @@ function parseJson(request) {
   })
 }
 
-function hasApiKey(request) {
-  const provided = request.headers['x-api-key']
-  if (typeof provided !== 'string') return false
+function matchesSecret(provided, expected) {
+  if (typeof provided !== 'string' || typeof expected !== 'string') return false
   const suppliedDigest = createHash('sha256').update(provided).digest()
-  const expectedDigest = createHash('sha256').update(config.apiKey).digest()
+  const expectedDigest = createHash('sha256').update(expected).digest()
   return timingSafeEqual(suppliedDigest, expectedDigest)
 }
+
+const hasApiKey = (request) =>
+  matchesSecret(request.headers['x-api-key'], config.apiKey)
 
 function errorResponse(error) {
   const status = Number.isInteger(error?.status) ? error.status : 500
@@ -61,13 +89,15 @@ function errorResponse(error) {
     body: {
       error: {
         code:
-          status === 413
-            ? 'REQUEST_TOO_LARGE'
-            : status === 400
-              ? 'INVALID_REQUEST'
-              : status === 409
-                ? 'RATE_UNAVAILABLE'
-                : 'INTERNAL_ERROR',
+          status < 500 && typeof error?.code === 'string' && /^[A-Z_]+$/.test(error.code)
+            ? error.code
+            : status === 413
+              ? 'REQUEST_TOO_LARGE'
+              : status === 400
+                ? 'INVALID_REQUEST'
+                : status === 409
+                  ? 'RATE_UNAVAILABLE'
+                  : 'INTERNAL_ERROR',
         message:
           status === 500
             ? 'An unexpected carrier error occurred.'
@@ -78,10 +108,78 @@ function errorResponse(error) {
   }
 }
 
+async function handleFaultAdmin(request, response, url) {
+  if (!matchesSecret(request.headers['x-admin-key'], config.faultAdminKey)) {
+    send(response, 401, {
+      error: {
+        code: 'UNAUTHORIZED',
+        message: 'A valid fault admin key is required.',
+      },
+    })
+    return
+  }
+  try {
+    if (url.pathname === '/admin/faults') {
+      if (request.method === 'GET') {
+        send(response, 200, { rules: faults.list(), limits: faultLimits })
+        return
+      }
+      if (request.method === 'POST') {
+        const rule = faults.add(await parseJson(request))
+        logger.warn(`Fault rule ${rule.id} added: ${rule.mode} on ${rule.endpoint}.`)
+        send(response, 201, rule)
+        return
+      }
+      if (request.method === 'DELETE') {
+        const cleared = faults.clear()
+        logger.warn(`All fault rules cleared (${cleared}).`)
+        send(response, 200, { cleared })
+        return
+      }
+    } else if (request.method === 'DELETE') {
+      const id = url.pathname.slice('/admin/faults/'.length)
+      if (faults.remove(id)) {
+        logger.warn(`Fault rule ${id.slice(0, 36)} removed.`)
+        send(response, 200, { deleted: true })
+      } else {
+        send(response, 404, {
+          error: { code: 'NOT_FOUND', message: 'Fault rule not found.' },
+        })
+      }
+      return
+    }
+    send(response, 405, {
+      error: { code: 'METHOD_NOT_ALLOWED', message: 'Method not allowed.' },
+    })
+  } catch (error) {
+    const result = errorResponse(error)
+    send(response, result.status, result.body)
+  }
+}
+
 const server = createServer(async (request, response) => {
-  const url = new URL(request.url, `http://${request.headers.host ?? 'localhost'}`)
+  let url
+  try {
+    // A fixed base: the Host header and request target are client-controlled
+    // and must never be able to make URL parsing throw.
+    url = new URL(request.url, 'http://localhost')
+  } catch {
+    send(response, 400, {
+      error: { code: 'INVALID_REQUEST', message: 'Request URL is invalid.' },
+    })
+    return
+  }
   if (request.method === 'GET' && url.pathname === '/health') {
     send(response, 200, { status: 'ok' })
+    return
+  }
+  // When fault simulation is off these paths are not special-cased at all, so
+  // they fall through to the normal API-key check and a plain 404.
+  if (
+    config.faultsEnabled &&
+    (url.pathname === '/admin/faults' || url.pathname.startsWith('/admin/faults/'))
+  ) {
+    await handleFaultAdmin(request, response, url)
     return
   }
   if (!hasApiKey(request)) {
@@ -94,38 +192,81 @@ const server = createServer(async (request, response) => {
     return
   }
 
+  // Returns true when a simulated failure has already answered the request.
+  async function injectFault(endpoint, carrierCode) {
+    if (!config.faultsEnabled) return false
+    const rule = faults.match({ endpoint, carrierCode })
+    if (!rule) return false
+    logger.warn(
+      `Simulating ${rule.mode} on ${endpoint}${carrierCode ? ` for ${carrierCode}` : ''} (rule ${rule.id}).`,
+    )
+    return faults.apply(rule, request, response, send)
+  }
+
   try {
-    const input = await parseJson(request)
+    // Only POST routes take a body; anything else falls through to the 404.
+    const input = request.method === 'POST' ? await parseJson(request) : undefined
     if (request.method === 'POST' && url.pathname === '/rates') {
-      send(response, 200, { rates: calculateRates(input) })
+      if (await injectFault('rates')) return
+      const available = []
+      const unavailableCarriers = []
+      for (const rate of calculateRates(input)) {
+        // Carrier-specific rules model a partial outage: that carrier simply
+        // does not return a quote (or is slow), the others still answer.
+        const rule = config.faultsEnabled
+          ? faults.match({ endpoint: 'rates', carrierCode: rate.carrierCode })
+          : undefined
+        if (!rule) {
+          available.push(rate)
+        } else if (rule.mode === 'slow') {
+          await faults.delay(rule.delayMs, response)
+          available.push(rate)
+        } else {
+          unavailableCarriers.push({ carrierCode: rate.carrierCode, reason: rule.mode })
+        }
+      }
+      if (response.destroyed) return
+      send(response, 200, {
+        rates: available,
+        ...(unavailableCarriers.length ? { unavailableCarriers } : {}),
+      })
       return
     }
     if (request.method === 'POST' && url.pathname === '/labels') {
-      send(response, 201, createMockLabel(input))
+      if (await injectFault('labels')) return
+      const label = createMockLabel(input)
+      if (await injectFault('labels', label.carrierCode)) return
+      send(response, 201, label)
       return
     }
     if (request.method === 'POST' && url.pathname === '/events') {
+      if (await injectFault('events')) return
       if (
         !carrierProfiles.some((carrier) => carrier.code === input?.carrierCode) ||
         typeof input?.trackingNumber !== 'string' ||
         !input.trackingNumber.trim() ||
         input.trackingNumber.length > 80 ||
-        !eventTypes.includes(input?.eventType)
+        !eventTypes.includes(input?.eventType) ||
+        (input.occurredAt !== undefined &&
+          (typeof input.occurredAt !== 'string' ||
+            input.occurredAt.length > 64 ||
+            Number.isNaN(Date.parse(input.occurredAt))))
       ) {
         send(response, 400, {
           error: {
             code: 'INVALID_EVENT',
-            message: 'carrierCode, trackingNumber, or eventType is invalid.',
+            message: 'carrierCode, trackingNumber, eventType, or occurredAt is invalid.',
           },
         })
         return
       }
+      if (await injectFault('events', input.carrierCode)) return
       const event = {
         eventId: randomUUID(),
         carrierCode: input.carrierCode,
         trackingNumber: input.trackingNumber,
         eventType: input.eventType,
-        occurredAt: input.occurredAt ?? new Date().toISOString(),
+        occurredAt: new Date(input.occurredAt ?? Date.now()).toISOString(),
         ...(typeof input.message === 'string'
           ? { message: input.message.slice(0, 240) }
           : {}),
@@ -154,8 +295,18 @@ const server = createServer(async (request, response) => {
   }
 })
 
+// Slow-client protection: never wait long for headers or a full request body.
+// (These apply to receiving the request only, not to simulated slow responses.)
+server.headersTimeout = 10_000
+server.requestTimeout = 30_000
+
 server.listen(config.port, config.host, () => {
   logger.info(
     `Mock carrier service listening at http://${config.host}:${config.port}.`,
   )
+  if (config.faultsEnabled) {
+    logger.warn(
+      'Fault simulation is ENABLED: failures can be injected via /admin/faults. Never enable this in a shared or production environment.',
+    )
+  }
 })

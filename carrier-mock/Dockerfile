@@ -6,6 +6,7 @@ COPY config.js ./
 COPY logger.js ./
 COPY server.js ./
 COPY rates.js ./
+COPY faults.js ./
 COPY webhooks.js ./
 USER node
 EXPOSE 4010

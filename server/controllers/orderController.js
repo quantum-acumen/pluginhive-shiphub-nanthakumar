@@ -39,10 +39,8 @@ export function createOrderController(service, referenceService, userService) {
     }),
     create: asyncHandler(async (request, response) => {
       requireAdmin(request)
-      console.log("Order payload:", request.body);
 
       const { sellerId, ...input } = request.body ?? {}
-      console.log("Seller ID:", typeof sellerId);
       // if (typeof sellerId !== 'string') {
       //   throw new HttpError(
       //     400,
@@ -50,11 +48,10 @@ export function createOrderController(service, referenceService, userService) {
       //     'Assign the order to a seller before creating it.',
       //   )
       // }
-      await referenceService.getSeller(sellerId);
-      console.log("Seller ID after validation:", sellerId);
+      const seller = await referenceService.getSeller(sellerId)
       if (typeof userService?.getSellerAccount === 'function') {
         const account = await userService.getSellerAccount(sellerId)
-        if (!account?.isActive) {
+        if (!(account?.isActive ?? seller.isActive)) {
           throw new HttpError(
             409,
             'SELLER_ACCOUNT_INACTIVE',
@@ -62,7 +59,6 @@ export function createOrderController(service, referenceService, userService) {
           )
         }
       }
-      console.log("Creating order with input:", input, "idempotencyKey:", request.get('Idempotency-Key'), "sellerId:", sellerId);
       const result = await service.createOrder(
         input,
         request.get('Idempotency-Key'),
@@ -81,10 +77,10 @@ export function createOrderController(service, referenceService, userService) {
     assign: asyncHandler(async (request, response) => {
       requireAdmin(request)
       const { sellerId } = request.body ?? {}
-      await referenceService.getSeller(sellerId)
+      const seller = await referenceService.getSeller(sellerId)
       if (typeof userService?.getSellerAccount === 'function') {
         const account = await userService.getSellerAccount(sellerId)
-        if (!account?.isActive) {
+        if (!(account?.isActive ?? seller.isActive)) {
           throw new HttpError(
             409,
             'SELLER_ACCOUNT_INACTIVE',

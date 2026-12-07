@@ -137,7 +137,6 @@ function SellerDashboard({ user, onLogout }: SellerDashboardProps) {
     getSellers()
       .then((result) => {
         if (active) {
-          console.log('Fetched sellers:', result) // Debugging log
           setSellers(result)
           setAssignedSellerId((current) =>
             current || result.find((seller) => seller.isActive === true)?.id || '',
@@ -345,6 +344,10 @@ function SellerDashboard({ user, onLogout }: SellerDashboardProps) {
     event.preventDefault()
     const validationErrors = validateOrderForm(form)
     setFormErrors(validationErrors)
+    if (!assignedSellerId) {
+      setCreateError('Please select an active seller before creating the order.')
+      return
+    }
     if (Object.keys(validationErrors).length > 0) return
 
     setCreateLoading(true)
@@ -390,9 +393,15 @@ function SellerDashboard({ user, onLogout }: SellerDashboardProps) {
       if (cause instanceof ApiError && cause.details) {
         setFormErrors(fieldErrorsFrom(cause.details))
       }
-      setCreateError(
-        cause instanceof Error ? cause.message : 'Unable to create order.',
-      )
+      if (cause instanceof ApiError && cause.code === 'SELLER_ACCOUNT_INACTIVE') {
+        setCreateError(
+          'Unable to create order: the selected seller account is inactive. Reactivate the seller in the Sellers tab, then try again.',
+        )
+      } else {
+        setCreateError(
+          cause instanceof Error ? cause.message : 'Unable to create order.',
+        )
+      }
     } finally {
       setCreateLoading(false)
     }
@@ -635,13 +644,16 @@ function SellerDashboard({ user, onLogout }: SellerDashboardProps) {
                   <button
                     className="create-button"
                     type="button"
-                    // disabled={createLoading || !sellers.some((seller) => seller.isActive === true)}
+                    disabled={
+                      createLoading ||
+                      !sellers.some((seller) => seller.isActive === true)
+                    }
                     onClick={() => {
                       setCreateOpen((open) => !open)
                       setCreateError(null)
                     }}
                   >
-                    {createOpen ? 'Cancel' : 'Create order -1'}
+                    {createOpen ? 'Cancel' : 'Create order'}
                   </button>
                 </div>
               )}
@@ -675,9 +687,22 @@ function SellerDashboard({ user, onLogout }: SellerDashboardProps) {
             {isAdmin &&
               !sellerLoadError &&
               !sellers.some((seller) => seller.isActive === true) && (
-                <p className="message">
-                  Create or activate a seller account in the Sellers tab before creating or assigning orders.
-                </p>
+                <div className="message">
+                  <p>
+                    Create or activate a seller account in the Sellers tab
+                    before creating or assigning orders.
+                  </p>
+                  <button
+                    className="secondary-button"
+                    type="button"
+                    onClick={() => {
+                      setActiveSection('sellers')
+                      setCreateError(null)
+                    }}
+                  >
+                    Go to Sellers tab
+                  </button>
+                </div>
               )}
 
             {isAdmin && createOpen && (
@@ -692,9 +717,9 @@ function SellerDashboard({ user, onLogout }: SellerDashboardProps) {
                       value={assignedSellerId}
                       onChange={(event) => setAssignedSellerId(event.target.value)}
                     >
-                      <option value="" disabled>Select an active seller 1</option>
+                      <option value="" disabled>Select an active seller</option>
                       {sellers
-                        // .filter((seller) => seller.isActive === true)
+                        .filter((seller) => seller.isActive === true)
                         .map((seller) => (
                           <option key={seller.id} value={seller.id}>
                             {seller.name} ({seller.email})

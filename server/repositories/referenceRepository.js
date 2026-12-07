@@ -28,6 +28,7 @@ export function createReferenceRepository(pool) {
       s.name,
       s.email,
       s.address,
+      s.is_active AS "isActive",
       s.carrier_id AS "carrierId",
       c.name AS "carrierName",
       s.created_at AS "createdAt",
@@ -35,7 +36,7 @@ export function createReferenceRepository(pool) {
     FROM sellers s
     LEFT JOIN carriers c
       ON c.id = s.carrier_id
-    WHERE s.public_id = $1
+    WHERE s.id = $1
   `, [id])
   return rows[0] ?? null
     },

@@ -43,7 +43,7 @@ export function createRateService({ orderService, carrierClient }) {
     }
     const dimensions = validateDimensions(dimensionsInput)
     const order = await orderService.getOrder(id, undefined, sellerId)
-    if (order.status !== 'Pending') {
+    if (['In Transit', 'Delivered', 'Cancelled'].includes(order.status)) {
       throw new HttpError(
         409,
         'ORDER_NOT_RATEABLE',
