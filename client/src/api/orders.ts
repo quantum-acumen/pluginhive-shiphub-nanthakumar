@@ -124,3 +124,28 @@ export function createShippingLabel(
     { method: 'POST', body: JSON.stringify({ sellerId }) },
   )
 }
+
+export function createShipmentManifest(
+  orderId: string,
+): Promise<ShippingShipment> {
+  return request<ShippingShipment>(
+    `/api/v1/orders/${encodeURIComponent(orderId)}/shipments/manifest`,
+    { method: 'POST', body: JSON.stringify({}) },
+  )
+}
+
+export interface ShipmentStatusUpdate {
+  shipment: ShippingShipment
+  order: ShippingOrder
+  duplicate: boolean
+}
+
+export function markShipmentStatus(
+  orderId: string,
+  status: 'PickedUp' | 'InTransit' | 'OutForDelivery' | 'Delivered',
+): Promise<ShipmentStatusUpdate> {
+  return request<ShipmentStatusUpdate>(
+    `/api/v1/orders/${encodeURIComponent(orderId)}/shipment/status`,
+    { method: 'PATCH', body: JSON.stringify({ status }) },
+  )
+}

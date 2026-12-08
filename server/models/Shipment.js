@@ -1,4 +1,5 @@
 import mongoose from 'mongoose'
+import { randomUUID } from 'node:crypto'
 
 const shipmentEventSchema = new mongoose.Schema(
   {
@@ -13,6 +14,12 @@ const shipmentEventSchema = new mongoose.Schema(
 
 const shipmentSchema = new mongoose.Schema(
   {
+    id: {
+      type: String,
+      required: true,
+      default: () => randomUUID(),
+      unique: true,
+    },
     orderId: { type: mongoose.Schema.Types.ObjectId, ref: 'Order', required: true },
     sellerId: { type: String, required: true },
     carrierCode: { type: String, required: true },
@@ -23,10 +30,13 @@ const shipmentSchema = new mongoose.Schema(
     currency: { type: String, required: true },
     trackingNumber: { type: String, required: true },
     labelReference: { type: String, required: true },
+    manifestReference: { type: String },
+    manifestCreatedAt: { type: Date },
     status: {
       type: String,
       enum: [
         'LabelCreated',
+        'Manifested',
         'PickedUp',
         'InTransit',
         'OutForDelivery',

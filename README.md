@@ -111,14 +111,14 @@ All API routes use the `/api/v1` prefix. JSON errors have a consistent shape:
 | Method | Path | Description |
 | --- | --- | --- |
 | `GET` | `/api/v1/orders?page=1&pageSize=10&customerName=Acme` | Paginated orders; customer search is optional and case-insensitive |
-| `POST` | `/api/v1/orders` | Admin-only order creation with `sellerId` |
+| `POST` | `/api/v1/orders` | Create an order; Admins provide `sellerId`, Sellers are assigned automatically |
 | `GET` | `/api/v1/orders/:id` | Get one order |
 | `PATCH` | `/api/v1/orders/:id/status` | Apply a valid order-status transition (`Pending`, `In Transit`, `Delivered`, `Cancelled`) |
 | `PUT` | `/api/v1/orders/:id` | Admin-only edit of an eligible pending order |
 | `PATCH` | `/api/v1/orders/:id/seller` | Admin-only assignment to an active seller |
 | `DELETE` | `/api/v1/orders/:id` | Admin-only deletion of an eligible pending order |
 
-Every order route requires a valid role JWT. Sellers receive only their own orders; Admins can view all orders. Sellers cannot create, edit, reassign, or delete orders. Status updates are available to Admins and are limited to a seller's own orders for seller tokens. Order details, assignment, and deletion are limited to pending orders without a selected carrier rate. `page` defaults to `1`; `pageSize` defaults to `10` and is limited to `100`. The list response includes order records and page totals:
+Every order route requires a valid role JWT. Sellers receive only their own orders and can create orders assigned automatically to their account; Admins can view all orders and create orders for active sellers. Sellers cannot edit, reassign, or delete orders. Sellers can generate a label and manifest for an owned order, then record pickup and delivery milestones; carrier webhooks can also update tracking. Admins can manage order status. Order details, assignment, and deletion are limited to pending orders without a selected carrier rate. `page` defaults to `1`; `pageSize` defaults to `10` and is limited to `100`. The list response includes order records and page totals:
 
 ```json
 {
@@ -154,9 +154,11 @@ Valid order statuses are `Pending`, `In Transit`, `Delivered`, and `Cancelled`; 
 | `POST` | `/api/v1/orders/:id/rate` | Select a currently available rate |
 | `GET` | `/api/v1/orders/:id/shipment` | Retrieve label and tracking details |
 | `POST` | `/api/v1/orders/:id/shipments/labels` | Generate a label for the selected rate |
+| `POST` | `/api/v1/orders/:id/shipments/manifest` | Create a manifest for the generated label |
+| `PATCH` | `/api/v1/orders/:id/shipment/status` | Manually record pickup and delivery milestones |
 | `POST` | `/api/v1/webhooks/carriers/:carrierCode` | Receive an HMAC-signed carrier tracking event |
 
-The Admin account is bootstrapped from `ADMIN_EMAIL` and `ADMIN_PASSWORD`. Admins create linked seller accounts from the Admin dashboard. The legacy registration endpoint accepts `name`, `email`, `password` (8–128 characters), and optional `address`; it creates both a PostgreSQL seller and a linked MongoDB seller user. Login returns `{ "user": ..., "token": ... }`; the common UI stores the JWT in session storage and shows the dashboard matching the account role. Orders created before seller ownership was introduced are not automatically assigned to a seller and remain inaccessible through seller-scoped APIs until reconciled by an administrator.
+The Admin account is bootstrapped from `ADMIN_EMAIL` and `ADMIN_PASSWORD`. Admins create linked seller accounts from the Admin dashboard. The legacy registration endpoint accepts `name`, `email`, `password` (8–128 characters), and optional `address`; it creates both a PostgreSQL seller and a linked MongoDB seller user. Login returns `{ "user": ..., "token": ... }`; the common UI stores the JWT in session storage and shows the dashboard matching the account role. Sellers can create orders for their own accounts. Orders created before seller ownership was introduced are not automatically assigned to a seller and remain inaccessible through seller-scoped APIs until reconciled by an administrator.
 
 Rate and rate-selection requests take dimensions in centimeters, each greater than `0` and at most `300`:
 

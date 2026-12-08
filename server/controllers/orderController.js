@@ -28,6 +28,7 @@ export function createOrderController(service, referenceService, userService) {
       )
     }),
     updateStatus: asyncHandler(async (request, response) => {
+      requireAdmin(request)
       response.json(
         await service.updateOrderStatus(
           request.params.id,
@@ -38,24 +39,42 @@ export function createOrderController(service, referenceService, userService) {
       )
     }),
     create: asyncHandler(async (request, response) => {
-      requireAdmin(request)
-
       const { sellerId, ...input } = request.body ?? {}
-      if (typeof sellerId !== 'string' || !sellerId.trim()) {
-        throw new HttpError(
-          400,
-          'SELLER_ASSIGNMENT_REQUIRED',
-          'Assign the order to a seller before creating it.',
-        )
-      }
-      const seller = await referenceService.getSeller(sellerId)
-      if (typeof userService?.getSellerAccount === 'function') {
-        const account = await userService.getSellerAccount(sellerId)
-        if (!(account?.isActive ?? seller.isActive)) {
+      let orderSellerId
+      if (request.auth.role === 'admin') {
+        if (typeof sellerId !== 'string' || !sellerId.trim()) {
           throw new HttpError(
-            409,
-            'SELLER_ACCOUNT_INACTIVE',
-            'Orders can only be assigned to an active seller account.',
+            400,
+            'SELLER_ASSIGNMENT_REQUIRED',
+            'Assign the order to a seller before creating it.',
+          )
+        }
+        orderSellerId = sellerId
+        const seller = await referenceService.getSeller(orderSellerId)
+        if (typeof userService?.getSellerAccount === 'function') {
+          const account = await userService.getSellerAccount(orderSellerId)
+          if (!(account?.isActive ?? seller.isActive)) {
+            throw new HttpError(
+              409,
+              'SELLER_ACCOUNT_INACTIVE',
+              'Orders can only be assigned to an active seller account.',
+            )
+          }
+        }
+      } else {
+        if (Object.hasOwn(request.body ?? {}, 'sellerId')) {
+          throw new HttpError(
+            403,
+            'FORBIDDEN',
+            'Sellers can only create orders assigned to their own account.',
+          )
+        }
+        orderSellerId = request.auth.sellerId
+        if (!orderSellerId) {
+          throw new HttpError(
+            401,
+            'UNAUTHORIZED',
+            'A valid seller bearer token is required.',
           )
         }
       }
@@ -63,7 +82,7 @@ export function createOrderController(service, referenceService, userService) {
         input,
         request.get('Idempotency-Key'),
         undefined,
-        sellerId,
+        orderSellerId,
       )
       response
         .status(result.replayed ? 200 : 201)

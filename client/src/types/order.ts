@@ -25,6 +25,7 @@ export interface CarrierRate {
 }
 
 export type ShipmentStatus =
+  | 'Manifested'
   | 'LabelCreated'
   | 'PickedUp'
   | 'InTransit'
@@ -52,6 +53,8 @@ export interface ShippingShipment {
   currency: string
   trackingNumber: string
   labelReference: string
+  manifestReference: string | null
+  manifestCreatedAt: string | null
   status: ShipmentStatus
   events: ShipmentEvent[]
   createdAt: string

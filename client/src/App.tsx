@@ -344,7 +344,7 @@ function SellerDashboard({ user, onLogout }: SellerDashboardProps) {
     event.preventDefault()
     const validationErrors = validateOrderForm(form)
     setFormErrors(validationErrors)
-    if (!assignedSellerId) {
+    if (isAdmin && !assignedSellerId) {
       setCreateError('Please select an active seller before creating the order.')
       return
     }
@@ -358,7 +358,7 @@ function SellerDashboard({ user, onLogout }: SellerDashboardProps) {
       const order = await createOrderRequest(
         form,
         submissionKey.current,
-        assignedSellerId,
+        isAdmin ? assignedSellerId : undefined,
       )
       const matchesSearch =
         !customerSearch ||
@@ -502,25 +502,25 @@ function SellerDashboard({ user, onLogout }: SellerDashboardProps) {
                     <div><dt>Created</dt><dd>{formatDate(selectedOrder.createdAt.slice(0, 10))}</dd></div>
                   </dl>
                 </div>
-                <div className="admin-order-actions">
-                  <label>
-                    Order status
-                    <select
-                      value={selectedOrder.status}
-                      disabled={adminActionLoading}
-                      onChange={(event) => {
-                        const status = ORDER_STATUSES.find(
-                          (candidate) => candidate === event.target.value,
-                        )
-                        if (status) void changeOrderStatus(status)
-                      }}
-                    >
-                      {ORDER_STATUSES.map((status) => (
-                        <option key={status} value={status}>{status}</option>
-                      ))}
-                    </select>
-                  </label>
-                  {isAdmin && (
+                {isAdmin && (
+                  <div className="admin-order-actions">
+                    <label>
+                      Order status
+                      <select
+                        value={selectedOrder.status}
+                        disabled={adminActionLoading}
+                        onChange={(event) => {
+                          const status = ORDER_STATUSES.find(
+                            (candidate) => candidate === event.target.value,
+                          )
+                          if (status) void changeOrderStatus(status)
+                        }}
+                      >
+                        {ORDER_STATUSES.map((status) => (
+                          <option key={status} value={status}>{status}</option>
+                        ))}
+                      </select>
+                    </label>
                     <>
                       <button
                         className="secondary-button"
@@ -566,8 +566,8 @@ function SellerDashboard({ user, onLogout }: SellerDashboardProps) {
                         Delete order
                       </button>
                     </>
-                  )}
-                </div>
+                  </div>
+                )}
                 {isAdmin && editOrderOpen && (
                   <AdminOrderEditForm
                     key={selectedOrder.id}
@@ -639,24 +639,23 @@ function SellerDashboard({ user, onLogout }: SellerDashboardProps) {
                   )}
                 </div>
               </form>
-              {isAdmin && (
-                <div className="create-order-container">
-                  <button
-                    className="create-button"
-                    type="button"
-                    disabled={
-                      createLoading ||
-                      !sellers.some((seller) => seller.isActive === true)
-                    }
-                    onClick={() => {
-                      setCreateOpen((open) => !open)
-                      setCreateError(null)
-                    }}
-                  >
-                    {createOpen ? 'Cancel' : 'Create order'}
-                  </button>
-                </div>
-              )}
+              <div className="create-order-container">
+                <button
+                  className="create-button"
+                  type="button"
+                  disabled={
+                    createLoading ||
+                    (isAdmin &&
+                      !sellers.some((seller) => seller.isActive === true))
+                  }
+                  onClick={() => {
+                    setCreateOpen((open) => !open)
+                    setCreateError(null)
+                  }}
+                >
+                  {createOpen ? 'Cancel' : 'Create order'}
+                </button>
+              </div>
             </div>
 
             {isAdmin && sellerLoadError && (
@@ -705,28 +704,30 @@ function SellerDashboard({ user, onLogout }: SellerDashboardProps) {
                 </div>
               )}
 
-            {isAdmin && createOpen && (
+            {createOpen && (
               <form className="create-form" onSubmit={submitOrder}>
                 <h2>Create a shipping order</h2>
                 <div className="form-grid">
-                  <label htmlFor="order-seller">
-                    Assign seller
-                    <select
-                      id="order-seller"
-                      required
-                      value={assignedSellerId}
-                      onChange={(event) => setAssignedSellerId(event.target.value)}
-                    >
-                      <option value="" disabled>Select an active seller</option>
-                      {sellers
-                        .filter((seller) => seller.isActive === true)
-                        .map((seller) => (
-                          <option key={seller.id} value={seller.id}>
-                            {seller.name} ({seller.email})
-                          </option>
-                        ))}
-                    </select>
-                  </label>
+                  {isAdmin && (
+                    <label htmlFor="order-seller">
+                      Assign seller
+                      <select
+                        id="order-seller"
+                        required
+                        value={assignedSellerId}
+                        onChange={(event) => setAssignedSellerId(event.target.value)}
+                      >
+                        <option value="" disabled>Select an active seller</option>
+                        {sellers
+                          .filter((seller) => seller.isActive === true)
+                          .map((seller) => (
+                            <option key={seller.id} value={seller.id}>
+                              {seller.name} ({seller.email})
+                            </option>
+                          ))}
+                      </select>
+                    </label>
+                  )}
                   <label htmlFor="order-customer-name">
                     Customer name
                     <input

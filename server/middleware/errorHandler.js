@@ -50,6 +50,8 @@ export function errorHandler(error, _request, response, next) {
     status = 409
     code = 'DUPLICATE_RECORD'
     message = 'A record with the same unique value already exists.'
+    const fields = Object.keys(error.keyPattern ?? {})
+    if (fields.length) details = [`Conflicting unique field(s): ${fields.join(', ')}.`]
   } else if (error.code === '23503') {
     status = 400
     code = 'INVALID_REFERENCE'

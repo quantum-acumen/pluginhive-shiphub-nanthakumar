@@ -138,8 +138,12 @@ export function createMockLabel(input) {
     error.status = 409
     throw error
   }
-  const labelKey = `${input.orderNumber}:${input.rateId}`
-  const suffix = createHash('sha256').update(labelKey).digest('hex').slice(0, 12).toUpperCase()
+  const clientOrderId =
+    typeof input.clientOrderId === 'string' && input.clientOrderId.length <= 128
+      ? input.clientOrderId
+      : input.orderNumber
+  const labelKey = `${clientOrderId}:${input.orderNumber}:${input.rateId}`
+  const suffix = createHash('sha256').update(labelKey).digest('hex').slice(0, 20).toUpperCase()
   return {
     carrierCode: selectedRate.carrierCode,
     carrierName: selectedRate.carrierName,

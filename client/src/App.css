@@ -499,6 +499,7 @@ td {
 }
 
 .status-labelcreated,
+.status-manifested,
 .status-pickedup,
 .status-intransit,
 .status-outfordelivery {
@@ -852,6 +853,13 @@ td {
 .tracking-events time {
   color: #8490a2;
   font-size: 11px;
+}
+
+.shipment-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 18px;
 }
 
 @media (max-width: 640px) {
