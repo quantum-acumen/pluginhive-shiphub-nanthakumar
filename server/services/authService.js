@@ -9,8 +9,8 @@ import {
 import { userRepository } from '../repositories/userRepository.js'
 import { hashUserPassword, verifyUserPassword } from './userService.js'
 import { logger } from '../logger.js'
+import { emailPattern } from '../utils/regex.js'
 
-const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 
 function userResponse(user) {
   return {

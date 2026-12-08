@@ -2,6 +2,10 @@ import { Router } from 'express'
 import { asyncHandler } from '../controllers/asyncHandler.js'
 import { createAdminAuth } from '../middleware/adminAuth.js'
 
+const sellerUuidPattern =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const legacyNumericSellerIdPattern = /^[1-9]\d*$/
+
 export function createSellersRouter(
   referenceService,
   authenticate,
@@ -16,7 +20,12 @@ export function createSellersRouter(
       const sellers = await referenceService.listSellers()
       const data = await Promise.all(
         sellers.map(async (seller) => {
-          const account = await userService?.getSellerAccount?.(seller.id)
+          // Preserve account lookup for UUID and legacy numeric seller IDs.
+          const account =
+            (sellerUuidPattern.test(String(seller.id)) ||
+              legacyNumericSellerIdPattern.test(String(seller.id)))
+              ? await userService?.getSellerAccount?.(String(seller.id))
+              : null
           return { ...seller, isActive: account?.isActive ?? seller.isActive ?? null }
         }),
       )

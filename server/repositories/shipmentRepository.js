@@ -1,11 +1,46 @@
 import { Shipment } from '../models/Shipment.js'
 
 export const shipmentRepository = {
-  findByOrder: (orderId, sellerId) =>
-    Shipment.findOne({ orderId, sellerId }).lean(),
+  findByOrder: (orderId) => Shipment.findOne({ orderId }).lean(),
   findByTrackingNumber: (trackingNumber) =>
     Shipment.findOne({ trackingNumber }).lean(),
   create: (shipment) => Shipment.create(shipment),
+  createIfMissingForOrder: async (shipment) => {
+    try {
+      const result = await Shipment.findOneAndUpdate(
+        { orderId: shipment.orderId },
+        { $setOnInsert: shipment },
+        {
+          upsert: true,
+          new: true,
+          runValidators: true,
+          includeResultMetadata: true,
+        },
+      ).lean()
+      return {
+        shipment: result.value,
+        replayed: Boolean(result.lastErrorObject?.updatedExisting),
+      }
+    } catch (error) {
+      if (error?.code !== 11000) throw error
+      const existing = await Shipment.findOne({ orderId: shipment.orderId }).lean()
+      if (existing) return { shipment: existing, replayed: true }
+      throw error
+    }
+  },
+  markManifested: (id, manifestReference, manifestCreatedAt, event) =>
+    Shipment.findOneAndUpdate(
+      { _id: id, status: 'LabelCreated', manifestReference: { $exists: false } },
+      {
+        $set: {
+          status: 'Manifested',
+          manifestReference,
+          manifestCreatedAt,
+        },
+        $push: { events: event },
+      },
+      { new: true, runValidators: true },
+    ).lean(),
   applyEvent: async (id, allowedStatuses, event) => {
     const shipment = await Shipment.findOneAndUpdate(
       {

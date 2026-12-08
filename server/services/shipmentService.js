@@ -1,9 +1,11 @@
 import mongoose from 'mongoose'
+import { randomUUID } from 'node:crypto'
 import { HttpError, notFound } from '../errors.js'
 import { shipmentRepository } from '../repositories/shipmentRepository.js'
 
 const transitions = {
-  LabelCreated: ['PickedUp', 'InTransit', 'Cancelled'],
+  LabelCreated: ['Manifested', 'PickedUp', 'InTransit', 'Cancelled'],
+  Manifested: ['PickedUp', 'Cancelled'],
   PickedUp: ['InTransit', 'Exception', 'Cancelled'],
   InTransit: ['OutForDelivery', 'Delivered', 'Exception', 'Cancelled'],
   OutForDelivery: ['Delivered', 'Exception'],
@@ -20,6 +22,12 @@ const eventStatuses = {
   EXCEPTION: 'Exception',
   CANCELLED: 'Cancelled',
 }
+const manualEventTypes = {
+  PickedUp: 'PICKED_UP',
+  InTransit: 'IN_TRANSIT',
+  OutForDelivery: 'OUT_FOR_DELIVERY',
+  Delivered: 'DELIVERED',
+}
 
 function toResponse(shipment) {
   if (!shipment) return null
@@ -34,6 +42,10 @@ function toResponse(shipment) {
     currency: shipment.currency,
     trackingNumber: shipment.trackingNumber,
     labelReference: shipment.labelReference,
+    manifestReference: shipment.manifestReference ?? null,
+    manifestCreatedAt: shipment.manifestCreatedAt
+      ? new Date(shipment.manifestCreatedAt).toISOString()
+      : null,
     status: shipment.status,
     events: (shipment.events ?? []).map((event) => ({
       eventId: event.eventId,
@@ -72,12 +84,14 @@ export function createShipmentService({
     async getShipment(orderId, sellerId) {
       validateOrderId(orderId)
       const order = await orderService.getOrder(orderId, undefined, sellerId)
-      return toResponse(await repository.findByOrder(order.id, sellerId))
+      const owningSellerId = sellerId ?? order.sellerId
+      return toResponse(await repository.findByOrder(order.id, owningSellerId))
     },
     async createLabel(orderId, sellerId) {
       validateOrderId(orderId)
       const order = await orderService.getOrder(orderId, undefined, sellerId)
-      const existing = await repository.findByOrder(order.id, sellerId)
+      const owningSellerId = sellerId ?? order.sellerId
+      const existing = await repository.findByOrder(order.id, owningSellerId)
       if (existing) return { shipment: toResponse(existing), replayed: true }
       if (order.status !== 'Pending' || !order.selectedRate) {
         throw new HttpError(
@@ -89,6 +103,7 @@ export function createShipmentService({
 
       const label = await carrierClient.createLabel({
         orderNumber: order.orderNumber,
+        clientOrderId: order.id,
         rateId: order.selectedRate.rateId,
         origin: order.origin,
         destination: order.destination,
@@ -97,9 +112,10 @@ export function createShipmentService({
         dimensions: order.selectedRate.dimensions,
       })
       try {
-        const shipment = await repository.create({
+        const shipmentData = {
+          id: randomUUID(),
           orderId: order.id,
-          sellerId,
+          sellerId: owningSellerId,
           ...order.selectedRate,
           carrierCode: label.carrierCode,
           carrierName: label.carrierName,
@@ -109,14 +125,167 @@ export function createShipmentService({
           labelReference: label.labelReference,
           status: 'LabelCreated',
           events: [],
-        })
+        }
+        if (typeof repository.createIfMissingForOrder === 'function') {
+          const result = await repository.createIfMissingForOrder(shipmentData)
+          return {
+            shipment: toResponse(result.shipment),
+            replayed: result.replayed,
+          }
+        }
+        const shipment = await repository.create(shipmentData)
         return { shipment: toResponse(shipment), replayed: false }
       } catch (error) {
-        if (error?.code === 11000) {
-          const created = await repository.findByOrder(order.id, sellerId)
+        if (error?.code === 11000 || error?.code === '23505') {
+          const created = await repository.findByOrder(order.id, owningSellerId)
           if (created) return { shipment: toResponse(created), replayed: true }
+
+          const trackingConflict = await repository.findByTrackingNumber?.(
+            label.trackingNumber,
+          )
+          if (
+            trackingConflict &&
+            String(trackingConflict.orderId) === String(order.id)
+          ) {
+            return {
+              shipment: toResponse(trackingConflict),
+              replayed: true,
+            }
+          }
+
+          if (trackingConflict) {
+            throw new HttpError(
+              409,
+              'CARRIER_TRACKING_CONFLICT',
+              'The carrier returned a tracking number already assigned to another shipment. Contact support before retrying.',
+            )
+          }
         }
         throw error
+      }
+    },
+    async createManifest(orderId, sellerId) {
+      validateOrderId(orderId)
+      const order = await orderService.getOrder(orderId, undefined, sellerId)
+      const owningSellerId = sellerId ?? order.sellerId
+      const shipment = await repository.findByOrder(order.id, owningSellerId)
+      if (!shipment) throw notFound('Shipment label')
+      if (shipment.manifestReference) {
+        return { shipment: toResponse(shipment), replayed: true }
+      }
+      if (shipment.status !== 'LabelCreated') {
+        throw new HttpError(
+          409,
+          'MANIFEST_NOT_AVAILABLE',
+          'A manifest can only be created before carrier pickup.',
+        )
+      }
+
+      const manifestReference = `MAN-${randomUUID().slice(0, 12).toUpperCase()}`
+      const manifestCreatedAt = new Date()
+      const manifested = await repository.markManifested(
+        shipment._id ?? shipment.id,
+        manifestReference,
+        manifestCreatedAt,
+        {
+          eventId: `manifest-${randomUUID()}`,
+          eventType: 'MANIFESTED',
+          status: 'Manifested',
+          occurredAt: manifestCreatedAt,
+          message: 'Shipment manifest created.',
+        },
+      )
+      if (manifested) {
+        return { shipment: toResponse(manifested), replayed: false }
+      }
+
+      const latest = await repository.findByOrder(order.id, owningSellerId)
+      if (latest?.manifestReference) {
+        return { shipment: toResponse(latest), replayed: true }
+      }
+      throw new HttpError(
+        409,
+        'MANIFEST_NOT_AVAILABLE',
+        'The shipment changed before its manifest could be created.',
+      )
+    },
+    async markStatus(orderId, input, sellerId) {
+      validateOrderId(orderId)
+      if (!input || typeof input !== 'object' || Array.isArray(input)) {
+        throw new HttpError(400, 'INVALID_REQUEST', 'Request body must be a JSON object.')
+      }
+      const eventType = manualEventTypes[input.status]
+      if (!eventType) {
+        throw new HttpError(
+          400,
+          'INVALID_SHIPMENT_STATUS',
+          'Status must be PickedUp, InTransit, OutForDelivery, or Delivered.',
+        )
+      }
+
+      const order = await orderService.getOrder(orderId, undefined, sellerId)
+      const owningSellerId = sellerId ?? order.sellerId
+      const shipment = await repository.findByOrder(order.id, owningSellerId)
+      if (!shipment) throw notFound('Shipment')
+      if (shipment.status === input.status) {
+        return { shipment: toResponse(shipment), order, duplicate: true }
+      }
+      if (input.status === 'PickedUp' && !shipment.manifestReference) {
+        throw new HttpError(
+          409,
+          'MANIFEST_REQUIRED',
+          'Create the shipment manifest before marking it as picked up.',
+        )
+      }
+
+      const allowedStatuses = Object.entries(transitions)
+        .filter(
+          ([currentStatus, nextStatuses]) =>
+            currentStatus !== 'LabelCreated' &&
+            nextStatuses.includes(input.status),
+        )
+        .map(([status]) => status)
+      if (!allowedStatuses.includes(shipment.status)) {
+        throw new HttpError(
+          409,
+          'INVALID_SHIPMENT_TRANSITION',
+          `Shipment cannot transition from ${shipment.status} to ${input.status}.`,
+        )
+      }
+
+      const occurredAt = new Date()
+      const result = await repository.applyEvent(
+        shipment._id ?? shipment.id,
+        allowedStatuses,
+        {
+          eventId: `manual-${randomUUID()}`,
+          eventType,
+          status: input.status,
+          occurredAt,
+          message: `Shipment status marked manually at ${occurredAt.toISOString()}.`,
+        },
+      )
+      if (!result) {
+        throw new HttpError(
+          409,
+          'INVALID_SHIPMENT_TRANSITION',
+          'The shipment changed before its status could be updated.',
+        )
+      }
+
+      const nextOrderStatus = orderStatusForShipment(input.status)
+      const updatedOrder = nextOrderStatus
+        ? await orderService.updateOrderStatus(
+            order.id,
+            { status: nextOrderStatus },
+            undefined,
+            order.sellerId,
+          )
+        : order
+      return {
+        shipment: toResponse(result.shipment),
+        order: updatedOrder,
+        duplicate: result.duplicate,
       }
     },
     async processCarrierEvent(input, carrierCode) {

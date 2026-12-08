@@ -1,8 +1,9 @@
 import { HttpError, notFound } from '../errors.js'
+import { emailPattern } from '../utils/regex.js'
 
-const uuidPattern =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
-const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
+const referenceIdPattern =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const legacyNumericIdPattern = /^[1-9]\d*$/
 
 function assertObject(input) {
   if (input === null || typeof input !== 'object' || Array.isArray(input)) {
@@ -11,8 +12,11 @@ function assertObject(input) {
 }
 
 function validateId(id) {
-  if (!uuidPattern.test(id)) {
-    throw new HttpError(400, 'INVALID_ID', 'ID must be a valid UUID.')
+  if (
+    typeof id !== 'string' ||
+    (!referenceIdPattern.test(id) && !legacyNumericIdPattern.test(id))
+  ) {
+    throw new HttpError(400, 'INVALID_ID', 'ID must be a UUID or positive integer.')
   }
 }
 
@@ -74,8 +78,11 @@ function validateFields(input, kind, partial = false) {
     } else if (field === 'carrierId') {
       if (value === null) {
         output.carrierId = null
-      } else if (typeof value !== 'string' || !uuidPattern.test(value)) {
-        errors.push('carrierId must be a valid UUID or null.')
+      } else if (
+        typeof value !== 'string' ||
+        (!referenceIdPattern.test(value) && !legacyNumericIdPattern.test(value))
+      ) {
+        errors.push('carrierId must be a UUID, positive integer, or null.')
       } else {
         output.carrierId = value
       }

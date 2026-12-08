@@ -63,6 +63,35 @@ The client uses a common email/password login. Admins see all orders and can cre
 
 Then update the password in `DATABASE_URL` in `.env` to the same value and restart the API.
 
+## Tests and CI
+
+The project uses Jest for API/service tests, Node's test runner for the carrier simulator, and Supertest for HTTP boundaries. Unit tests cover order validation/idempotency, rate selection, shipment transitions, and webhook behavior. API tests cover authentication, authorization, invalid requests, and error responses. The shipping E2E test starts the actual carrier mock process and uses isolated in-memory ShipHub repositories to verify order creation → quote retrieval → rate selection → label generation → signed tracking. It also covers invalid input and a simulated carrier outage. Database integration tests run against dedicated test databases; they verify MongoDB persistence through the order API, shipment event duplicate handling, and PostgreSQL seller/carrier reads and writes.
+
+```sh
+npm ci
+npm run lint
+npm run build
+npm test
+npm run test:carrier
+```
+
+To run the real database boundary tests locally, start isolated services and set the two test-only URLs. Do not point these variables at development or production databases; the Mongo test drops its selected database.
+
+```sh
+docker compose up -d mongo postgres
+docker compose exec postgres psql -U shiphub -d postgres -c 'CREATE DATABASE shiphub_test;'
+export TEST_MONGODB_URI=mongodb://127.0.0.1:27018/shiphub_test
+export TEST_DATABASE_URL=postgresql://shiphub:shiphub_local@127.0.0.1:5433/shiphub_test
+DATABASE_URL="$TEST_DATABASE_URL" npm run validate:migrations
+npm test
+```
+
+`npm run test:e2e` runs only the shipping workflow. `npm run test:api` runs only the order API suite. `.github/workflows/ci.yml` runs lint, frontend build, PostgreSQL schema validation, Jest (including the database tests), and carrier simulator tests for pushes and pull requests. CI uses disposable MongoDB and PostgreSQL services and test-only credentials.
+
+PostgreSQL currently uses the idempotent `server/db/postgres-schema.sql` baseline during startup rather than versioned migration files. `npm run validate:migrations` applies it inside a transaction, verifies rollback leaves no tables, then applies it twice and checks the UUID foreign-key type. CI runs this against its disposable PostgreSQL database. For a future versioned migration, add explicit forward and down scripts and test both against a fresh disposable database before deployment; back up persistent data before applying any destructive down migration.
+
+See [docs/iteration-5-review.md](./docs/iteration-5-review.md) for the code-review findings corrected in this iteration.
+
 ## REST API
 
 All API routes use the `/api/v1` prefix. JSON errors have a consistent shape:
@@ -82,14 +111,14 @@ All API routes use the `/api/v1` prefix. JSON errors have a consistent shape:
 | Method | Path | Description |
 | --- | --- | --- |
 | `GET` | `/api/v1/orders?page=1&pageSize=10&customerName=Acme` | Paginated orders; customer search is optional and case-insensitive |
-| `POST` | `/api/v1/orders` | Admin-only order creation with `sellerId` |
+| `POST` | `/api/v1/orders` | Create an order; Admins provide `sellerId`, Sellers are assigned automatically |
 | `GET` | `/api/v1/orders/:id` | Get one order |
 | `PATCH` | `/api/v1/orders/:id/status` | Apply a valid order-status transition (`Pending`, `In Transit`, `Delivered`, `Cancelled`) |
 | `PUT` | `/api/v1/orders/:id` | Admin-only edit of an eligible pending order |
 | `PATCH` | `/api/v1/orders/:id/seller` | Admin-only assignment to an active seller |
 | `DELETE` | `/api/v1/orders/:id` | Admin-only deletion of an eligible pending order |
 
-Every order route requires a valid role JWT. Sellers receive only their own orders; Admins can view all orders. Sellers cannot create, edit, reassign, or delete orders. Status updates are available to Admins and are limited to a seller's own orders for seller tokens. Order details, assignment, and deletion are limited to pending orders without a selected carrier rate. `page` defaults to `1`; `pageSize` defaults to `10` and is limited to `100`. The list response includes order records and page totals:
+Every order route requires a valid role JWT. Sellers receive only their own orders and can create orders assigned automatically to their account; Admins can view all orders and create orders for active sellers. Sellers cannot edit, reassign, or delete orders. Sellers can generate a label and manifest for an owned order, then record pickup and delivery milestones; carrier webhooks can also update tracking. Admins can manage order status. Order details, assignment, and deletion are limited to pending orders without a selected carrier rate. `page` defaults to `1`; `pageSize` defaults to `10` and is limited to `100`. The list response includes order records and page totals:
 
 ```json
 {
@@ -125,9 +154,11 @@ Valid order statuses are `Pending`, `In Transit`, `Delivered`, and `Cancelled`; 
 | `POST` | `/api/v1/orders/:id/rate` | Select a currently available rate |
 | `GET` | `/api/v1/orders/:id/shipment` | Retrieve label and tracking details |
 | `POST` | `/api/v1/orders/:id/shipments/labels` | Generate a label for the selected rate |
+| `POST` | `/api/v1/orders/:id/shipments/manifest` | Create a manifest for the generated label |
+| `PATCH` | `/api/v1/orders/:id/shipment/status` | Manually record pickup and delivery milestones |
 | `POST` | `/api/v1/webhooks/carriers/:carrierCode` | Receive an HMAC-signed carrier tracking event |
 
-The Admin account is bootstrapped from `ADMIN_EMAIL` and `ADMIN_PASSWORD`. Admins create linked seller accounts from the Admin dashboard. The legacy registration endpoint accepts `name`, `email`, `password` (8–128 characters), and optional `address`; it creates both a PostgreSQL seller and a linked MongoDB seller user. Login returns `{ "user": ..., "token": ... }`; the common UI stores the JWT in session storage and shows the dashboard matching the account role. Orders created before seller ownership was introduced are not automatically assigned to a seller and remain inaccessible through seller-scoped APIs until reconciled by an administrator.
+The Admin account is bootstrapped from `ADMIN_EMAIL` and `ADMIN_PASSWORD`. Admins create linked seller accounts from the Admin dashboard. The legacy registration endpoint accepts `name`, `email`, `password` (8–128 characters), and optional `address`; it creates both a PostgreSQL seller and a linked MongoDB seller user. Login returns `{ "user": ..., "token": ... }`; the common UI stores the JWT in session storage and shows the dashboard matching the account role. Sellers can create orders for their own accounts. Orders created before seller ownership was introduced are not automatically assigned to a seller and remain inaccessible through seller-scoped APIs until reconciled by an administrator.
 
 Rate and rate-selection requests take dimensions in centimeters, each greater than `0` and at most `300`:
 

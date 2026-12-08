@@ -28,6 +28,8 @@ export function createOrdersRouter({
   router.post('/:id/rate', shippingController.selectRate)
   router.get('/:id/shipment', shippingController.getShipment)
   router.post('/:id/shipments/labels', shippingController.createLabel)
+  router.post('/:id/shipments/manifest', shippingController.createManifest)
+  router.patch('/:id/shipment/status', shippingController.markShipmentStatus)
   router.get('/:id', controller.get)
   return router
 }

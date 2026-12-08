@@ -1,5 +1,5 @@
 import { Order } from '../models/Order.js'
-import escapeRegex from '../utils/regex.js'
+import {escapeRegex} from '../utils/regex.js'
 
 
 export const orderRepository = {
@@ -30,7 +30,7 @@ export const orderRepository = {
     ).lean(),
   selectRate: (id, sellerId, selectedRate) =>
     Order.findOneAndUpdate(
-      { _id: id, sellerId, status: 'Pending' },
+      { _id: id, ...(sellerId ? { sellerId } : {}), status: 'Pending' },
       { selectedRate },
       { new: true, runValidators: true },
     ).lean(),

@@ -1,5 +1,6 @@
 
+export const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 
-export default function escapeRegex(value) {
+export  function escapeRegex(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }

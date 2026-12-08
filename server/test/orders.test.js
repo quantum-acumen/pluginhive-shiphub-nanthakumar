@@ -24,6 +24,8 @@ function createTestApp(overrides = {}) {
   const {
     authService: authServiceOverrides,
     userService: userServiceOverrides,
+    rateService: rateServiceOverrides,
+    shipmentService: shipmentServiceOverrides,
     ...serviceOverrides
   } = overrides
   const service = {
@@ -74,11 +76,12 @@ function createTestApp(overrides = {}) {
     currentUser: async () => ({}),
     ...authServiceOverrides,
   }
-  const rateService = { getRates: async () => [], selectRate: async () => ({}) }
+  const rateService = { getRates: async () => [], selectRate: async () => ({}), ...rateServiceOverrides }
   const shipmentService = {
     getShipment: async () => null,
     createLabel: async () => ({ shipment: {}, replayed: false }),
     processCarrierEvent: async () => ({}),
+    ...shipmentServiceOverrides,
   }
   return createApp({
     orderService: service,
@@ -189,6 +192,26 @@ describe('versioned order API', () => {
       undefined,
       sellerId,
     )
+  })
+
+  test('shipping ownership always comes from the authenticated seller, not the request body', async () => {
+    const selectRate = jest.fn(async (_id, _body, seller) => ({ seller }))
+    const createLabel = jest.fn(async (_id, seller) => ({ shipment: { seller }, replayed: false }))
+    const responseApp = createTestApp({
+      rateService: { selectRate },
+      shipmentService: { createLabel },
+    })
+    const selected = await request(responseApp)
+      .post(`/api/v1/orders/${order.id}/rate`)
+      .send({ rateId: 'RATE-0123456789abcdef', dimensions: { lengthCm: 1, widthCm: 1, heightCm: 1 }, sellerId: 'attacker-seller' })
+    const label = await request(responseApp)
+      .post(`/api/v1/orders/${order.id}/shipments/labels`)
+      .send({ sellerId: 'attacker-seller' })
+
+    expect(selected.status).toBe(200)
+    expect(selectRate).toHaveBeenCalledWith(order.id, expect.any(Object), sellerId)
+    expect(createLabel).toHaveBeenCalledWith(order.id, sellerId)
+    expect(label.body).toEqual({ seller: sellerId })
   })
 
   test('seller tokens cannot create orders', async () => {

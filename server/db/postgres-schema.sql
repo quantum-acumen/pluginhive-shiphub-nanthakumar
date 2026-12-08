@@ -13,7 +13,8 @@ CREATE TABLE IF NOT EXISTS sellers (
   name VARCHAR(120) NOT NULL,
   email VARCHAR(254) NOT NULL UNIQUE,
   address TEXT,
-carrier_id BIGINT REFERENCES carriers(id) ON DELETE SET NULL,
+  is_active BOOLEAN NOT NULL DEFAULT TRUE,
+  carrier_id UUID REFERENCES carriers(id) ON DELETE SET NULL,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   CONSTRAINT sellers_name_not_blank CHECK (length(trim(name)) > 0)

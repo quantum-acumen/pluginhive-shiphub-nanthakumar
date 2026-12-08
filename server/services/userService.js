@@ -8,11 +8,17 @@ import mongoose from 'mongoose'
 import bcrypt from 'bcryptjs'
 import { HttpError, notFound } from '../errors.js'
 import { userRepository } from '../repositories/userRepository.js'
+import { emailPattern } from '../utils/regex.js'
 
 const scrypt = promisify(scryptCallback)
-const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 const sellerIdPattern =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const legacyNumericSellerIdPattern = /^[1-9]\d*$/
+
+function isSupportedSellerId(id) {
+  return typeof id === 'string' &&
+    (sellerIdPattern.test(id) || legacyNumericSellerIdPattern.test(id))
+}
 const editableFields = new Set(['name', 'email', 'password', 'isActive'])
 const bcryptHashPattern = /^\$2[abxy]\$\d{2}\$[./A-Za-z0-9]{53}$/
 
@@ -249,8 +255,8 @@ export function createUserService(repository = userRepository) {
       return toUserResponse(user)
     },
     async createSellerUser(input, sellerId) {
-      if (typeof sellerId !== 'string' || !sellerIdPattern.test(sellerId)) {
-        throw new HttpError(400, 'INVALID_SELLER_ID', 'Seller ID must be a valid UUID.')
+      if (!isSupportedSellerId(sellerId)) {
+        throw new HttpError(400, 'INVALID_SELLER_ID', 'Seller ID must be a UUID or positive integer.')
       }
       const data = validateInput(input)
       data.password = await hashUserPassword(data.password)
@@ -263,15 +269,15 @@ export function createUserService(repository = userRepository) {
       }
     },
     async getSellerAccount(sellerId) {
-      if (typeof sellerId !== 'string' || !sellerIdPattern.test(sellerId)) {
-        throw new HttpError(400, 'INVALID_SELLER_ID', 'Seller ID must be a valid UUID.')
+      if (!isSupportedSellerId(sellerId)) {
+        throw new HttpError(400, 'INVALID_SELLER_ID', 'Seller ID must be a UUID or positive integer.')
       }
       const user = await repository.findBySellerId(sellerId)
       return user?.role === 'seller' ? toUserResponse(user) : null
     },
     async updateSellerAccount(sellerId, input) {
-      if (typeof sellerId !== 'string' || !sellerIdPattern.test(sellerId)) {
-        throw new HttpError(400, 'INVALID_SELLER_ID', 'Seller ID must be a valid UUID.')
+      if (!isSupportedSellerId(sellerId)) {
+        throw new HttpError(400, 'INVALID_SELLER_ID', 'Seller ID must be a UUID or positive integer.')
       }
       const user = await repository.findBySellerId(sellerId)
       if (!user || user.role !== 'seller') return null
@@ -290,7 +296,7 @@ export function createUserService(repository = userRepository) {
       }
     },
     async setSellerActive(sellerId, isActive) {
-      if (!sellerIdPattern.test(sellerId) || typeof isActive !== 'boolean') {
+      if (!isSupportedSellerId(sellerId) || typeof isActive !== 'boolean') {
         throw new HttpError(
           400,
           'VALIDATION_ERROR',

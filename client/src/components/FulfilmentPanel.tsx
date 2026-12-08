@@ -2,9 +2,11 @@ import { useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
 import {
   createShippingLabel,
+  createShipmentManifest,
   getOrder,
   getCarrierRates,
   getShipment,
+  markShipmentStatus,
   selectCarrierRate,
 } from '../api/orders'
 import { ApiError } from '../api/request'
@@ -45,6 +47,8 @@ function FulfilmentPanel({ order, onOrderUpdated }: FulfilmentPanelProps) {
   const [ratesLoading, setRatesLoading] = useState(false)
   const [selectingRate, setSelectingRate] = useState<string | null>(null)
   const [labelLoading, setLabelLoading] = useState(false)
+  const [manifestLoading, setManifestLoading] = useState(false)
+  const [statusLoading, setStatusLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
   const refreshShipment = async () => {
@@ -85,6 +89,19 @@ function FulfilmentPanel({ order, onOrderUpdated }: FulfilmentPanelProps) {
     }
   }, [order.id])
 
+  useEffect(() => {
+    if (!shipment || ['Delivered', 'Cancelled'].includes(shipment.status)) return
+    const timer = window.setInterval(() => {
+      void Promise.all([getShipment(order.id), getOrder(order.id)])
+        .then(([currentShipment, currentOrder]) => {
+          setShipment(currentShipment)
+          onOrderUpdated(currentOrder)
+        })
+        .catch(() => {})
+    }, 8000)
+    return () => window.clearInterval(timer)
+  }, [onOrderUpdated, order.id, shipment?.status])
+
   const requestRates = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     setRatesLoading(true)
@@ -123,6 +140,47 @@ function FulfilmentPanel({ order, onOrderUpdated }: FulfilmentPanelProps) {
     } finally {
       setLabelLoading(false)
     }
+  }
+
+  const generateManifest = async () => {
+    setManifestLoading(true)
+    setError(null)
+    try {
+      setShipment(await createShipmentManifest(order.id))
+    } catch (cause) {
+      setError(errorMessage(cause, 'Unable to create the shipment manifest.'))
+    } finally {
+      setManifestLoading(false)
+    }
+  }
+
+  const markStatus = async (
+    status: 'PickedUp' | 'InTransit' | 'OutForDelivery' | 'Delivered',
+  ) => {
+    setStatusLoading(true)
+    setError(null)
+    try {
+      const result = await markShipmentStatus(order.id, status)
+      setShipment(result.shipment)
+      onOrderUpdated(result.order)
+    } catch (cause) {
+      setError(errorMessage(cause, 'Unable to update shipment status.'))
+    } finally {
+      setStatusLoading(false)
+    }
+  }
+
+  const statusActions: Partial<
+    Record<ShippingShipment['status'], Array<['PickedUp' | 'InTransit' | 'OutForDelivery' | 'Delivered', string]>>
+  > = {
+    Manifested: [['PickedUp', 'Mark picked up']],
+    PickedUp: [['InTransit', 'Mark in transit']],
+    InTransit: [
+      ['OutForDelivery', 'Mark out for delivery'],
+      ['Delivered', 'Mark delivered'],
+    ],
+    OutForDelivery: [['Delivered', 'Mark delivered']],
+    Exception: [['InTransit', 'Resume transit']],
   }
 
   return (
@@ -173,6 +231,9 @@ function FulfilmentPanel({ order, onOrderUpdated }: FulfilmentPanelProps) {
           <dl className="detail-grid shipment-details">
             <div><dt>Carrier</dt><dd>{shipment.carrierName} · {shipment.serviceName}</dd></div>
             <div><dt>Label reference</dt><dd>{shipment.labelReference}</dd></div>
+            {shipment.manifestReference && (
+              <div><dt>Manifest</dt><dd>{shipment.manifestReference}</dd></div>
+            )}
             <div>
               <dt>Shipping cost</dt>
               <dd>{shipment.currency} {shipment.price.toFixed(2)}</dd>
@@ -197,6 +258,29 @@ function FulfilmentPanel({ order, onOrderUpdated }: FulfilmentPanelProps) {
           ) : (
             <p className="muted-copy">No carrier tracking updates yet.</p>
           )}
+          <div className="shipment-actions">
+            {shipment.status === 'LabelCreated' && (
+              <button
+                className="create-button"
+                type="button"
+                disabled={manifestLoading}
+                onClick={() => void generateManifest()}
+              >
+                {manifestLoading ? 'Creating manifest…' : 'Create manifest'}
+              </button>
+            )}
+            {(statusActions[shipment.status] ?? []).map(([status, label]) => (
+              <button
+                className="create-button"
+                type="button"
+                key={status}
+                disabled={statusLoading}
+                onClick={() => void markStatus(status)}
+              >
+                {statusLoading ? 'Updating…' : label}
+              </button>
+            ))}
+          </div>
         </div>
       )}
 
