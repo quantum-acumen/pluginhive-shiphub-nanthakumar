@@ -6,6 +6,8 @@ import { createReferenceService } from '../services/referenceService.js'
 
 const sellerId = 'c0a80101-0000-4000-8000-000000000001'
 const carrierId = 'c0a80101-0000-4000-8000-000000000002'
+const adminAuthorization = 'Bearer test-reference-admin-key'
+process.env.USER_ADMIN_API_KEY = 'test-reference-admin-key'
 
 function referenceRepository() {
   const sellers = new Map()
@@ -46,13 +48,45 @@ function referenceRepository() {
   }
 }
 
-function createTestApp(referenceService) {
+function createTestApp(referenceService, overrides = {}) {
   const orderService = {
     listOrders: async () => ({ data: [], pagination: {} }),
     getOrder: async () => ({}),
     createOrder: async () => ({ order: {}, replayed: false }),
   }
-  return createApp({ orderService, referenceService })
+  const userService = {
+    listUsers: async () => ({ data: [], pagination: {} }),
+    getUser: async () => ({}),
+    createUser: async () => ({}),
+    updateUser: async () => ({}),
+    deleteUser: async () => true,
+    ...overrides.userService,
+  }
+  const authService = {
+    authenticate: async () => ({
+      userId: '65f1a2b3c4d5e6f7890a1234',
+      sellerId: 'c0a80101-0000-4000-8000-000000000001',
+      role: 'seller',
+    }),
+    registerSeller: async () => ({}),
+    login: async () => ({}),
+    currentUser: async () => ({}),
+    ...overrides.authService,
+  }
+  const rateService = { getRates: async () => [], selectRate: async () => ({}) }
+  const shipmentService = {
+    getShipment: async () => null,
+    createLabel: async () => ({ shipment: {}, replayed: false }),
+    processCarrierEvent: async () => ({}),
+  }
+  return createApp({
+    orderService,
+    referenceService,
+    userService,
+    authService,
+    rateService,
+    shipmentService,
+  })
 }
 
 test('seller and carrier APIs expose list and CRUD routes', async () => {
@@ -60,9 +94,11 @@ test('seller and carrier APIs expose list and CRUD routes', async () => {
   const app = createTestApp(service)
   const carrier = await request(app)
     .post('/api/v1/carriers')
+    .set('Authorization', adminAuthorization)
     .send({ name: 'Parcel Path', phone: '555-0101' })
   const seller = await request(app)
     .post('/api/v1/sellers')
+    .set('Authorization', adminAuthorization)
     .send({
       name: 'Acme Goods',
       email: 'SELLER@EXAMPLE.COM',
@@ -70,9 +106,14 @@ test('seller and carrier APIs expose list and CRUD routes', async () => {
     })
   const update = await request(app)
     .patch(`/api/v1/sellers/${sellerId}`)
+    .set('Authorization', adminAuthorization)
     .send({ address: 'Austin, TX' })
-  const list = await request(app).get('/api/v1/carriers')
-  const removed = await request(app).delete(`/api/v1/sellers/${sellerId}`)
+  const list = await request(app)
+    .get('/api/v1/carriers')
+    .set('Authorization', adminAuthorization)
+  const removed = await request(app)
+    .delete(`/api/v1/sellers/${sellerId}`)
+    .set('Authorization', adminAuthorization)
 
   expect(carrier.status).toBe(201)
   expect(seller.status).toBe(201)
@@ -89,13 +130,92 @@ test('reference APIs reject invalid records and identifiers', async () => {
 
   const invalidSeller = await request(app)
     .post('/api/v1/sellers')
+    .set('Authorization', adminAuthorization)
     .send({ name: 'Acme', email: 'not-an-email' })
-  const invalidId = await request(app).get('/api/v1/carriers/not-a-uuid')
+  const invalidId = await request(app)
+    .get('/api/v1/carriers/not-a-uuid')
+    .set('Authorization', adminAuthorization)
 
   expect(invalidSeller.status).toBe(400)
   expect(invalidSeller.body.error.code).toBe('VALIDATION_ERROR')
   expect(invalidId.status).toBe(400)
   expect(invalidId.body.error.code).toBe('INVALID_ID')
+})
+
+test('reference APIs reject seller tokens', async () => {
+  const app = createTestApp(createReferenceService(referenceRepository()))
+  const response = await request(app).get('/api/v1/sellers')
+
+  expect(response.status).toBe(403)
+  expect(response.body.error.code).toBe('FORBIDDEN')
+})
+
+test('reference APIs accept Admin JWTs and reject Seller JWTs', async () => {
+  const app = createTestApp(createReferenceService(referenceRepository()), {
+    authService: {
+      authenticate: async (authorization) => ({
+        userId: '65f1a2b3c4d5e6f7890a1234',
+        sellerId: null,
+        role: authorization === 'Bearer admin-jwt' ? 'admin' : 'seller',
+      }),
+    },
+  })
+
+  const admin = await request(app)
+    .get('/api/v1/sellers')
+    .set('Authorization', 'Bearer admin-jwt')
+  const seller = await request(app)
+    .get('/api/v1/sellers')
+    .set('Authorization', 'Bearer seller-jwt')
+
+  expect(admin.status).toBe(200)
+  expect(seller.status).toBe(403)
+})
+
+test('admin seller management creates linked accounts and deactivates them safely', async () => {
+  const service = createReferenceService(referenceRepository())
+  let account = null
+  const userService = {
+    getSellerAccount: async () => account,
+    setSellerActive: async (_sellerId, isActive) => {
+      account = { isActive }
+      return account
+    },
+  }
+  const authService = {
+    registerSeller: async (input) => {
+      const seller = await service.createSeller({
+        name: input.name,
+        email: input.email,
+        address: input.address ?? null,
+      })
+      account = { isActive: true }
+      return { user: { sellerId: seller.id } }
+    },
+  }
+  const app = createTestApp(service, { userService, authService })
+
+  const created = await request(app)
+    .post('/api/v1/sellers')
+    .set('Authorization', adminAuthorization)
+    .send({
+      name: 'Acme Seller',
+      email: 'account@example.com',
+      password: 'seller-password-123',
+    })
+  const deactivated = await request(app)
+    .patch(`/api/v1/sellers/${sellerId}`)
+    .set('Authorization', adminAuthorization)
+    .send({ isActive: false })
+  const listed = await request(app)
+    .get('/api/v1/sellers')
+    .set('Authorization', adminAuthorization)
+
+  expect(created.status).toBe(201)
+  expect(created.body).toMatchObject({ id: sellerId, isActive: true })
+  expect(created.body.token).toBeUndefined()
+  expect(deactivated.body.isActive).toBe(false)
+  expect(listed.body.data[0].isActive).toBe(false)
 })
 
 test('reference service returns 404 for a valid but missing record', async () => {

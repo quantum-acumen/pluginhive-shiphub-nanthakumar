@@ -7,6 +7,7 @@ export interface Seller {
   address: string | null
   carrierId: string | null
   carrierName: string | null
+  isActive: any
   createdAt: string
   updatedAt: string
 }
@@ -26,6 +27,10 @@ export interface SellerInput {
   email: string
   address?: string | null
   carrierId?: string | null
+}
+
+export interface SellerAccountInput extends SellerInput {
+  password: string
 }
 
 export interface CarrierInput {
@@ -50,9 +55,16 @@ export function createSeller(input: SellerInput): Promise<Seller> {
   })
 }
 
+export function createSellerAccount(input: SellerAccountInput): Promise<Seller> {
+  return request<Seller>('/api/v1/sellers', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  })
+}
+
 export function updateSeller(
   id: string,
-  input: Partial<SellerInput>,
+  input: Partial<SellerInput> & { isActive?: boolean; password?: string },
 ): Promise<Seller> {
   return request<Seller>(`/api/v1/sellers/${encodeURIComponent(id)}`, {
     method: 'PATCH',

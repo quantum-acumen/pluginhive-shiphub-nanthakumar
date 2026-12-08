@@ -1,0 +1,125 @@
+import { readFileSync } from 'node:fs'
+
+const logLevels = new Set(['debug', 'info', 'warn', 'error', 'silent'])
+const environments = new Set(['development', 'test', 'production'])
+const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
+
+function requiredString(env, name) {
+  const value = env[name]?.trim()
+  if (!value) throw new Error(`${name} is required.`)
+  return value
+}
+
+function secret(env, name, { required = true, minimumBytes = 32 } = {}) {
+  const file = env[`${name}_FILE`]?.trim()
+  let value = env[name]?.trim()
+  if (file) {
+    try {
+      value = readFileSync(file, 'utf8').trim()
+    } catch (cause) {
+      throw new Error(`${name}_FILE could not be read.`, { cause })
+    }
+  }
+  if (!value && !required) return null
+  if (!value) throw new Error(`${name} is required.`)
+  if (Buffer.byteLength(value) < minimumBytes) {
+    throw new Error(`${name} must be at least ${minimumBytes} bytes.`)
+  }
+  return value
+}
+
+function integer(env, name, fallback, { minimum = 1, maximum = Number.MAX_SAFE_INTEGER } = {}) {
+  const raw = env[name] ?? String(fallback)
+  const value = Number(raw)
+  if (!Number.isInteger(value) || value < minimum || value > maximum) {
+    throw new Error(`${name} must be an integer between ${minimum} and ${maximum}.`)
+  }
+  return value
+}
+
+function url(env, name, fallback) {
+  const value = env[name]?.trim() || fallback
+  if (!value) throw new Error(`${name} is required.`)
+  try {
+    const parsed = new URL(value)
+    if (!['http:', 'https:'].includes(parsed.protocol)) throw new Error()
+  } catch {
+    throw new Error(`${name} must be a valid HTTP or HTTPS URL.`)
+  }
+  return value.replace(/\/+$/, '')
+}
+
+export function loadConfig(env = process.env) {
+  const nodeEnv = env.NODE_ENV?.trim() || 'development'
+  if (!environments.has(nodeEnv)) {
+    throw new Error('NODE_ENV must be development, test, or production.')
+  }
+
+  const logLevel = env.LOG_LEVEL?.trim().toLowerCase() ||
+    (nodeEnv === 'production' ? 'info' : nodeEnv === 'test' ? 'error' : 'debug')
+  if (!logLevels.has(logLevel)) {
+    throw new Error(`LOG_LEVEL must be one of: ${[...logLevels].join(', ')}.`)
+  }
+
+  const userAdminApiKey = secret(env, 'USER_ADMIN_API_KEY', {
+    required: nodeEnv === 'production',
+  })
+  const adminEmail = env.ADMIN_EMAIL?.trim().toLowerCase() || null
+  if (nodeEnv === 'production' && !adminEmail) {
+    throw new Error('ADMIN_EMAIL is required.')
+  }
+  const adminPassword = secret(env, 'ADMIN_PASSWORD', {
+    required: nodeEnv === 'production',
+    minimumBytes: 12,
+  })
+  if (Boolean(adminEmail) !== Boolean(adminPassword)) {
+    throw new Error('ADMIN_EMAIL and ADMIN_PASSWORD must be configured together.')
+  }
+  if (adminEmail && !emailPattern.test(adminEmail)) {
+    throw new Error('ADMIN_EMAIL must be a valid email address.')
+  }
+
+  return {
+    nodeEnv,
+    logLevel,
+    host: env.HOST?.trim() || '0.0.0.0',
+    port: integer(env, 'PORT', 4000, { maximum: 65535 }),
+    clientOrigin: url(
+      env,
+      'CLIENT_ORIGIN',
+      nodeEnv === 'production' ? '' : 'http://localhost:5173',
+    ),
+    mongodbUri: requiredString(env, 'MONGODB_URI'),
+    databaseUrl: requiredString(env, 'DATABASE_URL'),
+    jwtSecret: secret(env, 'JWT_SECRET'),
+    adminName: env.ADMIN_NAME?.trim() || 'ShipHub Admin',
+    adminEmail,
+    adminPassword,
+    userAdminApiKey,
+    carrierApiUrl: url(env, 'CARRIER_API_URL'),
+    carrierMockApiKey: secret(env, 'CARRIER_MOCK_API_KEY'),
+    carrierWebhookSecret: secret(env, 'CARRIER_WEBHOOK_SECRET'),
+    carrierTimeoutMs: integer(env, 'CARRIER_TIMEOUT_MS', 3000, {
+      maximum: 120000,
+    }),
+    mongoServerSelectionTimeoutMs: integer(
+      env,
+      'MONGO_SERVER_SELECTION_TIMEOUT_MS',
+      5000,
+      { maximum: 120000 },
+    ),
+    postgresConnectionTimeoutMs: integer(
+      env,
+      'POSTGRES_CONNECTION_TIMEOUT_MS',
+      5000,
+      { maximum: 120000 },
+    ),
+    postgresPoolMax: integer(env, 'POSTGRES_POOL_MAX', 10, { maximum: 100 }),
+    databaseConnectAttempts: integer(env, 'DATABASE_CONNECT_ATTEMPTS', 12, {
+      maximum: 100,
+    }),
+    databaseRetryDelayMs: integer(env, 'DATABASE_RETRY_DELAY_MS', 1500, {
+      maximum: 120000,
+    }),
+  }
+}

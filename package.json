@@ -11,7 +11,7 @@
     "build": "npm run build --prefix client",
     "start": "node --env-file-if-exists=.env server/index.js",
     "test": "node --experimental-vm-modules ./node_modules/jest/bin/jest.js --runInBand",
-    "test:api": "npm test -- --runTestsByPath server/orders.test.js",
+    "test:api": "npm test -- --runTestsByPath server/test/orders.test.js",
     "lint": "eslint server"
   },
   "engines": {
@@ -26,7 +26,9 @@
     "supertest": "^7.3.2"
   },
   "dependencies": {
+    "bcryptjs": "^3.0.3",
     "express": "^5.3.0",
+    "graphql": "^16.15.0",
     "mongoose": "^9.13.2",
     "pg": "^8.23.1"
   }

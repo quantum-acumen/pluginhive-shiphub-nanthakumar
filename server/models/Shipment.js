@@ -1,0 +1,48 @@
+import mongoose from 'mongoose'
+
+const shipmentEventSchema = new mongoose.Schema(
+  {
+    eventId: { type: String, required: true },
+    eventType: { type: String, required: true },
+    status: { type: String, required: true },
+    occurredAt: { type: Date, required: true },
+    message: { type: String, maxlength: 240 },
+  },
+  { _id: false },
+)
+
+const shipmentSchema = new mongoose.Schema(
+  {
+    orderId: { type: mongoose.Schema.Types.ObjectId, ref: 'Order', required: true },
+    sellerId: { type: String, required: true },
+    carrierCode: { type: String, required: true },
+    carrierName: { type: String, required: true },
+    serviceName: { type: String, required: true },
+    rateId: { type: String, required: true },
+    price: { type: Number, min: 0, required: true },
+    currency: { type: String, required: true },
+    trackingNumber: { type: String, required: true },
+    labelReference: { type: String, required: true },
+    status: {
+      type: String,
+      enum: [
+        'LabelCreated',
+        'PickedUp',
+        'InTransit',
+        'OutForDelivery',
+        'Delivered',
+        'Exception',
+        'Cancelled',
+      ],
+      required: true,
+    },
+    events: { type: [shipmentEventSchema], default: [] },
+  },
+  { timestamps: true },
+)
+
+shipmentSchema.index({ orderId: 1 }, { unique: true })
+shipmentSchema.index({ trackingNumber: 1 }, { unique: true })
+shipmentSchema.index({ 'events.eventId': 1 }, { unique: true, sparse: true })
+
+export const Shipment = mongoose.model('Shipment', shipmentSchema)

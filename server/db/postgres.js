@@ -6,12 +6,16 @@ import pg from 'pg'
 const { Pool } = pg
 const serverDirectory = path.dirname(fileURLToPath(import.meta.url))
 
-export function createPostgresPool(connectionString) {
+export function createPostgresPool(
+  connectionString,
+  connectionTimeoutMillis = 5000,
+  max = 10,
+) {
   if (!connectionString) throw new Error('DATABASE_URL is required.')
   return new Pool({
     connectionString,
-    max: 10,
-    connectionTimeoutMillis: 5000,
+    max,
+    connectionTimeoutMillis,
   })
 }
 

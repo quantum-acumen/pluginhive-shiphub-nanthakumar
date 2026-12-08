@@ -11,3 +11,7 @@ client/node_modules
 client/dist
 npm-debug.log*
 *.log
+*.pem
+*.key
+secrets/
+**/secrets/

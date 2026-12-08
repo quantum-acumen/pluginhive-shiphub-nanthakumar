@@ -1,12 +1,33 @@
 import { Router } from 'express'
 import { createOrderController } from '../controllers/orderController.js'
+import { createShippingController } from '../controllers/shippingController.js'
 
-export function createOrdersRouter(service) {
+export function createOrdersRouter({
+  orderService,
+  rateService,
+  shipmentService,
+  referenceService,
+  userService,
+  authenticate,
+}) {
   const router = Router()
-  const controller = createOrderController(service)
+  const controller = createOrderController(
+    orderService,
+    referenceService,
+    userService,
+  )
+  const shippingController = createShippingController(rateService, shipmentService)
+  router.use(authenticate)
   router.get('/', controller.list)
   router.post('/', controller.create)
   router.patch('/:id/status', controller.updateStatus)
+  router.put('/:id', controller.update)
+  router.patch('/:id/seller', controller.assign)
+  router.delete('/:id', controller.remove)
+  router.post('/:id/rates', shippingController.getRates)
+  router.post('/:id/rate', shippingController.selectRate)
+  router.get('/:id/shipment', shippingController.getShipment)
+  router.post('/:id/shipments/labels', shippingController.createLabel)
   router.get('/:id', controller.get)
   return router
 }
