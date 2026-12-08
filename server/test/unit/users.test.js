@@ -1,7 +1,7 @@
 import { jest } from '@jest/globals'
 import request from 'supertest'
-import { createApp } from '../app.js'
-import { createUserService } from '../services/userService.js'
+import { createApp } from '../../app.js'
+import { createUserService } from '../../services/userService.js'
 
 const userId = '65f1a2b3c4d5e6f7890a1234'
 const adminKey = 'local-test-admin-key'

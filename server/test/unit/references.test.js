@@ -1,8 +1,8 @@
 import { jest } from '@jest/globals'
 import request from 'supertest'
-import { createApp } from '../app.js'
-import { createReferenceRepository } from '../repositories/referenceRepository.js'
-import { createReferenceService } from '../services/referenceService.js'
+import { createApp } from '../../app.js'
+import { createReferenceRepository } from '../../repositories/referenceRepository.js'
+import { createReferenceService } from '../../services/referenceService.js'
 
 const sellerId = 'c0a80101-0000-4000-8000-000000000001'
 const carrierId = 'c0a80101-0000-4000-8000-000000000002'

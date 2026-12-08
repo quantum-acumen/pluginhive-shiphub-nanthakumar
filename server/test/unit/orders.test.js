@@ -1,8 +1,8 @@
 import { jest } from '@jest/globals'
 import request from 'supertest'
-import { createApp } from '../app.js'
-import { HttpError } from '../errors.js'
-import * as orderService from '../services/orderService.js'
+import { createApp } from '../../app.js'
+import { HttpError } from '../../errors.js'
+import * as orderService from '../../services/orderService.js'
 
 const order = {
   id: '65f1a2b3c4d5e6f7890a1234',

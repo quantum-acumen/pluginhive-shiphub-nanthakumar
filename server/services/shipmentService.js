@@ -1,79 +1,9 @@
-import mongoose from 'mongoose'
 import { randomUUID } from 'node:crypto'
 import { HttpError, notFound } from '../errors.js'
 import { shipmentRepository } from '../repositories/shipmentRepository.js'
+import { eventStatuses, manualEventTypes, transitions } from '../constants/constant.js'
+import { orderStatusForShipment, toResponse, validateOrderId } from '../utils/commons.js'
 
-const transitions = {
-  LabelCreated: ['Manifested', 'PickedUp', 'InTransit', 'Cancelled'],
-  Manifested: ['PickedUp', 'Cancelled'],
-  PickedUp: ['InTransit', 'Exception', 'Cancelled'],
-  InTransit: ['OutForDelivery', 'Delivered', 'Exception', 'Cancelled'],
-  OutForDelivery: ['Delivered', 'Exception'],
-  Exception: ['InTransit', 'Cancelled'],
-  Delivered: [],
-  Cancelled: [],
-}
-
-const eventStatuses = {
-  PICKED_UP: 'PickedUp',
-  IN_TRANSIT: 'InTransit',
-  OUT_FOR_DELIVERY: 'OutForDelivery',
-  DELIVERED: 'Delivered',
-  EXCEPTION: 'Exception',
-  CANCELLED: 'Cancelled',
-}
-const manualEventTypes = {
-  PickedUp: 'PICKED_UP',
-  InTransit: 'IN_TRANSIT',
-  OutForDelivery: 'OUT_FOR_DELIVERY',
-  Delivered: 'DELIVERED',
-}
-
-function toResponse(shipment) {
-  if (!shipment) return null
-  return {
-    id: String(shipment._id ?? shipment.id),
-    orderId: String(shipment.orderId),
-    carrierCode: shipment.carrierCode,
-    carrierName: shipment.carrierName,
-    serviceName: shipment.serviceName,
-    rateId: shipment.rateId,
-    price: shipment.price,
-    currency: shipment.currency,
-    trackingNumber: shipment.trackingNumber,
-    labelReference: shipment.labelReference,
-    manifestReference: shipment.manifestReference ?? null,
-    manifestCreatedAt: shipment.manifestCreatedAt
-      ? new Date(shipment.manifestCreatedAt).toISOString()
-      : null,
-    status: shipment.status,
-    events: (shipment.events ?? []).map((event) => ({
-      eventId: event.eventId,
-      eventType: event.eventType,
-      status: event.status,
-      occurredAt: new Date(event.occurredAt).toISOString(),
-      message: event.message ?? null,
-    })),
-    createdAt: new Date(shipment.createdAt).toISOString(),
-    updatedAt: new Date(shipment.updatedAt).toISOString(),
-  }
-}
-
-function validateOrderId(id) {
-  if (!mongoose.isObjectIdOrHexString(id)) {
-    throw new HttpError(400, 'INVALID_ORDER_ID', 'Order ID must be a valid identifier.')
-  }
-}
-
-function orderStatusForShipment(shipmentStatus) {
-  if (shipmentStatus === 'Delivered') return 'Delivered'
-  if (shipmentStatus === 'Cancelled') return 'Cancelled'
-  if (shipmentStatus === 'PickedUp' || shipmentStatus === 'InTransit' ||
-      shipmentStatus === 'OutForDelivery' || shipmentStatus === 'Exception') {
-    return 'In Transit'
-  }
-  return null
-}
 
 export function createShipmentService({
   orderService,

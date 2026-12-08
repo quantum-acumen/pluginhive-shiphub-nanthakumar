@@ -1,5 +1,5 @@
 import { jest } from '@jest/globals'
-import { connectWithRetry } from '../db/retry.js'
+import { connectWithRetry } from '../../db/retry.js'
 
 test('fails fast with configuration guidance on PostgreSQL auth errors', async () => {
   const error = Object.assign(new Error('authentication failed'), {

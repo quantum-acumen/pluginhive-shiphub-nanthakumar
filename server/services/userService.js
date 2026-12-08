@@ -8,11 +8,10 @@ import mongoose from 'mongoose'
 import bcrypt from 'bcryptjs'
 import { HttpError, notFound } from '../errors.js'
 import { userRepository } from '../repositories/userRepository.js'
-import { emailPattern } from '../utils/regex.js'
+import { emailPattern, sellerIdPattern } from '../utils/regex.js'
 
 const scrypt = promisify(scryptCallback)
-const sellerIdPattern =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
 const legacyNumericSellerIdPattern = /^[1-9]\d*$/
 
 function isSupportedSellerId(id) {

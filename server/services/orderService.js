@@ -1,54 +1,11 @@
-import { createHash } from 'node:crypto'
 import mongoose from 'mongoose'
 import { HttpError, notFound } from '../errors.js'
 import { orderRepository } from '../repositories/orderRepository.js'
 import { validateIdempotencyKey, validateOrderInput, validateOrderStatusInput } from '../utils/validations.js';
-
-const sellerIdPattern =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-const legacyNumericSellerIdPattern = /^[1-9]\d*$/
-
-function toOrderResponse(order) {
-  return {
-    id: String(order._id ?? order.id),
-    orderNumber: order.orderNumber,
-    customerName: order.customerName,
-    origin: order.origin,
-    destination: order.destination,
-    status: order.status,
-    shipmentDate: new Date(order.shipmentDate).toISOString().slice(0, 10),
-    estimatedDelivery: new Date(order.estimatedDelivery).toISOString().slice(0, 10),
-    packageCount: order.packageCount,
-    weightKg: order.weightKg,
-    sellerId: order.sellerId,
-    selectedRate: order.selectedRate
-      ? {
-          ...order.selectedRate,
-          selectedAt: order.selectedRate.selectedAt
-            ? new Date(order.selectedRate.selectedAt).toISOString()
-            : null,
-        }
-      : null,
-    createdAt: new Date(order.createdAt).toISOString(),
-  }
-}
-
-function requestHash(order) {
-  return createHash('sha256').update(JSON.stringify(order)).digest('hex')
-}
+import { legacyNumericSellerIdPattern, sellerIdPattern } from '../utils/regex.js';
+import { replayResult, requestHash, toOrderResponse } from '../utils/commons.js';
 
 
-
-function replayResult(order, hash) {
-  if (order.requestHash !== hash) {
-    throw new HttpError(
-      409,
-      'IDEMPOTENCY_CONFLICT',
-      'This idempotency key was already used with different order details.',
-    )
-  }
-  return { order: toOrderResponse(order), replayed: true }
-}
 
 export async function listOrders(query, repository = orderRepository, sellerId) {
   const page = query.page === undefined ? 1 : Number(query.page)
