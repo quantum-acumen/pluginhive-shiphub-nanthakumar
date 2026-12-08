@@ -28,7 +28,6 @@ export function createOrderController(service, referenceService, userService) {
       )
     }),
     updateStatus: asyncHandler(async (request, response) => {
-      requireAdmin(request)
       response.json(
         await service.updateOrderStatus(
           request.params.id,

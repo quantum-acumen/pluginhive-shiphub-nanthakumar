@@ -84,13 +84,14 @@ export function createShipmentService({
     async getShipment(orderId, sellerId) {
       validateOrderId(orderId)
       const order = await orderService.getOrder(orderId, undefined, sellerId)
-      return toResponse(await repository.findByOrder(order.id))
+      const owningSellerId = sellerId ?? order.sellerId
+      return toResponse(await repository.findByOrder(order.id, owningSellerId))
     },
     async createLabel(orderId, sellerId) {
       validateOrderId(orderId)
       const order = await orderService.getOrder(orderId, undefined, sellerId)
       const owningSellerId = sellerId ?? order.sellerId
-      const existing = await repository.findByOrder(order.id)
+      const existing = await repository.findByOrder(order.id, owningSellerId)
       if (existing) return { shipment: toResponse(existing), replayed: true }
       if (order.status !== 'Pending' || !order.selectedRate) {
         throw new HttpError(
@@ -136,7 +137,7 @@ export function createShipmentService({
         return { shipment: toResponse(shipment), replayed: false }
       } catch (error) {
         if (error?.code === 11000 || error?.code === '23505') {
-          const created = await repository.findByOrder(order.id)
+          const created = await repository.findByOrder(order.id, owningSellerId)
           if (created) return { shipment: toResponse(created), replayed: true }
 
           const trackingConflict = await repository.findByTrackingNumber?.(
@@ -166,7 +167,8 @@ export function createShipmentService({
     async createManifest(orderId, sellerId) {
       validateOrderId(orderId)
       const order = await orderService.getOrder(orderId, undefined, sellerId)
-      const shipment = await repository.findByOrder(order.id)
+      const owningSellerId = sellerId ?? order.sellerId
+      const shipment = await repository.findByOrder(order.id, owningSellerId)
       if (!shipment) throw notFound('Shipment label')
       if (shipment.manifestReference) {
         return { shipment: toResponse(shipment), replayed: true }
@@ -197,7 +199,7 @@ export function createShipmentService({
         return { shipment: toResponse(manifested), replayed: false }
       }
 
-      const latest = await repository.findByOrder(order.id)
+      const latest = await repository.findByOrder(order.id, owningSellerId)
       if (latest?.manifestReference) {
         return { shipment: toResponse(latest), replayed: true }
       }
@@ -222,7 +224,8 @@ export function createShipmentService({
       }
 
       const order = await orderService.getOrder(orderId, undefined, sellerId)
-      const shipment = await repository.findByOrder(order.id)
+      const owningSellerId = sellerId ?? order.sellerId
+      const shipment = await repository.findByOrder(order.id, owningSellerId)
       if (!shipment) throw notFound('Shipment')
       if (shipment.status === input.status) {
         return { shipment: toResponse(shipment), order, duplicate: true }
