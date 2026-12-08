@@ -1,9 +1,9 @@
 import { HttpError, notFound } from '../errors.js'
+import { emailPattern } from '../utils/regex.js'
 
 const referenceIdPattern =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const legacyNumericIdPattern = /^[1-9]\d*$/
-const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 
 function assertObject(input) {
   if (input === null || typeof input !== 'object' || Array.isArray(input)) {

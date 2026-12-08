@@ -1,8 +1,8 @@
 import { readFileSync } from 'node:fs'
+import { emailPattern } from './utils/regex.js'
 
 const logLevels = new Set(['debug', 'info', 'warn', 'error', 'silent'])
 const environments = new Set(['development', 'test', 'production'])
-const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 
 function requiredString(env, name) {
   const value = env[name]?.trim()

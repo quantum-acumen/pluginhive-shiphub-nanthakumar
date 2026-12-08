@@ -1,5 +1,5 @@
 import { Order } from '../models/Order.js'
-import escapeRegex from '../utils/regex.js'
+import {escapeRegex} from '../utils/regex.js'
 
 
 export const orderRepository = {
