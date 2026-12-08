@@ -72,12 +72,14 @@ export function createShipmentService({
     async getShipment(orderId, sellerId) {
       validateOrderId(orderId)
       const order = await orderService.getOrder(orderId, undefined, sellerId)
-      return toResponse(await repository.findByOrder(order.id, sellerId))
+      const owningSellerId = sellerId ?? order.sellerId
+      return toResponse(await repository.findByOrder(order.id, owningSellerId))
     },
     async createLabel(orderId, sellerId) {
       validateOrderId(orderId)
       const order = await orderService.getOrder(orderId, undefined, sellerId)
-      const existing = await repository.findByOrder(order.id, sellerId)
+      const owningSellerId = sellerId ?? order.sellerId
+      const existing = await repository.findByOrder(order.id, owningSellerId)
       if (existing) return { shipment: toResponse(existing), replayed: true }
       if (order.status !== 'Pending' || !order.selectedRate) {
         throw new HttpError(
@@ -99,7 +101,7 @@ export function createShipmentService({
       try {
         const shipment = await repository.create({
           orderId: order.id,
-          sellerId,
+          sellerId: owningSellerId,
           ...order.selectedRate,
           carrierCode: label.carrierCode,
           carrierName: label.carrierName,
@@ -113,7 +115,7 @@ export function createShipmentService({
         return { shipment: toResponse(shipment), replayed: false }
       } catch (error) {
         if (error?.code === 11000) {
-          const created = await repository.findByOrder(order.id, sellerId)
+          const created = await repository.findByOrder(order.id, owningSellerId)
           if (created) return { shipment: toResponse(created), replayed: true }
         }
         throw error

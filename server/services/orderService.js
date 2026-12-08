@@ -5,7 +5,8 @@ import { orderRepository } from '../repositories/orderRepository.js'
 import { validateIdempotencyKey, validateOrderInput, validateOrderStatusInput } from '../utils/validations.js';
 
 const sellerIdPattern =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const legacyNumericSellerIdPattern = /^[1-9]\d*$/
 
 function toOrderResponse(order) {
   return {
@@ -230,8 +231,11 @@ export async function assignOrder(id, sellerId, repository = orderRepository) {
   if (!mongoose.isObjectIdOrHexString(id)) {
     throw new HttpError(400, 'INVALID_ORDER_ID', 'Order ID must be a valid identifier.')
   }
-  if (typeof sellerId !== 'string' || !sellerIdPattern.test(sellerId)) {
-    throw new HttpError(400, 'INVALID_SELLER_ID', 'Seller ID must be a valid UUID.')
+  if (
+    typeof sellerId !== 'string' ||
+    (!sellerIdPattern.test(sellerId) && !legacyNumericSellerIdPattern.test(sellerId))
+  ) {
+    throw new HttpError(400, 'INVALID_SELLER_ID', 'Seller ID must be a UUID or positive integer.')
   }
   const current = await repository.findById(id)
   if (!current) throw notFound('Order')

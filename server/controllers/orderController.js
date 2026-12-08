@@ -41,13 +41,13 @@ export function createOrderController(service, referenceService, userService) {
       requireAdmin(request)
 
       const { sellerId, ...input } = request.body ?? {}
-      // if (typeof sellerId !== 'string') {
-      //   throw new HttpError(
-      //     400,
-      //     'SELLER_ASSIGNMENT_REQUIRED',
-      //     'Assign the order to a seller before creating it.',
-      //   )
-      // }
+      if (typeof sellerId !== 'string' || !sellerId.trim()) {
+        throw new HttpError(
+          400,
+          'SELLER_ASSIGNMENT_REQUIRED',
+          'Assign the order to a seller before creating it.',
+        )
+      }
       const seller = await referenceService.getSeller(sellerId)
       if (typeof userService?.getSellerAccount === 'function') {
         const account = await userService.getSellerAccount(sellerId)
