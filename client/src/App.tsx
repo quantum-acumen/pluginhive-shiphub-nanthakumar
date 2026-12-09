@@ -483,12 +483,12 @@ function SellerDashboard({ user, onLogout }: SellerDashboardProps) {
             />
           </span>
           <span className="account-name">
-            {/* <img
+            <img
               className="account-role-icon"
               src={user.role === 'admin' ? settingsIcon : userIcon}
               alt={user.role === 'admin' ? 'Admin settings' : 'Seller account'}
               title={user.role === 'admin' ? 'Admin' : 'Seller'}
-            /> */}
+            />
             <span className="account-label">{user.name}</span>
           </span>
           <button className="secondary-button" type="button" onClick={onLogout}>
