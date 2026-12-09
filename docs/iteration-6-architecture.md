@@ -11,7 +11,8 @@ flowchart LR
   Queue -->|long poll, at least once| Worker[Tracking worker]
   Worker -->|MongoDB shipment update| Mongo
   Worker -->|PostgreSQL order status| PG
-  Worker -->|internal signed update after save| API
+  Worker -->|signed update on unpublished internal listener| InternalAPI[API internal listener]
+  InternalAPI -->|shipment:status| API
   Queue -->|after five receives| DLQ[[shiphup-tracking-event-dlq]]
   Carrier[Carrier mock service] -->|signed HTTPS webhook| API
   API -->|synchronous rates and label calls| Carrier
@@ -30,7 +31,7 @@ An SQS queue stores work until one consumer processes and deletes each message. 
 3. The worker long polls batches of up to ten. It records the SQS message ID and receive count in structured outcome logs.
 4. The worker applies the event using an atomic MongoDB update that requires both a valid current status and an event ID not already present in the shipment event history. This makes redelivery safe across worker restarts and concurrent consumers.
 5. It updates the corresponding order status in PostgreSQL. If either data store fails, it leaves the SQS message undeleted. A retry that finds the event already recorded replays the order status synchronization without adding the event again.
-6. After the update succeeds, the worker sends a minimal notification to the API over the private Compose network using `INTERNAL_EVENT_SECRET`. The API sends `shipment:status` only to the owning seller room (and the administrator room for administrators). Clients refresh API data after receiving it; reconnecting clients also refetch.
+6. After the update succeeds, the worker sends a minimal notification to the API's separate internal listener using `INTERNAL_EVENT_SECRET`. This listener uses `INTERNAL_API_PORT` (default 4007), and Compose does not publish that port to the host. Only services on the Compose network should be allowed to reach it; deployments outside Compose must restrict this listener at the network firewall/security-group layer. The public API listener does not mount this route. The API sends `shipment:status` only to the owning seller room (and the administrator room for administrators). Clients refresh API data after receiving it; reconnecting clients also refetch.
 7. The worker deletes only successfully processed or duplicate messages. Invalid transitions and unknown shipments are logged as permanent failures and left for the queue's bounded redrive policy. After five receives, SQS moves them to the DLQ. Temporary database, timeout and AWS errors remain retryable.
 
 ### Delivery and recovery settings
@@ -69,6 +70,8 @@ Set the following values in the existing uncommitted `.env` file. Never put AWS 
 | `TRACKING_DLQ_URL` | Dead-letter queue URL for operator inspection |
 | `TRACKING_VISIBILITY_TIMEOUT_SECONDS` | Worker receive visibility timeout (default 60) |
 | `INTERNAL_EVENT_SECRET` | Shared API/worker notification authentication secret (32+ bytes in production) |
+| `INTERNAL_API_PORT` | API's private worker callback listener (default 4007; do not publish or expose publicly) |
+| `INTERNAL_API_HOST` | Bind address for the internal listener (Compose uses `0.0.0.0` inside its private network; local development defaults to `127.0.0.1`) |
 | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN` | Optional local SDK environment credentials; never needed with an AWS task role |
 
 Deploy `infra/aws/tracking-events.yml` in the sandbox region to create the queue, DLQ and separate ECS API/worker task roles. Its `MaximumReceiveCount` parameter defaults to five. Use the outputs for the queue URLs and task role ARNs. The template grants no wildcard actions or resources. Verify least privilege by using the API role to send a message, then confirming `aws sqs purge-queue --queue-url "$TRACKING_QUEUE_URL"` is denied. Do not attach administrator or SQS full-access policies.

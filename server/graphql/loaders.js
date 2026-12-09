@@ -1,3 +1,5 @@
+import { legacyNumericSellerIdPattern, sellerUuidPattern } from '../utils/regex.js'
+
 function createBatchLoader(batchLoad) {
   const cache = new Map()
   let pending = []
@@ -30,6 +32,15 @@ function createBatchLoader(batchLoad) {
   }
 }
 
+async function getSellerAccountsByIds(userService, ids) {
+  return Promise.all(ids.map(async (id) => {
+    const supportsAccounts =
+      sellerUuidPattern.test(String(id)) || legacyNumericSellerIdPattern.test(String(id))
+    if (!supportsAccounts || typeof userService?.getSellerAccount !== 'function') return null
+    return userService.getSellerAccount(String(id))
+  }))
+}
+
 async function getSellersByIds(referenceService, ids) {
   let sellers
   if (typeof referenceService.getSellersByIds === 'function') {
@@ -54,8 +65,9 @@ async function getSellersByIds(referenceService, ids) {
 
 // Loaders are request-scoped so seller records and cached promises cannot leak
 // between authenticated requests.
-export function createLoaders(referenceService) {
+export function createLoaders(referenceService, userService) {
   return {
     seller: createBatchLoader((ids) => getSellersByIds(referenceService, ids)),
+    sellerAccount: createBatchLoader((ids) => getSellerAccountsByIds(userService, ids)),
   }
 }

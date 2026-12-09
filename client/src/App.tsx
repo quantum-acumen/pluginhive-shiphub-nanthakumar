@@ -116,6 +116,8 @@ function SellerDashboard({ user, onLogout }: SellerDashboardProps) {
     totalPages: 0,
   })
   const [selectedId, setSelectedId] = useState(orderIdFromHash)
+  const selectedIdRef = useRef(selectedId)
+  selectedIdRef.current = selectedId
   const [selectedOrder, setSelectedOrder] = useState<ShippingOrder | null>(null)
   const [loading, setLoading] = useState(true)
   const [ordersReload, setOrdersReload] = useState(0)
@@ -262,19 +264,19 @@ function SellerDashboard({ user, onLogout }: SellerDashboardProps) {
     socket.on('connect', () => {
       setLiveStatus('connected')
       setOrdersReload((value) => value + 1)
-      if (selectedId) setDetailReload((value) => value + 1)
+      if (selectedIdRef.current) setDetailReload((value) => value + 1)
     })
     socket.on('disconnect', () => setLiveStatus('disconnected'))
     socket.on('connect_error', () => setLiveStatus('disconnected'))
     socket.on('shipment:status', (event: { orderId?: string }) => {
       setOrdersReload((value) => value + 1)
-      if (event.orderId && event.orderId === selectedId) setDetailReload((value) => value + 1)
+      if (event.orderId && event.orderId === selectedIdRef.current) setDetailReload((value) => value + 1)
     })
     return () => {
       socket.removeAllListeners()
       socket.disconnect()
     }
-  }, [selectedId, user.id])
+  }, [user.id])
 
   const openOrder = (order: ShippingOrder) => {
     window.location.hash = `/orders/${encodeURIComponent(order.id)}`
@@ -481,13 +483,13 @@ function SellerDashboard({ user, onLogout }: SellerDashboardProps) {
             />
           </span>
           <span className="account-name">
-            <img
+            {/* <img
               className="account-role-icon"
               src={user.role === 'admin' ? settingsIcon : userIcon}
               alt={user.role === 'admin' ? 'Admin settings' : 'Seller account'}
               title={user.role === 'admin' ? 'Admin' : 'Seller'}
-            />
-            {/* <span className="account-label">{user.name}</span> */}
+            /> */}
+            <span className="account-label">{user.name}</span>
           </span>
           <button className="secondary-button" type="button" onClick={onLogout}>
             Sign out

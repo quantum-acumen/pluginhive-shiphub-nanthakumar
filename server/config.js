@@ -120,6 +120,8 @@ export function loadConfig(env = process.env, { worker = false } = {}) {
     logLevel,
     host: env.HOST?.trim() || '0.0.0.0',
     port: integer(env, 'PORT', 4000, { maximum: 65535 }),
+    internalApiHost: env.INTERNAL_API_HOST?.trim() || (nodeEnv === 'production' ? '0.0.0.0' : '127.0.0.1'),
+    internalApiPort: integer(env, 'INTERNAL_API_PORT', 4007, { maximum: 65535 }),
     clientOrigin,
     mongodbUri: requiredString(env, 'MONGODB_URI'),
     databaseUrl: requiredString(env, 'DATABASE_URL'),
@@ -135,7 +137,7 @@ export function loadConfig(env = process.env, { worker = false } = {}) {
     trackingQueueUrl,
     trackingDlqUrl,
     internalEventSecret,
-    apiInternalUrl: url(env, 'API_INTERNAL_URL', 'http://api:4000'),
+    apiInternalUrl: url(env, 'API_INTERNAL_URL', 'http://127.0.0.1:4007'),
     trackingVisibilityTimeoutSeconds: integer(env, 'TRACKING_VISIBILITY_TIMEOUT_SECONDS', 60, { maximum: 43200 }),
     carrierTimeoutMs: integer(env, 'CARRIER_TIMEOUT_MS', 3000, {
       maximum: 120000,

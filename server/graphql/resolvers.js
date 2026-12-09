@@ -2,7 +2,6 @@ import { GraphQLError } from 'graphql'
 import { HttpError } from '../errors.js'
 import { authenticateAdmin } from '../middleware/adminAuth.js'
 import { logger } from '../logger.js'
-import { legacyNumericSellerIdPattern, sellerUuidPattern } from '../utils/regex.js'
 
 function isDatabaseUnavailable(error) {
   if (!error || typeof error !== 'object') return false
@@ -36,14 +35,10 @@ function toSellerResponse(seller, isActive = seller?.isActive ?? null) {
   }
 }
 
-async function sellerResponse(seller, userService) {
+async function sellerResponse(seller, loaders) {
   if (!seller) return seller
   const sellerId = String(seller.id ?? seller._id)
-  const supportsAccounts =
-    sellerUuidPattern.test(sellerId) || legacyNumericSellerIdPattern.test(sellerId)
-  const account = supportsAccounts && typeof userService.getSellerAccount === 'function'
-    ? await userService.getSellerAccount(sellerId)
-    : null
+  const account = await loaders.sellerAccount.load(sellerId)
   return toSellerResponse(seller, account?.isActive ?? seller.isActive ?? null)
 }
 
@@ -105,11 +100,11 @@ export function createResolvers({
       sellers: (_source, _args, context) => resolveSafely(async () => {
         await admin(context)
         const sellers = await referenceService.listSellers()
-        return Promise.all(sellers.map((seller) => sellerResponse(seller, userService)))
+        return Promise.all(sellers.map((seller) => sellerResponse(seller, context.loaders)))
       }),
       seller: (_source, { id }, context) => resolveSafely(async () => {
         await admin(context)
-        return sellerResponse(await referenceService.getSeller(id), userService)
+        return sellerResponse(await referenceService.getSeller(id), context.loaders)
       }),
       users: (_source, args, context) => resolveSafely(async () => {
         await admin(context)
@@ -188,7 +183,8 @@ export function createResolvers({
           return null
         }
         if (order.sellerId === undefined || order.sellerId === null) return null
-        return context.loaders.seller.load(order.sellerId)
+        const seller = await context.loaders.seller.load(order.sellerId)
+        return sellerResponse(seller, context.loaders)
       }),
     },
   }

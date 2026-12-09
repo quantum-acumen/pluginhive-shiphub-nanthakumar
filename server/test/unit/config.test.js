@@ -26,6 +26,8 @@ test('loads environment-specific defaults without exposing credentials', () => {
     logLevel: 'error',
     host: '0.0.0.0',
     port: 4000,
+    internalApiHost: '127.0.0.1',
+    internalApiPort: 4007,
     clientOrigin: 'http://localhost:5173',
     carrierTimeoutMs: 3000,
     databaseConnectAttempts: 12,
@@ -51,6 +53,7 @@ test('loads production worker settings without API-only secrets', () => {
     carrierMockApiKey: null,
     carrierWebhookSecret: null,
   })
+  expect(config.apiInternalUrl).toBe('http://127.0.0.1:4007')
 })
 
 test('requires a strong JWT secret and required carrier settings', () => {

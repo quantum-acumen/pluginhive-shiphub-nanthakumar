@@ -8,6 +8,8 @@ services:
       LOG_LEVEL: ${COMPOSE_LOG_LEVEL:-info}
       PORT: ${API_CONTAINER_PORT:-4000}
       HOST: 0.0.0.0
+      INTERNAL_API_PORT: ${INTERNAL_API_PORT:-4007}
+      INTERNAL_API_HOST: 0.0.0.0
       CLIENT_ORIGIN: ${CLIENT_ORIGIN:?Set CLIENT_ORIGIN in .env}
       MONGODB_URI: mongodb://mongo:27017/shiphub
       DATABASE_URL: postgresql://shiphub:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/shiphub
@@ -79,7 +81,7 @@ services:
       TRACKING_DLQ_URL: ${TRACKING_DLQ_URL:?Set TRACKING_DLQ_URL in .env}
       TRACKING_VISIBILITY_TIMEOUT_SECONDS: ${TRACKING_VISIBILITY_TIMEOUT_SECONDS:-60}
       INTERNAL_EVENT_SECRET: ${INTERNAL_EVENT_SECRET:?Set INTERNAL_EVENT_SECRET in .env}
-      API_INTERNAL_URL: http://api:${API_CONTAINER_PORT:-4000}
+      API_INTERNAL_URL: http://api:${INTERNAL_API_PORT:-4007}
     depends_on:
       mongo:
         condition: service_healthy

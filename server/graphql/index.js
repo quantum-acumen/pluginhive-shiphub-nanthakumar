@@ -121,7 +121,7 @@ export function createGraphqlHandler({
       operationName,
       contextValue: {
         authorization,
-        loaders: createLoaders(referenceService),
+        loaders: createLoaders(referenceService, userService),
         getUser: () => {
           userPromise ??= authService.authenticate(authorization)
           return userPromise

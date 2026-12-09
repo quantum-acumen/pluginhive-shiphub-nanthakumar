@@ -166,6 +166,40 @@ describe('GraphQL API', () => {
     ])
   })
 
+  test('keeps seller activity consistent between seller queries and nested order sellers', async () => {
+    const sellerId = order.sellerId
+    const getSellerAccount = jest.fn(async () => ({ isActive: false }))
+    const sellerRecord = {
+      id: sellerId,
+      name: 'Acme Goods',
+      email: 'sales@acme.example',
+      isActive: true,
+      createdAt: new Date('2026-12-03T08:00:00.000Z'),
+      updatedAt: new Date('2026-12-03T08:00:00.000Z'),
+    }
+    const app = createTestApp({
+      referenceService: {
+        listSellers: async () => [sellerRecord],
+        getSellersByIds: async (ids) => ids.map(() => sellerRecord),
+      },
+      userService: { getSellerAccount },
+    })
+    const response = await request(app)
+      .post('/graphql')
+      .set('Authorization', 'Bearer test-admin-jwt')
+      .send({
+        query: `{
+          sellers { id isActive }
+          orders { data { seller { id isActive } } }
+        }`,
+      })
+
+    expect(response.body.errors).toBeUndefined()
+    expect(response.body.data.sellers[0].isActive).toBe(false)
+    expect(response.body.data.orders.data[0].seller.isActive).toBe(false)
+    expect(getSellerAccount).toHaveBeenCalledTimes(1)
+  })
+
   test('protects seller details behind user-admin authorization', async () => {
     const response = await request(createTestApp())
       .post('/graphql')

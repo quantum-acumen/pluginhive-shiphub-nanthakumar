@@ -1,5 +1,4 @@
 import express from 'express'
-import { timingSafeEqual } from 'node:crypto'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { errorHandler } from './middleware/errorHandler.js'
@@ -31,8 +30,6 @@ export function createApp({
   userAdminApiKey = process.env.USER_ADMIN_API_KEY,
   carrierWebhookSecret,
   enqueueCarrierEvent,
-  internalEventSecret,
-  publishShipmentUpdate = () => {},
 }) {
   const app = express()
   const adminAuth = createAdminAuth(authService, userAdminApiKey)
@@ -82,23 +79,6 @@ export function createApp({
       authenticate,
     }),
   )
-  if (internalEventSecret) {
-    app.post('/internal/events/shipment-status', express.json(), (request, response) => {
-      const supplied = Buffer.from(request.get('X-ShipHub-Internal-Event') ?? '')
-      const expected = Buffer.from(internalEventSecret)
-      if (supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) {
-        response.status(401).json({ error: { code: 'UNAUTHORIZED', message: 'Unauthorized.' } })
-        return
-      }
-      const { sellerId, orderId, orderStatus, shipmentStatus, eventId, occurredAt } = request.body ?? {}
-      if (![sellerId, orderId, orderStatus, shipmentStatus, eventId].every((value) => typeof value === 'string')) {
-        response.status(400).json({ error: { code: 'INVALID_EVENT', message: 'Invalid shipment update.' } })
-        return
-      }
-      publishShipmentUpdate({ sellerId, orderId, orderStatus, shipmentStatus, eventId, occurredAt })
-      response.status(202).end()
-    })
-  }
   app.use('/api/v1/webhooks', createWebhookRouter(shipmentService, webhookAuth, enqueueCarrierEvent))
   app.use(
     '/api/v1/sellers',
