@@ -1,0 +1,78 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: ShipHub tracking event queues and narrowly scoped ECS task roles.
+Parameters:
+  EcsTaskRolePrincipal:
+    Type: String
+    Default: ecs-tasks.amazonaws.com
+    Description: AWS service allowed to assume the API and worker task roles.
+  MaximumReceiveCount:
+    Type: Number
+    Default: 5
+    MinValue: 1
+    MaxValue: 100
+    Description: Receives before tracking messages are moved to the DLQ.
+Resources:
+  TrackingDeadLetterQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: shiphup-tracking-event-dlq
+      MessageRetentionPeriod: 1209600
+      SqsManagedSseEnabled: true
+  TrackingEventsQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: shiphup-tracking-event
+      VisibilityTimeout: 60
+      MessageRetentionPeriod: 1209600
+      ReceiveMessageWaitTimeSeconds: 20
+      SqsManagedSseEnabled: true
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt TrackingDeadLetterQueue.Arn
+        maxReceiveCount: !Ref MaximumReceiveCount
+  ApiTaskRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: !Ref EcsTaskRolePrincipal
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: ShipHubTrackingEnqueue
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: sqs:SendMessage
+                Resource: !GetAtt TrackingEventsQueue.Arn
+  WorkerTaskRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: !Ref EcsTaskRolePrincipal
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: ShipHubTrackingConsume
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - sqs:ReceiveMessage
+                  - sqs:DeleteMessage
+                Resource: !GetAtt TrackingEventsQueue.Arn
+Outputs:
+  TrackingQueueUrl:
+    Value: !Ref TrackingEventsQueue
+  TrackingDlqUrl:
+    Value: !Ref TrackingDeadLetterQueue
+  ApiTaskRoleArn:
+    Value: !GetAtt ApiTaskRole.Arn
+  WorkerTaskRoleArn:
+    Value: !GetAtt WorkerTaskRole.Arn

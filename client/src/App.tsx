@@ -21,9 +21,14 @@ import AdminSellersPanel from './components/AdminSellersPanel'
 import AdminOrderEditForm from './components/AdminOrderEditForm'
 import { ORDER_STATUSES } from './types/order'
 import type { CreateOrderInput, OrderStatus, ShippingOrder } from './types/order'
+import internetIcon from './assets/internet.png'
+import noInternetIcon from './assets/no-internet.png'
+import settingsIcon from './assets/setting.png'
+import userIcon from './assets/user.png'
 import './App.css'
 import { ToastContainer, toast } from 'react-toastify';
 import { ApiError } from './api/request'
+import { io } from 'socket.io-client'
 
 type OrderFieldErrors = Partial<Record<keyof CreateOrderInput, string>>
 
@@ -111,6 +116,8 @@ function SellerDashboard({ user, onLogout }: SellerDashboardProps) {
     totalPages: 0,
   })
   const [selectedId, setSelectedId] = useState(orderIdFromHash)
+  const selectedIdRef = useRef(selectedId)
+  selectedIdRef.current = selectedId
   const [selectedOrder, setSelectedOrder] = useState<ShippingOrder | null>(null)
   const [loading, setLoading] = useState(true)
   const [ordersReload, setOrdersReload] = useState(0)
@@ -123,6 +130,7 @@ function SellerDashboard({ user, onLogout }: SellerDashboardProps) {
   const [createError, setCreateError] = useState<string | null>(null)
   const [formErrors, setFormErrors] = useState<OrderFieldErrors>({})
   const [sellerLoadError, setSellerLoadError] = useState<string | null>(null)
+  const [liveStatus, setLiveStatus] = useState<'connecting' | 'connected' | 'disconnected'>('connecting')
   const [adminActionLoading, setAdminActionLoading] = useState(false)
   const [editOrderOpen, setEditOrderOpen] = useState(false)
   const [searchText, setSearchText] = useState('')
@@ -241,6 +249,34 @@ function SellerDashboard({ user, onLogout }: SellerDashboardProps) {
       active = false
     }
   }, [detailReload, selectedId])
+
+  useEffect(() => {
+    const token = sessionStorage.getItem('shiphub.accessToken')
+    if (!token) {
+      setLiveStatus('disconnected')
+      return
+    }
+    const socketBaseUrl = (import.meta.env.VITE_API_BASE_URL || window.location.origin).replace(/\/api\/v1\/?$/, '')
+    const socket = io(socketBaseUrl, {
+      auth: { token },
+      reconnection: true,
+    })
+    socket.on('connect', () => {
+      setLiveStatus('connected')
+      setOrdersReload((value) => value + 1)
+      if (selectedIdRef.current) setDetailReload((value) => value + 1)
+    })
+    socket.on('disconnect', () => setLiveStatus('disconnected'))
+    socket.on('connect_error', () => setLiveStatus('disconnected'))
+    socket.on('shipment:status', (event: { orderId?: string }) => {
+      setOrdersReload((value) => value + 1)
+      if (event.orderId && event.orderId === selectedIdRef.current) setDetailReload((value) => value + 1)
+    })
+    return () => {
+      socket.removeAllListeners()
+      socket.disconnect()
+    }
+  }, [user.id])
 
   const openOrder = (order: ShippingOrder) => {
     window.location.hash = `/orders/${encodeURIComponent(order.id)}`
@@ -438,7 +474,23 @@ function SellerDashboard({ user, onLogout }: SellerDashboardProps) {
           )}
         </nav>
         <div className="account-controls">
-          <span className="account-name">{user.name}</span>
+          <span className="live-status" role="status" aria-live="polite">
+            <img
+              className="live-status-icon"
+              src={liveStatus === 'connected' ? internetIcon : noInternetIcon}
+              alt={`Live updates ${liveStatus}`}
+              title={`Live updates ${liveStatus}`}
+            />
+          </span>
+          <span className="account-name">
+            <img
+              className="account-role-icon"
+              src={user.role === 'admin' ? settingsIcon : userIcon}
+              alt={user.role === 'admin' ? 'Admin settings' : 'Seller account'}
+              title={user.role === 'admin' ? 'Admin' : 'Seller'}
+            />
+            <span className="account-label">{user.name}</span>
+          </span>
           <button className="secondary-button" type="button" onClick={onLogout}>
             Sign out
           </button>

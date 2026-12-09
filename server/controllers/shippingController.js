@@ -3,12 +3,14 @@ import { asyncHandler } from './asyncHandler.js'
 export function createShippingController(rateService, shipmentService) {
   return {
     getRates: asyncHandler(async (request, response) => {
+      const result = await rateService.getRates(
+        request.params.id,
+        request.body?.dimensions,
+        request.auth.sellerId,
+      )
       response.json({
-        data: await rateService.getRates(
-          request.params.id,
-          request.body?.dimensions,
-          request.auth.sellerId,
-        ),
+        data: Array.isArray(result) ? result : result.rates,
+        ...(!Array.isArray(result) ? { unavailableCarriers: result.unavailableCarriers } : {}),
       })
     }),
     selectRate: asyncHandler(async (request, response) => {

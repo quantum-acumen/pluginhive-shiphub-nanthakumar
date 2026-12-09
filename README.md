@@ -248,7 +248,7 @@ curl http://localhost:4000/graphql \
   }'
 ```
 
-The schema provides role-authenticated `orders(page, pageSize, customerName)` and `order(id)` queries: sellers see only their own orders and Admins see all orders. An order includes its `sellerId` and a `seller` relationship. Seller-reference queries and user operations require an Admin JWT (the legacy `USER_ADMIN_API_KEY` is also accepted). `createOrder(input, sellerId, idempotencyKey)` is Admin-only and assigns the order to an active seller. `updateOrderStatus(id, status)` reuses the REST business logic; seller tokens remain owner-scoped.
+The GraphQL implementation is split into `server/graphql/schema.graphql`, `index.js`, `resolvers.js`, and `loaders.js`. The schema provides role-authenticated `orders(page, pageSize, customerName)` and `order(id)` queries: sellers see only their own orders and Admins see all orders. An order includes its `sellerId` and a batched, request-scoped `seller` relationship. Query depth is limited to five. Seller-reference queries and user operations require an Admin JWT (the legacy `USER_ADMIN_API_KEY` is also accepted). `createOrder(input, sellerId, idempotencyKey)` is Admin-only and assigns the order to an active seller. `updateOrderStatus(id, status)` reuses the REST business logic; seller tokens remain owner-scoped.
 
 ```graphql
 mutation CreateOrder($input: CreateOrderInput!, $sellerId: ID!) {
@@ -375,6 +375,10 @@ docker build -t shiphub-api .
 ```
 
 The image includes the production API dependencies and built frontend, but no database or `.env` file. Configure `MONGODB_URI` and `DATABASE_URL` to reachable database hosts when running it independently.
+
+## Tracking events and live updates
+
+Iteration 6 adds an SQS tracking-event worker, a dead-letter queue, per-carrier failure handling, and seller-scoped Socket.IO updates. AWS resources, IAM scope, environment variables, retry/recovery instructions and the event flow are documented in [docs/iteration-6-architecture.md](docs/iteration-6-architecture.md). The AWS queues and task roles must be deployed in the provided sandbox; they are not created by Docker Compose.
 
 ## Frontend structure and configuration
 

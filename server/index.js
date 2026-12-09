@@ -2,6 +2,7 @@ import { createServer } from 'node:http'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createApp } from './app.js'
+import { createInternalEventsApp } from './internalEventsApp.js'
 import { connectMongo, disconnectMongo } from './db/mongo.js'
 import { createPostgresPool, initializePostgres } from './db/postgres.js'
 import { connectWithRetry } from './db/retry.js'
@@ -16,6 +17,8 @@ import { createShipmentService } from './services/shipmentService.js'
 import * as orderService from './services/orderService.js'
 import { loadConfig } from './config.js'
 import { configureLogger, logger } from './logger.js'
+import { createTrackingQueue } from './queue/trackingQueue.js'
+import { attachSocketServer, emitShipmentStatus } from './realtime.js'
 
 export async function startServer() {
   const config = loadConfig()
@@ -81,6 +84,7 @@ export async function startServer() {
     users: userRepository,
     secret: config.jwtSecret,
   })
+  const internalEventPublisher = (payload) => emitShipmentStatus(io, payload)
   const app = createApp({
     orderService,
     referenceService,
@@ -91,30 +95,54 @@ export async function startServer() {
     clientOrigin: config.clientOrigin,
     userAdminApiKey: config.userAdminApiKey,
     carrierWebhookSecret: config.carrierWebhookSecret,
+    enqueueCarrierEvent: config.trackingQueueUrl
+      ? createTrackingQueue({ queueUrl: config.trackingQueueUrl, region: config.awsRegion }).enqueue
+      : undefined,
   })
   const server = createServer(app)
-  try {
-    await new Promise((resolve, reject) => {
-      const onError = (error) => reject(error)
-      server.once('error', onError)
-      server.listen(config.port, config.host, () => {
-        server.off('error', onError)
-        resolve()
-      })
+  const io = attachSocketServer(server, { clientOrigin: config.clientOrigin, authService })
+  const internalServer = createServer(createInternalEventsApp({
+    internalEventSecret: config.internalEventSecret,
+    publishShipmentUpdate: internalEventPublisher,
+  }))
+  const listen = (target, host, port) => new Promise((resolve, reject) => {
+    const onError = (error) => reject(error)
+    target.once('error', onError)
+    target.listen(port, host, () => {
+      target.off('error', onError)
+      resolve()
     })
+  })
+  try {
+    await listen(server, config.host, config.port)
+    await listen(internalServer, config.internalApiHost, config.internalApiPort)
   } catch (error) {
+    await new Promise((resolve) => io.close(resolve))
+    if (internalServer.listening) {
+      await new Promise((resolve) => internalServer.close(resolve))
+    }
     await Promise.all([pool.end(), disconnectMongo()])
     throw error
   }
   logger.info(
     `ShipHub API listening at http://${config.host}:${config.port}.`,
   )
+  logger.info(
+    `ShipHub internal event listener bound to ${config.internalApiHost}:${config.internalApiPort}.`,
+  )
 
   const shutdown = async () => {
-    server.close(async (error) => {
-      if (error) logger.error('HTTP server shutdown failed:', error)
-      await Promise.all([pool.end(), disconnectMongo()])
-    })
+    await Promise.all([
+      new Promise((resolve) => io.close((error) => {
+        if (error) logger.error('Failed to close the public API server cleanly:', error)
+        resolve()
+      })),
+      new Promise((resolve) => internalServer.close((error) => {
+        if (error) logger.error('Failed to close the internal event listener cleanly:', error)
+        resolve()
+      })),
+    ])
+    await Promise.all([pool.end(), disconnectMongo()])
   }
   process.once('SIGINT', shutdown)
   process.once('SIGTERM', shutdown)

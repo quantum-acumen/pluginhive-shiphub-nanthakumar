@@ -26,11 +26,34 @@ test('loads environment-specific defaults without exposing credentials', () => {
     logLevel: 'error',
     host: '0.0.0.0',
     port: 4000,
+    internalApiHost: '127.0.0.1',
+    internalApiPort: 4007,
     clientOrigin: 'http://localhost:5173',
     carrierTimeoutMs: 3000,
     databaseConnectAttempts: 12,
   })
   expect(config.jwtSecret).toBe('j'.repeat(32))
+})
+
+test('loads production worker settings without API-only secrets', () => {
+  const config = loadConfig({
+    NODE_ENV: 'production',
+    MONGODB_URI: 'mongodb://mongo:27017/shiphub',
+    DATABASE_URL: 'postgresql://shiphub:secret@postgres:5432/shiphub',
+    AWS_REGION: 'us-east-1',
+    TRACKING_QUEUE_URL: 'https://sqs.us-east-1.amazonaws.com/123456789012/shiphub-tracking-events',
+    INTERNAL_EVENT_SECRET: 'i'.repeat(32),
+  }, { worker: true })
+  expect(config).toMatchObject({
+    nodeEnv: 'production',
+    trackingQueueUrl: 'https://sqs.us-east-1.amazonaws.com/123456789012/shiphub-tracking-events',
+    trackingDlqUrl: null,
+    userAdminApiKey: null,
+    jwtSecret: null,
+    carrierMockApiKey: null,
+    carrierWebhookSecret: null,
+  })
+  expect(config.apiInternalUrl).toBe('http://127.0.0.1:4007')
 })
 
 test('requires a strong JWT secret and required carrier settings', () => {
@@ -59,6 +82,10 @@ test('requires a valid bootstrap admin email and password in production', () => 
     NODE_ENV: 'production',
     USER_ADMIN_API_KEY: 'a'.repeat(32),
     CLIENT_ORIGIN: 'https://shiphub.example',
+    AWS_REGION: 'us-east-1',
+    TRACKING_QUEUE_URL: 'https://sqs.us-east-1.amazonaws.com/123456789012/shiphub-tracking-events',
+    TRACKING_DLQ_URL: 'https://sqs.us-east-1.amazonaws.com/123456789012/shiphub-tracking-events-dlq',
+    INTERNAL_EVENT_SECRET: 'i'.repeat(32),
   }
   expect(() =>
     loadConfig({

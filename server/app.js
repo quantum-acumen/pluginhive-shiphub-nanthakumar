@@ -6,7 +6,7 @@ import { HttpError } from './errors.js'
 import { createOrdersRouter } from './routes/orders.js'
 import { createSellersRouter } from './routes/sellers.js'
 import { createCarriersRouter } from './routes/carriers.js'
-import { createGraphqlHandler } from './graphql/schema.js'
+import { createGraphqlHandler } from './graphql/index.js'
 import { createUsersRouter } from './routes/users.js'
 import { createAuthRouter } from './routes/auth.js'
 import { createWebhookRouter } from './routes/webhooks.js'
@@ -29,6 +29,7 @@ export function createApp({
   clientOrigin = 'http://localhost:5173',
   userAdminApiKey = process.env.USER_ADMIN_API_KEY,
   carrierWebhookSecret,
+  enqueueCarrierEvent,
 }) {
   const app = express()
   const adminAuth = createAdminAuth(authService, userAdminApiKey)
@@ -78,7 +79,7 @@ export function createApp({
       authenticate,
     }),
   )
-  app.use('/api/v1/webhooks', createWebhookRouter(shipmentService, webhookAuth))
+  app.use('/api/v1/webhooks', createWebhookRouter(shipmentService, webhookAuth, enqueueCarrierEvent))
   app.use(
     '/api/v1/sellers',
     createSellersRouter(referenceService, adminAuth, { userService, authService }),

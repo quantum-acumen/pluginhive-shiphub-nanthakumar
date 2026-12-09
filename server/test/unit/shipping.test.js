@@ -132,6 +132,22 @@ test('carrier rate service selects only a current quote for the seller order', a
   )
 })
 
+test('carrier rate service returns partial rates and identifies the unavailable carrier', async () => {
+  const rates = calculateRates(input)
+  const orderService = { getOrder: jest.fn(async () => order) }
+  const carrierClient = {
+    getRateForCarrier: jest.fn(async (_shipment, code) => {
+      if (code === 'parcelpost') throw Object.assign(new Error('down'), { status: 503, code: 'CARRIER_UNAVAILABLE' })
+      return rates.find((rate) => rate.carrierCode === code) ?? null
+    }),
+  }
+  const service = createRateService({ orderService, carrierClient })
+  await expect(service.getRates(order.id, dimensions, sellerId)).resolves.toEqual({
+    rates: rates.filter((rate) => rate.carrierCode !== 'parcelpost'),
+    unavailableCarriers: [{ carrierCode: 'parcelpost', reason: 'unavailable' }],
+  })
+})
+
 test('rate service rejects invalid dimensions and stale quotes', async () => {
   const orderService = {
     getOrder: async () => order,

@@ -8,6 +8,8 @@ services:
       LOG_LEVEL: ${COMPOSE_LOG_LEVEL:-info}
       PORT: ${API_CONTAINER_PORT:-4000}
       HOST: 0.0.0.0
+      INTERNAL_API_PORT: ${INTERNAL_API_PORT:-4007}
+      INTERNAL_API_HOST: 0.0.0.0
       CLIENT_ORIGIN: ${CLIENT_ORIGIN:?Set CLIENT_ORIGIN in .env}
       MONGODB_URI: mongodb://mongo:27017/shiphub
       DATABASE_URL: postgresql://shiphub:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/shiphub
@@ -25,6 +27,14 @@ services:
       CARRIER_TIMEOUT_MS: ${CARRIER_TIMEOUT_MS:-3000}
       CARRIER_MOCK_API_KEY: ${CARRIER_MOCK_API_KEY:?Set CARRIER_MOCK_API_KEY in .env}
       CARRIER_WEBHOOK_SECRET: ${CARRIER_WEBHOOK_SECRET:?Set CARRIER_WEBHOOK_SECRET in .env}
+      AWS_REGION: ${AWS_REGION:?Set AWS_REGION in .env}
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID-}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY-}
+      AWS_SESSION_TOKEN: ${AWS_SESSION_TOKEN-}
+      TRACKING_QUEUE_URL: ${TRACKING_QUEUE_URL:?Set TRACKING_QUEUE_URL in .env}
+      TRACKING_DLQ_URL: ${TRACKING_DLQ_URL:?Set TRACKING_DLQ_URL in .env}
+      TRACKING_VISIBILITY_TIMEOUT_SECONDS: ${TRACKING_VISIBILITY_TIMEOUT_SECONDS:-60}
+      INTERNAL_EVENT_SECRET: ${INTERNAL_EVENT_SECRET:?Set INTERNAL_EVENT_SECRET in .env}
       CARRIER_MAX_REQUEST_BYTES: ${CARRIER_MAX_REQUEST_BYTES:-16384}
     ports:
       - "${API_PORT:-4000}:${API_CONTAINER_PORT:-4000}"
@@ -45,6 +55,40 @@ services:
       timeout: 3s
       retries: 5
       start_period: 30s
+    restart: unless-stopped
+
+  tracking-worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    command: ["node", "server/queue/worker.js"]
+    environment:
+      NODE_ENV: production
+      LOG_LEVEL: ${COMPOSE_LOG_LEVEL:-info}
+      HOST: 0.0.0.0
+      MONGODB_URI: mongodb://mongo:27017/shiphub
+      DATABASE_URL: postgresql://shiphub:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/shiphub
+      MONGO_SERVER_SELECTION_TIMEOUT_MS: ${MONGO_SERVER_SELECTION_TIMEOUT_MS:-5000}
+      POSTGRES_CONNECTION_TIMEOUT_MS: ${POSTGRES_CONNECTION_TIMEOUT_MS:-5000}
+      POSTGRES_POOL_MAX: ${POSTGRES_POOL_MAX:-10}
+      DATABASE_CONNECT_ATTEMPTS: ${DATABASE_CONNECT_ATTEMPTS:-12}
+      DATABASE_RETRY_DELAY_MS: ${DATABASE_RETRY_DELAY_MS:-1500}
+      AWS_REGION: ${AWS_REGION:?Set AWS_REGION in .env}
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID-}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY-}
+      AWS_SESSION_TOKEN: ${AWS_SESSION_TOKEN-}
+      TRACKING_QUEUE_URL: ${TRACKING_QUEUE_URL:?Set TRACKING_QUEUE_URL in .env}
+      TRACKING_DLQ_URL: ${TRACKING_DLQ_URL:?Set TRACKING_DLQ_URL in .env}
+      TRACKING_VISIBILITY_TIMEOUT_SECONDS: ${TRACKING_VISIBILITY_TIMEOUT_SECONDS:-60}
+      INTERNAL_EVENT_SECRET: ${INTERNAL_EVENT_SECRET:?Set INTERNAL_EVENT_SECRET in .env}
+      API_INTERNAL_URL: http://api:${INTERNAL_API_PORT:-4007}
+    depends_on:
+      mongo:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+      api:
+        condition: service_healthy
     restart: unless-stopped
 
   carrier-mock:

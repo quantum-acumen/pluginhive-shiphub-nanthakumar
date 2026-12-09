@@ -49,7 +49,19 @@ function url(env, name, fallback) {
   return value.replace(/\/+$/, '')
 }
 
-export function loadConfig(env = process.env) {
+function queueUrl(env, name) {
+  const value = env[name]?.trim() || null
+  if (!value) return null
+  try {
+    const parsed = new URL(value)
+    if (parsed.protocol !== 'https:' || !parsed.hostname || !parsed.pathname.split('/').filter(Boolean).length) throw new Error()
+  } catch {
+    throw new Error(`${name} must be a valid HTTPS SQS queue URL.`)
+  }
+  return value
+}
+
+export function loadConfig(env = process.env, { worker = false } = {}) {
   const nodeEnv = env.NODE_ENV?.trim() || 'development'
   if (!environments.has(nodeEnv)) {
     throw new Error('NODE_ENV must be development, test, or production.')
@@ -62,43 +74,71 @@ export function loadConfig(env = process.env) {
   }
 
   const userAdminApiKey = secret(env, 'USER_ADMIN_API_KEY', {
-    required: nodeEnv === 'production',
+    required: nodeEnv === 'production' && !worker,
   })
   const adminEmail = env.ADMIN_EMAIL?.trim().toLowerCase() || null
-  if (nodeEnv === 'production' && !adminEmail) {
+  if (nodeEnv === 'production' && !worker && !adminEmail) {
     throw new Error('ADMIN_EMAIL is required.')
   }
   const adminPassword = secret(env, 'ADMIN_PASSWORD', {
-    required: nodeEnv === 'production',
+    required: nodeEnv === 'production' && !worker,
     minimumBytes: 12,
   })
-  if (Boolean(adminEmail) !== Boolean(adminPassword)) {
+  if (!worker && Boolean(adminEmail) !== Boolean(adminPassword)) {
     throw new Error('ADMIN_EMAIL and ADMIN_PASSWORD must be configured together.')
   }
   if (adminEmail && !emailPattern.test(adminEmail)) {
     throw new Error('ADMIN_EMAIL must be a valid email address.')
   }
+  const clientOrigin = worker && !env.CLIENT_ORIGIN?.trim()
+    ? 'http://localhost'
+    : url(env, 'CLIENT_ORIGIN', nodeEnv === 'production' ? '' : 'http://localhost:5173')
+  const awsRegion = env.AWS_REGION?.trim() || env.AWS_DEFAULT_REGION?.trim() || null
+  const trackingQueueUrl = queueUrl(env, 'TRACKING_QUEUE_URL')
+  const trackingDlqUrl = queueUrl(env, 'TRACKING_DLQ_URL')
+  if (trackingDlqUrl && trackingDlqUrl === trackingQueueUrl) {
+    throw new Error('TRACKING_DLQ_URL must point to a different queue than TRACKING_QUEUE_URL.')
+  }
+  if (
+    nodeEnv === 'production' &&
+    (!awsRegion || !trackingQueueUrl || (!worker && !trackingDlqUrl))
+  ) {
+    const required = worker
+      ? 'AWS_REGION and TRACKING_QUEUE_URL'
+      : 'AWS_REGION, TRACKING_QUEUE_URL and TRACKING_DLQ_URL'
+    throw new Error(`${required} are required in production.`)
+  }
+  if (trackingQueueUrl && !awsRegion) {
+    throw new Error('AWS_REGION is required when TRACKING_QUEUE_URL is configured.')
+  }
+  const internalEventSecret = secret(env, 'INTERNAL_EVENT_SECRET', {
+    required: nodeEnv === 'production' || Boolean(trackingQueueUrl),
+  })
 
   return {
     nodeEnv,
     logLevel,
     host: env.HOST?.trim() || '0.0.0.0',
     port: integer(env, 'PORT', 4000, { maximum: 65535 }),
-    clientOrigin: url(
-      env,
-      'CLIENT_ORIGIN',
-      nodeEnv === 'production' ? '' : 'http://localhost:5173',
-    ),
+    internalApiHost: env.INTERNAL_API_HOST?.trim() || (nodeEnv === 'production' ? '0.0.0.0' : '127.0.0.1'),
+    internalApiPort: integer(env, 'INTERNAL_API_PORT', 4007, { maximum: 65535 }),
+    clientOrigin,
     mongodbUri: requiredString(env, 'MONGODB_URI'),
     databaseUrl: requiredString(env, 'DATABASE_URL'),
-    jwtSecret: secret(env, 'JWT_SECRET'),
+    jwtSecret: secret(env, 'JWT_SECRET', { required: !worker }),
     adminName: env.ADMIN_NAME?.trim() || 'ShipHub Admin',
     adminEmail,
     adminPassword,
     userAdminApiKey,
-    carrierApiUrl: url(env, 'CARRIER_API_URL'),
-    carrierMockApiKey: secret(env, 'CARRIER_MOCK_API_KEY'),
-    carrierWebhookSecret: secret(env, 'CARRIER_WEBHOOK_SECRET'),
+    carrierApiUrl: worker ? env.CARRIER_API_URL?.trim() || null : url(env, 'CARRIER_API_URL'),
+    carrierMockApiKey: secret(env, 'CARRIER_MOCK_API_KEY', { required: !worker }),
+    carrierWebhookSecret: secret(env, 'CARRIER_WEBHOOK_SECRET', { required: !worker }),
+    awsRegion,
+    trackingQueueUrl,
+    trackingDlqUrl,
+    internalEventSecret,
+    apiInternalUrl: url(env, 'API_INTERNAL_URL', 'http://127.0.0.1:4007'),
+    trackingVisibilityTimeoutSeconds: integer(env, 'TRACKING_VISIBILITY_TIMEOUT_SECONDS', 60, { maximum: 43200 }),
     carrierTimeoutMs: integer(env, 'CARRIER_TIMEOUT_MS', 3000, {
       maximum: 120000,
     }),

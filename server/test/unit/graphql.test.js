@@ -142,12 +142,14 @@ describe('GraphQL API', () => {
     }, undefined, 'a7f74b15-b2e1-4d3b-ae28-78ca9724ef7a')
   })
 
-  test('loads seller details from the reference service', async () => {
-    const response = await request(createTestApp())
+  test('loads seller account activity with seller details', async () => {
+    const response = await request(createTestApp({
+      userService: { getSellerAccount: async () => ({ isActive: true }) },
+    }))
       .post('/graphql')
       .set('Authorization', adminAuthorization)
       .send({
-        query: '{ sellers { id name email carrierName createdAt updatedAt } }',
+        query: '{ sellers { id name email carrierName isActive createdAt updatedAt } }',
       })
 
     expect(response.status).toBe(200)
@@ -157,10 +159,45 @@ describe('GraphQL API', () => {
         name: 'Acme Goods',
         email: 'sales@acme.example',
         carrierName: null,
+        isActive: true,
         createdAt: '2026-12-03T08:00:00.000Z',
         updatedAt: '2026-12-03T08:00:00.000Z',
       },
     ])
+  })
+
+  test('keeps seller activity consistent between seller queries and nested order sellers', async () => {
+    const sellerId = order.sellerId
+    const getSellerAccount = jest.fn(async () => ({ isActive: false }))
+    const sellerRecord = {
+      id: sellerId,
+      name: 'Acme Goods',
+      email: 'sales@acme.example',
+      isActive: true,
+      createdAt: new Date('2026-12-03T08:00:00.000Z'),
+      updatedAt: new Date('2026-12-03T08:00:00.000Z'),
+    }
+    const app = createTestApp({
+      referenceService: {
+        listSellers: async () => [sellerRecord],
+        getSellersByIds: async (ids) => ids.map(() => sellerRecord),
+      },
+      userService: { getSellerAccount },
+    })
+    const response = await request(app)
+      .post('/graphql')
+      .set('Authorization', 'Bearer test-admin-jwt')
+      .send({
+        query: `{
+          sellers { id isActive }
+          orders { data { seller { id isActive } } }
+        }`,
+      })
+
+    expect(response.body.errors).toBeUndefined()
+    expect(response.body.data.sellers[0].isActive).toBe(false)
+    expect(response.body.data.orders.data[0].seller.isActive).toBe(false)
+    expect(getSellerAccount).toHaveBeenCalledTimes(1)
   })
 
   test('protects seller details behind user-admin authorization', async () => {
@@ -335,5 +372,45 @@ describe('GraphQL API', () => {
     expect(response.body.errors[0].message).toBe(
       'A GraphQL query string is required.',
     )
+  })
+
+  test('rejects operations deeper than the configured GraphQL limit', async () => {
+    const response = await request(createTestApp())
+      .post('/graphql')
+      .send({
+        query: '{ __schema { types { fields { type { ofType { ofType { name } } } } } } }',
+      })
+
+    expect(response.body.errors[0].extensions.code).toBe('GRAPHQL_DEPTH_LIMIT_EXCEEDED')
+  })
+
+  test('batches seller relationship lookups once per request', async () => {
+    const secondSellerId = 'b7f74b15-b2e1-4d3b-ae28-78ca9724ef7a'
+    const getSellersByIds = jest.fn(async (ids) => ids.map((id) => ({
+      id,
+      name: id === secondSellerId ? 'Second Seller' : 'Acme Goods',
+      email: 'sales@acme.example',
+    })))
+    const app = createTestApp({
+      orderService: {
+        listOrders: async () => ({
+          data: [order, { ...order, id: '65f1a2b3c4d5e6f7890a9876', sellerId: secondSellerId }],
+          pagination: { page: 1, pageSize: 10, totalRecords: 2, totalPages: 1 },
+        }),
+      },
+      referenceService: { getSellersByIds },
+    })
+    const response = await request(app)
+      .post('/graphql')
+      .set('Authorization', 'Bearer test-admin-jwt')
+      .send({ query: '{ orders { data { id seller { id name } } } }' })
+
+    expect(response.body.errors).toBeUndefined()
+    expect(response.body.data.orders.data.map(({ seller }) => seller.name)).toEqual([
+      'Acme Goods',
+      'Second Seller',
+    ])
+    expect(getSellersByIds).toHaveBeenCalledTimes(1)
+    expect(getSellersByIds).toHaveBeenCalledWith([order.sellerId, secondSellerId])
   })
 })

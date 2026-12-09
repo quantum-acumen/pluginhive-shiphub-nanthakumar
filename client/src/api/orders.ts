@@ -7,6 +7,17 @@ import type {
   ShippingOrder,
 } from '../types/order'
 import { request } from './request'
+import { graphqlRequest } from './graphql'
+
+const ORDER_FIELDS = `
+  id orderNumber customerName origin destination status shipmentDate
+  estimatedDelivery sellerId packageCount weightKg createdAt
+  selectedRate {
+    rateId carrierCode carrierName serviceName price currency
+    estimatedDeliveryDays selectedAt
+    dimensions { lengthCm widthCm heightCm }
+  }
+`
 
 export interface OrderPage {
   data: ShippingOrder[]
@@ -23,16 +34,34 @@ export function getOrders(
   pageSize = 10,
   customerName = '',
 ): Promise<OrderPage> {
-  const query = new URLSearchParams({
-    page: String(page),
-    pageSize: String(pageSize),
-  })
-  if (customerName.trim()) query.set('customerName', customerName.trim())
-  return request<OrderPage>(`/api/v1/orders?${query}`)
+  const normalizedCustomerName = customerName.trim()
+  return graphqlRequest<{ orders: OrderPage }, {
+    page: number
+    pageSize: number
+    customerName?: string
+  }>(
+    `query Orders($page: Int!, $pageSize: Int!, $customerName: String) {
+      orders(page: $page, pageSize: $pageSize, customerName: $customerName) {
+        data { ${ORDER_FIELDS} }
+        pagination { page pageSize totalRecords totalPages }
+      }
+    }`,
+    {
+      page,
+      pageSize,
+      ...(normalizedCustomerName ? { customerName: normalizedCustomerName } : {}),
+    },
+  ).then(({ orders }) => orders)
 }
 
 export function getOrder(id: string): Promise<ShippingOrder> {
-  return request<ShippingOrder>(`/api/v1/orders/${encodeURIComponent(id)}`)
+  return graphqlRequest<{ order: ShippingOrder | null }, { id: string }>(
+    `query Order($id: ID!) { order(id: $id) { ${ORDER_FIELDS} } }`,
+    { id },
+  ).then(({ order }) => {
+    if (!order) throw new Error('Order not found.')
+    return order
+  })
 }
 
 export function createOrder(
@@ -40,21 +69,33 @@ export function createOrder(
   idempotencyKey: string,
   sellerId?: string,
 ): Promise<ShippingOrder> {
-  return request<ShippingOrder>('/api/v1/orders', {
-    method: 'POST',
-    body: JSON.stringify({ ...input, ...(sellerId ? { sellerId } : {}) }),
-    headers: { 'Idempotency-Key': idempotencyKey },
-  })
+  return graphqlRequest<{ createOrder: ShippingOrder }, {
+    input: CreateOrderInput
+    sellerId?: string
+    idempotencyKey: string
+  }>(
+    `mutation CreateOrder($input: CreateOrderInput!, $sellerId: ID, $idempotencyKey: String) {
+      createOrder(input: $input, sellerId: $sellerId, idempotencyKey: $idempotencyKey) {
+        ${ORDER_FIELDS}
+      }
+    }`,
+    { input, ...(sellerId ? { sellerId } : {}), idempotencyKey },
+  ).then(({ createOrder }) => createOrder)
 }
 
 export function updateOrder(
   id: string,
   input: CreateOrderInput,
 ): Promise<ShippingOrder> {
-  return request<ShippingOrder>(`/api/v1/orders/${encodeURIComponent(id)}`, {
-    method: 'PUT',
-    body: JSON.stringify(input),
-  })
+  return graphqlRequest<{ updateOrder: ShippingOrder }, {
+    id: string
+    input: CreateOrderInput
+  }>(
+    `mutation UpdateOrder($id: ID!, $input: CreateOrderInput!) {
+      updateOrder(id: $id, input: $input) { ${ORDER_FIELDS} }
+    }`,
+    { id, input },
+  ).then(({ updateOrder }) => updateOrder)
 }
 
 export function assignOrder(id: string, sellerId: string): Promise<ShippingOrder> {
@@ -74,24 +115,26 @@ export function updateOrderStatus(
   id: string,
   status: OrderStatus,
 ): Promise<ShippingOrder> {
-  return request<ShippingOrder>(
-    `/api/v1/orders/${encodeURIComponent(id)}/status`,
-    {
-      method: 'PATCH',
-      body: JSON.stringify({ status }),
-    },
-  )
+  return graphqlRequest<{ updateOrderStatus: ShippingOrder }, {
+    id: string
+    status: OrderStatus
+  }>(
+    `mutation UpdateOrderStatus($id: ID!, $status: String!) {
+      updateOrderStatus(id: $id, status: $status) { ${ORDER_FIELDS} }
+    }`,
+    { id, status },
+  ).then(({ updateOrderStatus }) => updateOrderStatus)
 }
 
 export async function getCarrierRates(
   orderId: string,
   dimensions: PackageDimensions,
-): Promise<CarrierRate[]> {
-  const response = await request<{ data: CarrierRate[] }>(
+): Promise<{ rates: CarrierRate[]; unavailableCarriers: { carrierCode: string; reason: string }[] }> {
+  const response = await request<{ data: CarrierRate[]; unavailableCarriers?: { carrierCode: string; reason: string }[] }>(
     `/api/v1/orders/${encodeURIComponent(orderId)}/rates`,
     { method: 'POST', body: JSON.stringify({ dimensions }) },
   )
-  return response.data
+  return { rates: response.data, unavailableCarriers: response.unavailableCarriers ?? [] }
 }
 
 export function selectCarrierRate(

@@ -31,6 +31,10 @@ export function requestHash(order) {
 }
 
 export function toOrderResponse(order) {
+  const selectedRate =
+    typeof order.selectedRate?.rateId === 'string' && order.selectedRate.rateId.trim()
+      ? order.selectedRate
+      : null
   return {
     id: String(order._id ?? order.id),
     orderNumber: order.orderNumber,
@@ -43,11 +47,11 @@ export function toOrderResponse(order) {
     packageCount: order.packageCount,
     weightKg: order.weightKg,
     sellerId: order.sellerId,
-    selectedRate: order.selectedRate
+    selectedRate: selectedRate
       ? {
-        ...order.selectedRate,
-        selectedAt: order.selectedRate.selectedAt
-          ? new Date(order.selectedRate.selectedAt).toISOString()
+        ...selectedRate,
+        selectedAt: selectedRate.selectedAt
+          ? new Date(selectedRate.selectedAt).toISOString()
           : null,
       }
       : null,
@@ -98,6 +102,7 @@ export function toResponse(shipment) {
   return {
     id: String(shipment._id ?? shipment.id),
     orderId: String(shipment.orderId),
+    sellerId: String(shipment.sellerId),
     carrierCode: shipment.carrierCode,
     carrierName: shipment.carrierName,
     serviceName: shipment.serviceName,

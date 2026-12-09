@@ -76,6 +76,16 @@ export function createCarrierClient({
       }
       return result.rates
     },
+    async getRateForCarrier(shipment, carrierCode) {
+      const result = await post('/rates', { ...shipment, carrierCode })
+      if (!Array.isArray(result?.rates) || !Array.isArray(result?.unavailableCarriers ?? [])) {
+        throw new HttpError(502, 'INVALID_CARRIER_RESPONSE', 'Carrier service returned an invalid rate list.')
+      }
+      if ((result.unavailableCarriers ?? []).some((item) => item.carrierCode === carrierCode)) {
+        throw new HttpError(503, 'CARRIER_UNAVAILABLE', `Carrier ${carrierCode} is currently unavailable.`)
+      }
+      return result.rates.find((rate) => rate.carrierCode === carrierCode) ?? null
+    },
     async createLabel(shipment) {
       const result = await post('/labels', shipment)
       if (
