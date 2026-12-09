@@ -41,9 +41,10 @@ function parseJson(request) {
     let rejected = false
     const tooLarge = () => {
       rejected = true
-      // Stop reading, but keep the socket so the 413 reaches the client. The
-      // response carries "Connection: close" (see send).
-      request.pause()
+      // Discard the rest of the upload so the client can finish sending it
+      // while the 413 response is delivered. `data` is ignored once rejected.
+      // The response then closes the connection (see send).
+      request.resume()
       reject(Object.assign(new Error('Request body is too large.'), { status: 413 }))
     }
     if (Number(request.headers['content-length']) > config.maximumRequestBytes) {

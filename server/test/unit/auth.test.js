@@ -1,7 +1,7 @@
 import { randomBytes, scryptSync } from 'node:crypto'
-import { createAuthService } from '../services/authService.js'
-import { createUserService } from '../services/userService.js'
-import { verifyAccessToken, verifySellerToken } from '../utils/jwt.js'
+import { createAuthService } from '../../services/authService.js'
+import { createUserService } from '../../services/userService.js'
+import { verifyAccessToken, verifySellerToken } from '../../utils/jwt.js'
 
 const sellerId = 'c0a80101-0000-4000-8000-000000000001'
 const userId = '65f1a2b3c4d5e6f7890a1234'

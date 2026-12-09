@@ -1,12 +1,12 @@
 import { randomUUID } from 'node:crypto'
 import mongoose from 'mongoose'
 import request from 'supertest'
-import { createApp } from '../app.js'
-import * as orderService from '../services/orderService.js'
-import { createPostgresPool, initializePostgres } from '../db/postgres.js'
-import { orderRepository } from '../repositories/orderRepository.js'
-import { shipmentRepository } from '../repositories/shipmentRepository.js'
-import { createReferenceRepository } from '../repositories/referenceRepository.js'
+import { createApp } from '../../app.js'
+import * as orderService from '../../services/orderService.js'
+import { createPostgresPool, initializePostgres } from '../../db/postgres.js'
+import { orderRepository } from '../../repositories/orderRepository.js'
+import { shipmentRepository } from '../../repositories/shipmentRepository.js'
+import { createReferenceRepository } from '../../repositories/referenceRepository.js'
 
 const runDatabaseIntegration = Boolean(process.env.TEST_MONGODB_URI && process.env.TEST_DATABASE_URL)
 const integration = runDatabaseIntegration ? describe : describe.skip

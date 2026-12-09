@@ -1,7 +1,7 @@
 import { jest } from '@jest/globals'
 import request from 'supertest'
-import { createApp } from '../app.js'
-import { HttpError } from '../errors.js'
+import { createApp } from '../../app.js'
+import { HttpError } from '../../errors.js'
 
 const adminAuthorization = 'Bearer test-graphql-admin-key'
 process.env.USER_ADMIN_API_KEY = 'test-graphql-admin-key'

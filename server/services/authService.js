@@ -10,17 +10,8 @@ import { userRepository } from '../repositories/userRepository.js'
 import { hashUserPassword, verifyUserPassword } from './userService.js'
 import { logger } from '../logger.js'
 import { emailPattern } from '../utils/regex.js'
+import { invalidCredentials, userResponse } from '../utils/commons.js'
 
-
-function userResponse(user) {
-  return {
-    id: String(user._id ?? user.id),
-    name: user.name,
-    email: user.email,
-    role: user.role,
-    sellerId: user.sellerId ?? null,
-  }
-}
 
 function validateRegistration(input) {
   if (input === null || typeof input !== 'object' || Array.isArray(input)) {
@@ -65,9 +56,7 @@ function validateRegistration(input) {
   }
 }
 
-function invalidCredentials() {
-  return new HttpError(401, 'INVALID_CREDENTIALS', 'Email or password is incorrect.')
-}
+
 
 export function createAuthService({
   userService,

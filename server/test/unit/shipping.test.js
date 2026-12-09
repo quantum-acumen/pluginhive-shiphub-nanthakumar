@@ -3,11 +3,11 @@ import { jest } from '@jest/globals'
 import {
   calculateRates,
   createMockLabel,
-} from '../../carrier-mock/rates.js'
-import { deliverWebhook } from '../../carrier-mock/webhooks.js'
-import { carrierWebhookAuth } from '../middleware/carrierWebhookAuth.js'
-import { createRateService } from '../services/rateService.js'
-import { createShipmentService } from '../services/shipmentService.js'
+} from '../../../carrier-mock/rates.js'
+import { deliverWebhook } from '../../../carrier-mock/webhooks.js'
+import { carrierWebhookAuth } from '../../middleware/carrierWebhookAuth.js'
+import { createRateService } from '../../services/rateService.js'
+import { createShipmentService } from '../../services/shipmentService.js'
 
 const sellerId = 'a7f74b15-b2e1-4d3b-ae28-78ca9724ef7a'
 const order = {

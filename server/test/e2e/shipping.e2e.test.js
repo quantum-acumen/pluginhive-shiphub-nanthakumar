@@ -4,17 +4,17 @@ import { createServer } from 'node:http'
 import net from 'node:net'
 import { fileURLToPath } from 'node:url'
 import request from 'supertest'
-import { createApp } from '../app.js'
-import { createCarrierClient } from '../services/carrierClient.js'
-import { createRateService } from '../services/rateService.js'
-import { createShipmentService } from '../services/shipmentService.js'
-import * as orders from '../services/orderService.js'
+import { createApp } from '../../app.js'
+import { createCarrierClient } from '../../services/carrierClient.js'
+import { createRateService } from '../../services/rateService.js'
+import { createShipmentService } from '../../services/shipmentService.js'
+import * as orders from '../../services/orderService.js'
 
 const sellerId = 'a7f74b15-b2e1-4d3b-ae28-78ca9724ef7a'
 const apiKey = 'e2e-carrier-api-key-01234567890123456789'
 const webhookSecret = 'e2e-carrier-webhook-secret-0123456789'
 const adminKey = 'e2e-carrier-fault-admin-key-0123456789'
-const carrierServerFile = fileURLToPath(new URL('../../carrier-mock/server.js', import.meta.url))
+const carrierServerFile = fileURLToPath(new URL('../../../carrier-mock/server.js', import.meta.url))
 
 function createMemoryRepositories() {
   const data = { orders: new Map(), shipments: new Map() }

@@ -1,10 +1,9 @@
 import { Router } from 'express'
 import { asyncHandler } from '../controllers/asyncHandler.js'
 import { createAdminAuth } from '../middleware/adminAuth.js'
+import { legacyNumericSellerIdPattern, sellerUuidPattern } from '../utils/regex.js'
 
-const sellerUuidPattern =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-const legacyNumericSellerIdPattern = /^[1-9]\d*$/
+
 
 export function createSellersRouter(
   referenceService,
