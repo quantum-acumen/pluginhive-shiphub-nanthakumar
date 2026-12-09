@@ -100,6 +100,8 @@ describe('shipping workflow with the real mock carrier', () => {
   let carrierBase
   let app
   let stores
+  let shipmentService
+  const queuedEvents = []
   let carrierLogs = ''
 
   beforeAll(async () => {
@@ -115,7 +117,7 @@ describe('shipping workflow with the real mock carrier', () => {
     apiServer = sink
     const carrierClient = createCarrierClient({ baseUrl: 'http://127.0.0.1:1', apiKey })
     const rateService = createRateService({ orderService, carrierClient })
-    const shipmentService = createShipmentService({ orderService, carrierClient, repository: stores.shipmentRepository })
+    shipmentService = createShipmentService({ orderService, carrierClient, repository: stores.shipmentRepository })
     const authService = {
       async authenticate(header) {
         if (header === 'Bearer admin-token') return { role: 'admin', sellerId: null }
@@ -135,6 +137,10 @@ describe('shipping workflow with the real mock carrier', () => {
       rateService,
       shipmentService,
       carrierWebhookSecret: webhookSecret,
+      enqueueCarrierEvent: async (event, carrierCode, correlationId) => {
+        queuedEvents.push({ event, carrierCode, correlationId })
+        return { messageId: `message-${queuedEvents.length}` }
+      },
     })
     await new Promise((resolve) => sink.listen(0, '127.0.0.1', resolve))
     const apiBase = `http://127.0.0.1:${sink.address().port}`
@@ -168,14 +174,19 @@ describe('shipping workflow with the real mock carrier', () => {
     carrierBase = `http://127.0.0.1:${discovered}`
     await waitForHealth(carrierBase, carrier, () => carrierLogs)
     const liveClient = createCarrierClient({ baseUrl: carrierBase, apiKey })
+    shipmentService = createShipmentService({ orderService, carrierClient: liveClient, repository: stores.shipmentRepository })
     app = createApp({
       orderService,
       referenceService,
       userService: { getSellerAccount: async () => ({ isActive: true }) },
       authService,
       rateService: createRateService({ orderService, carrierClient: liveClient }),
-      shipmentService: createShipmentService({ orderService, carrierClient: liveClient, repository: stores.shipmentRepository }),
+      shipmentService,
       carrierWebhookSecret: webhookSecret,
+      enqueueCarrierEvent: async (event, carrierCode, correlationId) => {
+        queuedEvents.push({ event, carrierCode, correlationId })
+        return { messageId: `message-${queuedEvents.length}` }
+      },
     })
     // Replace the temporary listener handler with the app while retaining its ephemeral port.
     apiServer.close()
@@ -218,6 +229,10 @@ describe('shipping workflow with the real mock carrier', () => {
       body: JSON.stringify({ carrierCode: label.body.carrierCode, trackingNumber: label.body.trackingNumber, eventType: 'PICKED_UP' }),
     })
     expect(delivered.status).toBe(202)
+    for (let i = 0; i < 30 && queuedEvents.length === 0; i += 1) await new Promise((resolve) => setTimeout(resolve, 50))
+    const queued = queuedEvents.shift()
+    expect(queued.event.trackingNumber).toBe(label.body.trackingNumber)
+    await shipmentService.processCarrierEvent(queued.event, queued.carrierCode)
     let tracked
     for (let i = 0; i < 30; i += 1) {
       tracked = await request(app).get(`/api/v1/orders/${created.body.id}/shipment`).set('Authorization', 'Bearer seller-token')
@@ -237,8 +252,10 @@ describe('shipping workflow with the real mock carrier', () => {
       .post(`/api/v1/webhooks/carriers/${label.body.carrierCode}`)
       .set('X-Carrier-Signature', signature)
       .send(event)
-    expect(duplicate.status).toBe(200)
-    expect(duplicate.body.duplicate).toBe(true)
+    expect(duplicate.status).toBe(202)
+    const duplicateMessage = queuedEvents.shift()
+    await expect(shipmentService.processCarrierEvent(duplicateMessage.event, duplicateMessage.carrierCode))
+      .resolves.toMatchObject({ duplicate: true })
 
     const invalidEvent = { ...event, eventId: 'invalid-event', eventType: 'TELEPORTED' }
     const invalidSignature = createHmac('sha256', webhookSecret).update(JSON.stringify(invalidEvent)).digest('hex')
@@ -262,13 +279,19 @@ describe('shipping workflow with the real mock carrier', () => {
     const addFault = (rule) => fetch(`${carrierBase}/admin/faults`, {
       method: 'POST', headers: faultHeaders, body: JSON.stringify(rule),
     })
+    expect((await addFault({ mode: 'unavailable', endpoint: 'rates', carrierCode: 'swiftship' })).status).toBe(201)
+    const partial = await request(app).post(`/api/v1/orders/${order.id}/rates`).set('Authorization', 'Bearer seller-token').send({ dimensions: { lengthCm: 30, widthCm: 20, heightCm: 10 } })
+    expect(partial.status).toBe(200)
+    expect(partial.body.data).toHaveLength(2)
+    expect(partial.body.unavailableCarriers).toEqual([{ carrierCode: 'swiftship', reason: 'unavailable' }])
+    await fetch(`${carrierBase}/admin/faults`, { method: 'DELETE', headers: { 'X-Admin-Key': adminKey } })
     for (const carrierCode of ['swiftship', 'parcelpost', 'greenfreight']) {
       expect((await addFault({ mode: 'unavailable', endpoint: 'rates', carrierCode })).status).toBe(201)
     }
     const dims = { lengthCm: 30, widthCm: 20, heightCm: 10 }
     const noRates = await request(app).post(`/api/v1/orders/${order.id}/rates`).set('Authorization', 'Bearer seller-token').send({ dimensions: dims })
-    expect(noRates.status).toBe(200)
-    expect(noRates.body.data).toEqual([])
+    expect(noRates.status).toBe(503)
+    expect(noRates.body.error.code).toBe('ALL_CARRIERS_UNAVAILABLE')
     await fetch(`${carrierBase}/admin/faults`, { method: 'DELETE', headers: { 'X-Admin-Key': adminKey } })
 
     const quotes = await request(app).post(`/api/v1/orders/${order.id}/rates`).set('Authorization', 'Bearer seller-token').send({ dimensions: dims })
@@ -285,7 +308,7 @@ describe('shipping workflow with the real mock carrier', () => {
     expect(rule.status).toBe(201)
     const outage = await request(app).post(`/api/v1/orders/${order.id}/rates`).set('Authorization', 'Bearer seller-token').send({ dimensions: dims })
     expect(outage.status).toBe(503)
-    expect(outage.body.error.code).toBe('CARRIER_UNAVAILABLE')
+    expect(outage.body.error.code).toBe('ALL_CARRIERS_UNAVAILABLE')
     await fetch(`${carrierBase}/admin/faults`, { method: 'DELETE', headers: { 'X-Admin-Key': adminKey } })
   })
 })

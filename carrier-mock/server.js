@@ -211,7 +211,14 @@ const server = createServer(async (request, response) => {
       if (await injectFault('rates')) return
       const available = []
       const unavailableCarriers = []
-      for (const rate of calculateRates(input)) {
+      const requestedRates = calculateRates(input).filter(
+        (rate) => input?.carrierCode === undefined || input.carrierCode === rate.carrierCode,
+      )
+      if (input?.carrierCode !== undefined && !carrierProfiles.some((carrier) => carrier.code === input.carrierCode)) {
+        send(response, 400, { error: { code: 'INVALID_CARRIER', message: 'Carrier code is invalid.' } })
+        return
+      }
+      for (const rate of requestedRates) {
         // Carrier-specific rules model a partial outage: that carrier simply
         // does not return a quote (or is slow), the others still answer.
         const rule = config.faultsEnabled

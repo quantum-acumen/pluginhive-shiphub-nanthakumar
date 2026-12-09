@@ -40,6 +40,7 @@ function FulfilmentPanel({ order, onOrderUpdated }: FulfilmentPanelProps) {
   const [dimensions, setDimensions] =
     useState<PackageDimensions>(initialDimensions)
   const [rates, setRates] = useState<CarrierRate[]>([])
+  const [unavailableCarriers, setUnavailableCarriers] = useState<string[]>([])
   const [hasRequestedRates, setHasRequestedRates] = useState(false)
   const [shipment, setShipment] = useState<ShippingShipment | null>(null)
   const [shipmentLoading, setShipmentLoading] = useState(true)
@@ -106,8 +107,12 @@ function FulfilmentPanel({ order, onOrderUpdated }: FulfilmentPanelProps) {
     event.preventDefault()
     setRatesLoading(true)
     setError(null)
+    setRates([])
+    setUnavailableCarriers([])
     try {
-      setRates(await getCarrierRates(order.id, dimensions))
+      const result = await getCarrierRates(order.id, dimensions)
+      setRates(result.rates)
+      setUnavailableCarriers(result.unavailableCarriers.map(({ carrierCode }) => carrierCode))
       setHasRequestedRates(true)
     } catch (cause) {
       setError(errorMessage(cause, 'Unable to retrieve carrier rates.'))
@@ -367,9 +372,16 @@ function FulfilmentPanel({ order, onOrderUpdated }: FulfilmentPanelProps) {
               </div>
               {rates.length === 0 && !ratesLoading && (
                 <p className="muted-copy">
-                  {hasRequestedRates
+                  {unavailableCarriers.length
+                    ? `Carrier unavailable: ${unavailableCarriers.join(', ')}. Please try again shortly.`
+                    : hasRequestedRates
                     ? 'No carrier services can deliver this shipment with those details.'
                     : 'Compare rates to see available carrier services and prices.'}
+                </p>
+              )}
+              {rates.length > 0 && unavailableCarriers.length > 0 && (
+                <p className="muted-copy" role="status">
+                  Showing available rates. Temporarily unavailable: {unavailableCarriers.join(', ')}.
                 </p>
               )}
               {rates.length > 0 && (

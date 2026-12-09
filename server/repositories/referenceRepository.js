@@ -66,6 +66,25 @@ export function createReferenceRepository(pool) {
   `, [id])
   return rows[0] ?? null
     },
+    async getSellersByIds(ids) {
+      if (!ids.length) return []
+      const { rows } = await pool.query(`
+        SELECT
+          s.id::text AS id,
+          s.name,
+          s.email AS email,
+          s.address,
+          s.is_active AS "isActive",
+          s.carrier_id::text AS "carrierId",
+          c.name AS "carrierName",
+          s.created_at AS "createdAt",
+          s.updated_at AS "updatedAt"
+        FROM sellers s
+        LEFT JOIN carriers c ON c.id = s.carrier_id
+        WHERE s.id::text = ANY($1::text[])
+      `, [ids.map(String)])
+      return rows
+    },
     async createSeller(seller) {
       const columns = await getSellerColumnInfo()
       const idColumn = columns.id

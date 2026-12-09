@@ -16,6 +16,8 @@ import { createShipmentService } from './services/shipmentService.js'
 import * as orderService from './services/orderService.js'
 import { loadConfig } from './config.js'
 import { configureLogger, logger } from './logger.js'
+import { createTrackingQueue } from './queue/trackingQueue.js'
+import { attachSocketServer, emitShipmentStatus } from './realtime.js'
 
 export async function startServer() {
   const config = loadConfig()
@@ -91,8 +93,14 @@ export async function startServer() {
     clientOrigin: config.clientOrigin,
     userAdminApiKey: config.userAdminApiKey,
     carrierWebhookSecret: config.carrierWebhookSecret,
+    enqueueCarrierEvent: config.trackingQueueUrl
+      ? createTrackingQueue({ queueUrl: config.trackingQueueUrl, region: config.awsRegion }).enqueue
+      : undefined,
+    internalEventSecret: config.internalEventSecret,
+    publishShipmentUpdate: (payload) => emitShipmentStatus(io, payload),
   })
   const server = createServer(app)
+  const io = attachSocketServer(server, { clientOrigin: config.clientOrigin, authService })
   try {
     await new Promise((resolve, reject) => {
       const onError = (error) => reject(error)
@@ -111,10 +119,8 @@ export async function startServer() {
   )
 
   const shutdown = async () => {
-    server.close(async (error) => {
-      if (error) logger.error('HTTP server shutdown failed:', error)
-      await Promise.all([pool.end(), disconnectMongo()])
-    })
+    await new Promise((resolve) => io.close(resolve))
+    await Promise.all([pool.end(), disconnectMongo()])
   }
   process.once('SIGINT', shutdown)
   process.once('SIGTERM', shutdown)

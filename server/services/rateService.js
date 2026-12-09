@@ -1,5 +1,7 @@
 import mongoose from 'mongoose'
 import { HttpError } from '../errors.js'
+import { createCircuitBreaker } from './circuitBreaker.js'
+import { logger } from '../logger.js'
 
 const dimensionFields = ['lengthCm', 'widthCm', 'heightCm']
 
@@ -37,6 +39,48 @@ function validateDimensions(input) {
 }
 
 export function createRateService({ orderService, carrierClient }) {
+  const carriers = ['swiftship', 'parcelpost', 'greenfreight']
+  const breakers = new Map(carriers.map((code) => [code, createCircuitBreaker({
+    threshold: 3,
+    resetAfterMs: 15000,
+    onStateChange: (state) => logger.warn(JSON.stringify({ carrierCode: code, outcome: 'circuit_state', state })),
+  })]))
+
+  async function rateShopping(shipment) {
+    if (typeof carrierClient.getRateForCarrier !== 'function') {
+      return { rates: await carrierClient.getRates(shipment), unavailableCarriers: [] }
+    }
+    const results = await Promise.all(carriers.map(async (carrierCode) => {
+      try {
+        const rate = await breakers.get(carrierCode).execute(async () => {
+          for (let attempt = 0; ; attempt += 1) {
+            try {
+              return await carrierClient.getRateForCarrier(shipment, carrierCode)
+            } catch (error) {
+              if (attempt >= 1 || !(error.status >= 500 || error.name === 'TimeoutError')) throw error
+              await new Promise((resolve) => setTimeout(resolve, 100 * (attempt + 1)))
+            }
+          }
+        })
+        return { carrierCode, rate }
+      } catch (error) {
+        logger.warn(JSON.stringify({ carrierCode, outcome: 'carrier_rate_failure', code: error.code ?? null, status: error.status ?? null, message: error.message }))
+        return { carrierCode, error }
+      }
+    }))
+    const rates = results.flatMap(({ rate }) => rate ? [rate] : []).sort((left, right) => left.price - right.price)
+    const unavailableCarriers = results.filter(({ error }) => error).map(({ carrierCode, error }) => ({
+      carrierCode,
+      reason: error.code === 'CARRIER_CIRCUIT_OPEN' ? 'circuit_open' : 'unavailable',
+    }))
+    if (!rates.length && unavailableCarriers.length) {
+      logger.error(JSON.stringify({ outcome: 'all_carriers_unavailable', carrierCodes: unavailableCarriers.map(({ carrierCode }) => carrierCode) }))
+      throw new HttpError(503, 'ALL_CARRIERS_UNAVAILABLE', 'All carrier rate services are currently unavailable. Please try again shortly.', unavailableCarriers.map(({ carrierCode }) => `${carrierCode} is unavailable.`))
+    }
+    if (unavailableCarriers.length) logger.warn(JSON.stringify({ outcome: 'partial_carrier_rates', unavailableCarriers }))
+    return { rates, unavailableCarriers }
+  }
+
   async function getOrderShipment(id, dimensionsInput, sellerId) {
     if (!mongoose.isObjectIdOrHexString(id)) {
       throw new HttpError(400, 'INVALID_ORDER_ID', 'Order ID must be a valid identifier.')
@@ -65,7 +109,8 @@ export function createRateService({ orderService, carrierClient }) {
   return {
     async getRates(orderId, dimensions, sellerId) {
       const { shipment } = await getOrderShipment(orderId, dimensions, sellerId)
-      return carrierClient.getRates(shipment)
+      const result = await rateShopping(shipment)
+      return typeof carrierClient.getRateForCarrier === 'function' ? result : result.rates
     },
     async selectRate(orderId, input, sellerId) {
       if (
@@ -81,7 +126,7 @@ export function createRateService({ orderService, carrierClient }) {
         input.dimensions,
         sellerId,
       )
-      const rates = await carrierClient.getRates(shipment)
+      const rates = (await rateShopping(shipment)).rates
       const selectedRate = rates.find((rate) => rate.rateId === input.rateId)
       if (!selectedRate) {
         throw new HttpError(

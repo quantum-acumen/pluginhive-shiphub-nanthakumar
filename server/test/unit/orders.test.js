@@ -468,6 +468,22 @@ describe('order service', () => {
     expect(repository.orders).toHaveLength(1)
   })
 
+  test('normalizes an empty selected-rate subdocument to null on creation', async () => {
+    const repository = fakeRepository()
+    repository.create = async (data) => ({
+      _id: '65f1a2b3c4d5e6f7890a1234',
+      orderNumber: 'SH-2026-ABC12345',
+      status: 'Pending',
+      createdAt: new Date('2026-12-03T08:00:00.000Z'),
+      selectedRate: {},
+      ...data,
+    })
+
+    const created = await orderService.createOrder(input, undefined, repository)
+
+    expect(created.order.selectedRate).toBeNull()
+  })
+
   test('seller order lists and lookups stay isolated by owner', async () => {
     const repository = fakeRepository()
     const first = await orderService.createOrder(

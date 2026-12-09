@@ -14,6 +14,7 @@ export default defineConfig(({ mode }) => {
     server: {
       proxy: {
         '/api/v1': apiProxyTarget,
+        '/socket.io': { target: apiProxyTarget, ws: true },
       },
     },
   }

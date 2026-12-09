@@ -6,10 +6,11 @@
   "type": "module",
   "scripts": {
     "dev": "concurrently -k -n api,web \"npm:dev:server\" \"npm:dev:client\"",
-    "dev:server": "node --env-file-if-exists=.env --watch server/index.js",
+    "dev:server": "node --env-file-if-exists=.env --watch --watch-path=server server/index.js",
     "dev:client": "npm run dev --prefix client",
     "build": "npm run build --prefix client",
     "start": "node --env-file-if-exists=.env server/index.js",
+    "start:worker": "node --env-file-if-exists=.env server/queue/worker.js",
     "test": "node --experimental-vm-modules ./node_modules/jest/bin/jest.js --runInBand",
     "test:api": "npm test -- --runTestsByPath server/test/unit/orders.test.js",
     "test:e2e": "npm test -- --runTestsByPath server/test/e2e/shipping.e2e.test.js",
@@ -26,13 +27,16 @@
     "eslint": "^10.16.0",
     "globals": "^17.15.0",
     "jest": "^30.5.2",
+    "socket.io-client": "^4.8.4",
     "supertest": "^7.3.2"
   },
   "dependencies": {
+    "@aws-sdk/client-sqs": "^3.1187.0",
     "bcryptjs": "^3.0.3",
     "express": "^5.3.0",
     "graphql": "^16.15.0",
     "mongoose": "^9.13.2",
-    "pg": "^8.23.1"
+    "pg": "^8.23.1",
+    "socket.io": "^4.8.4"
   }
 }

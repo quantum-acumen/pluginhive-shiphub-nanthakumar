@@ -1,4 +1,5 @@
 import { request } from './request'
+import { graphqlRequest } from './graphql'
 
 export interface Seller {
   id: string
@@ -7,7 +8,7 @@ export interface Seller {
   address: string | null
   carrierId: string | null
   carrierName: string | null
-  isActive: any
+  isActive: boolean | null
   createdAt: string
   updatedAt: string
 }
@@ -44,8 +45,15 @@ interface ListResponse<T> {
 }
 
 export async function getSellers(): Promise<Seller[]> {
-  const result = await request<ListResponse<Seller>>('/api/v1/sellers')
-  return result.data
+  const result = await graphqlRequest<{ sellers: Seller[] }, Record<string, never>>(
+    `query Sellers {
+      sellers {
+        id name email address carrierId carrierName isActive createdAt updatedAt
+      }
+    }`,
+    {},
+  )
+  return result.sellers
 }
 
 export function createSeller(input: SellerInput): Promise<Seller> {

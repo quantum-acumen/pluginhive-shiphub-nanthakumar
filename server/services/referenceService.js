@@ -7,6 +7,9 @@ import { validateFields } from '../utils/validations.js'
 export function createReferenceService(repository) {
   return {
     listSellers: () => repository.listSellers(),
+    ...(typeof repository.getSellersByIds === 'function'
+      ? { getSellersByIds: (ids) => repository.getSellersByIds(ids) }
+      : {}),
     async getSeller(id) {
       validateId(id)
       const seller = await repository.getSeller(id)
