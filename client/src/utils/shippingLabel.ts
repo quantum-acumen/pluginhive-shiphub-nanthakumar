@@ -67,7 +67,6 @@ export function renderShippingLabel(
         </style>
       </head>
       <body>
-        <button class="print" type="button" onclick="window.print()">Print label</button>
         <main>
           <h1>Shipping label preview</h1>
           <section class="addresses">
@@ -85,6 +84,7 @@ export function renderShippingLabel(
           </tbody></table>
           <section class="tracking"><h2>Tracking number</h2><strong>${fields.tracking}</strong></section>
         </main>
+        <button class="print" type="button" onclick="window.print()">Print label</button>
       </body>
     </html>`)
   document.close()

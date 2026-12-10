@@ -125,7 +125,8 @@ test('Tracking Service uploads label artifacts and exposes only authenticated si
     eventId: 'manifest:shipment-1',
     payload: {
       orderId: 'order-1', sellerId: 'seller-1', shipmentId: 'shipment-1',
-      manifestReference: 'MAN-1', manifest: { manifestReference: 'MAN-1' },
+      manifestReference: 'MAN-1', manifestCreatedAt: '2026-12-10T10:00:00.000Z',
+      manifest: { manifestReference: 'MAN-1' },
     },
   }))
   expect(documentStore.put).toHaveBeenLastCalledWith(
