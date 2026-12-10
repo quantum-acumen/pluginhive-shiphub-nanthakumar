@@ -158,6 +158,15 @@ export function getShipment(orderId: string): Promise<ShippingShipment | null> {
   )
 }
 
+export function getShipmentDocumentUrl(
+  orderId: string,
+  type: 'label' | 'manifest',
+): Promise<{ url: string; expiresIn: number }> {
+  return request<{ url: string; expiresIn: number }>(
+    `/api/v1/orders/${encodeURIComponent(orderId)}/shipment/documents/${type}`,
+  )
+}
+
 export function createShippingLabel(
   orderId: string,
   sellerId: string

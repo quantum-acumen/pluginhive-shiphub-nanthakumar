@@ -16,6 +16,7 @@ const requiredEnvironment = {
   CARRIER_API_URL: 'http://localhost:4010',
   CARRIER_MOCK_API_KEY: 'k'.repeat(32),
   CARRIER_WEBHOOK_SECRET: 'w'.repeat(32),
+  INTERNAL_EVENT_SECRET: 'i'.repeat(32),
 }
 
 test('loads environment-specific defaults without exposing credentials', () => {
@@ -35,25 +36,12 @@ test('loads environment-specific defaults without exposing credentials', () => {
   expect(config.jwtSecret).toBe('j'.repeat(32))
 })
 
-test('loads production worker settings without API-only secrets', () => {
+test('loads the private Tracking Service URL for signed document requests', () => {
   const config = loadConfig({
-    NODE_ENV: 'production',
-    MONGODB_URI: 'mongodb://mongo:27017/shiphub',
-    DATABASE_URL: 'postgresql://shiphub:secret@postgres:5432/shiphub',
-    AWS_REGION: 'us-east-1',
-    TRACKING_QUEUE_URL: 'https://sqs.us-east-1.amazonaws.com/123456789012/shiphub-tracking-events',
-    INTERNAL_EVENT_SECRET: 'i'.repeat(32),
-  }, { worker: true })
-  expect(config).toMatchObject({
-    nodeEnv: 'production',
-    trackingQueueUrl: 'https://sqs.us-east-1.amazonaws.com/123456789012/shiphub-tracking-events',
-    trackingDlqUrl: null,
-    userAdminApiKey: null,
-    jwtSecret: null,
-    carrierMockApiKey: null,
-    carrierWebhookSecret: null,
+    ...requiredEnvironment,
+    TRACKING_SERVICE_INTERNAL_URL: 'http://tracking-service:4008',
   })
-  expect(config.apiInternalUrl).toBe('http://127.0.0.1:4007')
+  expect(config.trackingServiceInternalUrl).toBe('http://tracking-service:4008')
 })
 
 test('requires a strong JWT secret and required carrier settings', () => {
@@ -85,6 +73,7 @@ test('requires a valid bootstrap admin email and password in production', () => 
     AWS_REGION: 'us-east-1',
     TRACKING_QUEUE_URL: 'https://sqs.us-east-1.amazonaws.com/123456789012/shiphub-tracking-events',
     TRACKING_DLQ_URL: 'https://sqs.us-east-1.amazonaws.com/123456789012/shiphub-tracking-events-dlq',
+    TRACKING_SERVICE_INTERNAL_URL: 'http://tracking-service:4008',
     INTERNAL_EVENT_SECRET: 'i'.repeat(32),
   }
   expect(() =>

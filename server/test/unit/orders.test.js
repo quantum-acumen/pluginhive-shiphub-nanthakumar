@@ -210,7 +210,7 @@ describe('versioned order API', () => {
 
     expect(selected.status).toBe(200)
     expect(selectRate).toHaveBeenCalledWith(order.id, expect.any(Object), sellerId)
-    expect(createLabel).toHaveBeenCalledWith(order.id, sellerId)
+    expect(createLabel).toHaveBeenCalledWith(order.id, sellerId, expect.any(String))
     expect(label.body).toEqual({ seller: sellerId })
   })
 

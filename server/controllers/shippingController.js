@@ -1,6 +1,15 @@
 import { asyncHandler } from './asyncHandler.js'
+import { randomUUID } from 'node:crypto'
+import { HttpError } from '../errors.js'
 
-export function createShippingController(rateService, shipmentService) {
+function correlationId(request) {
+  const incoming = request.get('X-Correlation-ID')
+  return typeof incoming === 'string' && /^[a-zA-Z0-9._:-]{1,128}$/.test(incoming)
+    ? incoming
+    : randomUUID()
+}
+
+export function createShippingController(rateService, shipmentService, trackingClient) {
   return {
     getRates: asyncHandler(async (request, response) => {
       const result = await rateService.getRates(
@@ -30,10 +39,23 @@ export function createShippingController(rateService, shipmentService) {
         ),
       )
     }),
+    getDocumentUrl: asyncHandler(async (request, response) => {
+      const { id, type } = request.params
+      if (!['label', 'manifest'].includes(type)) {
+        throw new HttpError(400, 'INVALID_DOCUMENT_TYPE', 'Document type must be label or manifest.')
+      }
+      await shipmentService.getShipment(id, request.auth.sellerId)
+      if (!trackingClient) {
+        response.status(503).json({ error: { code: 'TRACKING_SERVICE_UNAVAILABLE', message: 'Shipment documents are temporarily unavailable.' } })
+        return
+      }
+      response.json(await trackingClient.getDocumentUrl(id, type))
+    }),
     createLabel: asyncHandler(async (request, response) => {
       const result = await shipmentService.createLabel(
         request.params.id,
         request.auth.sellerId,
+        correlationId(request),
       )
       response.status(result.replayed ? 200 : 201).json(result.shipment)
     }),
@@ -41,6 +63,7 @@ export function createShippingController(rateService, shipmentService) {
       const result = await shipmentService.createManifest(
         request.params.id,
         request.auth.sellerId,
+        correlationId(request),
       )
       response.status(result.replayed ? 200 : 201).json(result.shipment)
     }),

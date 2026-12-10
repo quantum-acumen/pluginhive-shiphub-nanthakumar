@@ -6,10 +6,12 @@ import {
   getOrder,
   getCarrierRates,
   getShipment,
+  getShipmentDocumentUrl,
   markShipmentStatus,
   selectCarrierRate,
 } from '../api/orders'
 import { ApiError } from '../api/request'
+import { openLabelTab, renderShippingLabel } from '../utils/shippingLabel'
 import type {
   CarrierRate,
   PackageDimensions,
@@ -50,6 +52,7 @@ function FulfilmentPanel({ order, onOrderUpdated }: FulfilmentPanelProps) {
   const [labelLoading, setLabelLoading] = useState(false)
   const [manifestLoading, setManifestLoading] = useState(false)
   const [statusLoading, setStatusLoading] = useState(false)
+  const [documentLoading, setDocumentLoading] = useState<'label' | 'manifest' | null>(null)
   const [error, setError] = useState<string | null>(null)
 
   const refreshShipment = async () => {
@@ -136,11 +139,19 @@ function FulfilmentPanel({ order, onOrderUpdated }: FulfilmentPanelProps) {
   }
 
   const generateLabel = async () => {
+    const labelTab = openLabelTab()
     setLabelLoading(true)
     setError(null)
     try {
-      setShipment(await createShippingLabel(order.id , order.sellerId))
+      const created = await createShippingLabel(order.id, order.sellerId)
+      setShipment(created)
+      if (labelTab) {
+        renderShippingLabel(labelTab, order, created)
+      } else {
+        setError('Label generated. Allow pop-ups, then choose “Open printable label” to view it.')
+      }
     } catch (cause) {
+      labelTab?.close()
       setError(errorMessage(cause, 'Unable to generate a shipping label.'))
     } finally {
       setLabelLoading(false)
@@ -173,6 +184,29 @@ function FulfilmentPanel({ order, onOrderUpdated }: FulfilmentPanelProps) {
     } finally {
       setStatusLoading(false)
     }
+  }
+
+  const openDocument = async (type: 'label' | 'manifest') => {
+    setDocumentLoading(type)
+    setError(null)
+    try {
+      const { url } = await getShipmentDocumentUrl(order.id, type)
+      window.location.assign(url)
+    } catch (cause) {
+      setError(errorMessage(cause, `Unable to open the shipment ${type}.`))
+    } finally {
+      setDocumentLoading(null)
+    }
+  }
+
+  const openPrintableLabel = () => {
+    if (!shipment) return
+    const labelTab = openLabelTab()
+    if (!labelTab) {
+      setError('Your browser blocked the new tab. Allow pop-ups for ShipHub and try again.')
+      return
+    }
+    renderShippingLabel(labelTab, order, shipment)
   }
 
   const statusActions: Partial<
@@ -264,6 +298,31 @@ function FulfilmentPanel({ order, onOrderUpdated }: FulfilmentPanelProps) {
             <p className="muted-copy">No carrier tracking updates yet.</p>
           )}
           <div className="shipment-actions">
+            <button
+              className="secondary-button"
+              type="button"
+              onClick={openPrintableLabel}
+            >
+              Open printable label
+            </button>
+            <button
+              className="secondary-button"
+              type="button"
+              disabled={documentLoading !== null}
+              onClick={() => void openDocument('label')}
+            >
+              {documentLoading === 'label' ? 'Preparing file…' : 'Open stored label file'}
+            </button>
+            {shipment.manifestReference && (
+              <button
+                className="secondary-button"
+                type="button"
+                disabled={documentLoading !== null}
+                onClick={() => void openDocument('manifest')}
+              >
+                {documentLoading === 'manifest' ? 'Preparing manifest…' : 'Open manifest'}
+              </button>
+            )}
             {shipment.status === 'LabelCreated' && (
               <button
                 className="create-button"

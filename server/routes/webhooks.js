@@ -1,4 +1,5 @@
 import { Router } from 'express'
+import { randomUUID } from 'node:crypto'
 import { asyncHandler } from '../controllers/asyncHandler.js'
 import { createCarrierWebhookAuth } from '../middleware/carrierWebhookAuth.js'
 import { createRateLimiter } from '../middleware/rateLimit.js'
@@ -33,9 +34,9 @@ export function createWebhookRouter(
           throw new HttpError(400, 'INVALID_CARRIER_EVENT', 'Carrier tracking event is invalid.')
         }
         const correlationId = request.get('X-Correlation-ID')
-        const safeCorrelationId = typeof correlationId === 'string'
-          ? correlationId.slice(0, 128)
-          : undefined
+        const safeCorrelationId = typeof correlationId === 'string' && /^[a-zA-Z0-9._:-]{1,128}$/.test(correlationId)
+          ? correlationId
+          : randomUUID()
         let queued
         try {
           queued = await enqueueCarrierEvent(

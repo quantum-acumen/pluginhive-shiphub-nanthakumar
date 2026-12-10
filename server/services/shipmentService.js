@@ -3,13 +3,66 @@ import { HttpError, notFound } from '../errors.js'
 import { shipmentRepository } from '../repositories/shipmentRepository.js'
 import { eventStatuses, manualEventTypes, transitions } from '../constants/constant.js'
 import { orderStatusForShipment, toResponse, validateOrderId } from '../utils/commons.js'
+import { logger } from '../logger.js'
 
 
 export function createShipmentService({
   orderService,
   carrierClient,
   repository = shipmentRepository,
+  publishTrackingEvent,
 }) {
+  const publishDocumentEvent = async (message) => {
+    if (!publishTrackingEvent) return
+    try {
+      await publishTrackingEvent(message)
+      logger.info(JSON.stringify({ service: 'order-service', outcome: 'tracking_event_published', eventId: message.eventId, correlationId: message.correlationId ?? null }))
+    } catch (error) {
+      logger.error(JSON.stringify({ service: 'order-service', outcome: 'tracking_event_publish_failed', eventId: message.eventId, correlationId: message.correlationId ?? null, error: error.message }))
+      throw new HttpError(503, 'TRACKING_QUEUE_UNAVAILABLE', 'Shipment was saved, but its tracking document event could not be queued. Retry the request.')
+    }
+  }
+  const publishLabelEvent = (shipment, label, correlationId) => publishDocumentEvent({
+    type: 'shipment.label-created',
+    version: 1,
+    eventId: `label:${shipment.id}`,
+    occurredAt: label?.createdAt ?? shipment.createdAt ?? new Date().toISOString(),
+    correlationId,
+    payload: {
+      orderId: String(shipment.orderId),
+      sellerId: String(shipment.sellerId),
+      shipmentId: String(shipment.id),
+      labelReference: shipment.labelReference,
+      label: label ?? {
+        carrierCode: shipment.carrierCode,
+        carrierName: shipment.carrierName,
+        serviceName: shipment.serviceName,
+        rateId: shipment.rateId,
+        trackingNumber: shipment.trackingNumber,
+        labelReference: shipment.labelReference,
+      },
+    },
+  })
+  const publishManifestEvent = (shipment, correlationId) => publishDocumentEvent({
+    type: 'shipment.manifest-created',
+    version: 1,
+    eventId: `manifest:${shipment.id}:${shipment.manifestReference}`,
+    occurredAt: shipment.manifestCreatedAt ?? new Date().toISOString(),
+    correlationId,
+    payload: {
+      orderId: String(shipment.orderId),
+      sellerId: String(shipment.sellerId),
+      shipmentId: String(shipment.id),
+      manifestReference: shipment.manifestReference,
+      manifestCreatedAt: shipment.manifestCreatedAt,
+      manifest: {
+        manifestReference: shipment.manifestReference,
+        createdAt: shipment.manifestCreatedAt,
+        trackingNumber: shipment.trackingNumber,
+        carrierCode: shipment.carrierCode,
+      },
+    },
+  })
   return {
     async getShipment(orderId, sellerId) {
       validateOrderId(orderId)
@@ -17,12 +70,15 @@ export function createShipmentService({
       const owningSellerId = sellerId ?? order.sellerId
       return toResponse(await repository.findByOrder(order.id, owningSellerId))
     },
-    async createLabel(orderId, sellerId) {
+    async createLabel(orderId, sellerId, correlationId) {
       validateOrderId(orderId)
       const order = await orderService.getOrder(orderId, undefined, sellerId)
       const owningSellerId = sellerId ?? order.sellerId
       const existing = await repository.findByOrder(order.id, owningSellerId)
-      if (existing) return { shipment: toResponse(existing), replayed: true }
+      if (existing) {
+        await publishLabelEvent(existing, null, correlationId)
+        return { shipment: toResponse(existing), replayed: true }
+      }
       if (order.status !== 'Pending' || !order.selectedRate) {
         throw new HttpError(
           409,
@@ -58,12 +114,14 @@ export function createShipmentService({
         }
         if (typeof repository.createIfMissingForOrder === 'function') {
           const result = await repository.createIfMissingForOrder(shipmentData)
+          await publishLabelEvent(result.shipment, label, correlationId)
           return {
             shipment: toResponse(result.shipment),
             replayed: result.replayed,
           }
         }
         const shipment = await repository.create(shipmentData)
+        await publishLabelEvent(shipment, label, correlationId)
         return { shipment: toResponse(shipment), replayed: false }
       } catch (error) {
         if (error?.code === 11000 || error?.code === '23505') {
@@ -94,13 +152,14 @@ export function createShipmentService({
         throw error
       }
     },
-    async createManifest(orderId, sellerId) {
+    async createManifest(orderId, sellerId, correlationId) {
       validateOrderId(orderId)
       const order = await orderService.getOrder(orderId, undefined, sellerId)
       const owningSellerId = sellerId ?? order.sellerId
       const shipment = await repository.findByOrder(order.id, owningSellerId)
       if (!shipment) throw notFound('Shipment label')
       if (shipment.manifestReference) {
+        await publishManifestEvent(shipment, correlationId)
         return { shipment: toResponse(shipment), replayed: true }
       }
       if (shipment.status !== 'LabelCreated') {
@@ -126,11 +185,13 @@ export function createShipmentService({
         },
       )
       if (manifested) {
+        await publishManifestEvent(manifested, correlationId)
         return { shipment: toResponse(manifested), replayed: false }
       }
 
       const latest = await repository.findByOrder(order.id, owningSellerId)
       if (latest?.manifestReference) {
+        await publishManifestEvent(latest, correlationId)
         return { shipment: toResponse(latest), replayed: true }
       }
       throw new HttpError(

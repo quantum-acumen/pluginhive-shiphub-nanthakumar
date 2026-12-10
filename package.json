@@ -10,13 +10,14 @@
     "dev:client": "npm run dev --prefix client",
     "build": "npm run build --prefix client",
     "start": "node --env-file-if-exists=.env server/index.js",
-    "start:worker": "node --env-file-if-exists=.env server/queue/worker.js",
+    "start:tracking": "node --env-file-if-exists=.env tracking-service/index.js",
     "test": "node --experimental-vm-modules ./node_modules/jest/bin/jest.js --runInBand",
     "test:api": "npm test -- --runTestsByPath server/test/unit/orders.test.js",
     "test:e2e": "npm test -- --runTestsByPath server/test/e2e/shipping.e2e.test.js",
+    "test:tracking-integration": "npm test -- --runTestsByPath server/test/integration/trackingService.integration.test.js",
     "test:carrier": "node --test carrier-mock/test/*.test.js",
     "validate:migrations": "node server/scripts/validate-postgres-schema.js",
-    "lint": "eslint server"
+    "lint": "eslint server tracking-service"
   },
   "engines": {
     "node": ">=20.19"
@@ -31,7 +32,9 @@
     "supertest": "^7.3.2"
   },
   "dependencies": {
+    "@aws-sdk/client-s3": "^3.1188.0",
     "@aws-sdk/client-sqs": "^3.1187.0",
+    "@aws-sdk/s3-request-presigner": "^3.1188.0",
     "bcryptjs": "^3.0.3",
     "express": "^5.3.0",
     "graphql": "^16.15.0",
