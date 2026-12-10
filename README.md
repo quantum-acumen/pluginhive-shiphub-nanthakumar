@@ -63,6 +63,19 @@ The client uses a common email/password login. Admins see all orders and can cre
 
 Then update the password in `DATABASE_URL` in `.env` to the same value and restart the API.
 
+## Browser user flow
+
+Use the Docker Compose setup above, or start the API, frontend, databases, and carrier mock locally. With the local setup, open `http://localhost:5173`; with Docker Compose, open `http://localhost:4000`. The Admin credentials come from `ADMIN_EMAIL` and `ADMIN_PASSWORD` in `.env`.
+
+1. Sign in as Admin. The Admin account is created automatically when the API starts.
+2. Open **Sellers**, create a seller account with a name, email, business address, and temporary password, then return to **Orders**. The seller can now sign in with that email and password.
+3. As Admin, choose **Create order**, select the active seller, enter the customer, origin, destination, shipment and delivery dates, package count, and weight, then submit. Or sign out, sign in as the seller, and create an order there; seller-created orders are assigned to that seller automatically.
+4. Open an order to view its details. As the assigned seller, enter package dimensions, choose **Compare rates**, select a carrier service, and generate the shipping label. Create the manifest when the label is ready.
+5. Record fulfilment milestones with **Mark picked up**, **Mark in transit**, and the applicable delivery action, or let the carrier webhook update tracking. Use **Refresh tracking** to reload shipment details. Live order updates appear while connected.
+6. Use **Sign out** to switch roles. Admins can view and manage all orders and seller accounts; sellers only see and fulfil orders assigned to their account.
+
+The mock carrier is started with the stack and is required for rate comparison and label creation. The existing [manual API flow](#seller-authentication-and-shipping) documents how to exercise the same seller and carrier journey with `curl`.
+
 ## Tests and CI
 
 The project uses Jest for API/service tests, Node's test runner for the carrier simulator, and Supertest for HTTP boundaries. Unit tests cover order validation/idempotency, rate selection, shipment transitions, and webhook behavior. API tests cover authentication, authorization, invalid requests, and error responses. The shipping E2E test starts the actual carrier mock process and uses isolated in-memory ShipHub repositories to verify order creation → quote retrieval → rate selection → label generation → signed tracking. It also covers invalid input and a simulated carrier outage. Database integration tests run against dedicated test databases; they verify MongoDB persistence through the order API, shipment event duplicate handling, and PostgreSQL seller/carrier reads and writes.
