@@ -1,27 +1,38 @@
+
 AWSTemplateFormatVersion: '2010-09-09'
+
 Description: ShipHub tracking event queues and narrowly scoped ECS task roles.
+
 Parameters:
   EcsTaskRolePrincipal:
     Type: String
     Default: ecs-tasks.amazonaws.com
-    Description: AWS service allowed to assume the API and worker task roles.
+    Description: AWS service allowed to assume the Order and Tracking Service task roles.
+
   MaximumReceiveCount:
     Type: Number
     Default: 5
     MinValue: 1
     MaxValue: 100
     Description: Receives before tracking messages are moved to the DLQ.
+
+  DocumentsBucketName:
+    Type: String
+    Description: Globally unique name for the private label and manifest bucket.
+
 Resources:
+
+  # Dead-letter queue for failed tracking events
   TrackingDeadLetterQueue:
     Type: AWS::SQS::Queue
     Properties:
-      QueueName: shiphup-tracking-event-dlq
       MessageRetentionPeriod: 1209600
       SqsManagedSseEnabled: true
+
+  # Main queue for incoming tracking events
   TrackingEventsQueue:
     Type: AWS::SQS::Queue
     Properties:
-      QueueName: shiphup-tracking-event
       VisibilityTimeout: 60
       MessageRetentionPeriod: 1209600
       ReceiveMessageWaitTimeSeconds: 20
@@ -29,6 +40,28 @@ Resources:
       RedrivePolicy:
         deadLetterTargetArn: !GetAtt TrackingDeadLetterQueue.Arn
         maxReceiveCount: !Ref MaximumReceiveCount
+
+  # Private S3 bucket for shipping labels and manifests
+  TrackingDocumentsBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Ref DocumentsBucketName
+
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+
+      VersioningConfiguration:
+        Status: Enabled
+
+  # API role: allows API to send tracking events
   ApiTaskRole:
     Type: AWS::IAM::Role
     Properties:
@@ -39,15 +72,19 @@ Resources:
             Principal:
               Service: !Ref EcsTaskRolePrincipal
             Action: sts:AssumeRole
+
       Policies:
         - PolicyName: ShipHubTrackingEnqueue
           PolicyDocument:
             Version: '2012-10-17'
             Statement:
               - Effect: Allow
-                Action: sqs:SendMessage
+                Action:
+                  - sqs:SendMessage
                 Resource: !GetAtt TrackingEventsQueue.Arn
-  WorkerTaskRole:
+
+  # Worker role: consumes tracking events and stores documents
+  TrackingServiceTaskRole:
     Type: AWS::IAM::Role
     Properties:
       AssumeRolePolicyDocument:
@@ -57,22 +94,45 @@ Resources:
             Principal:
               Service: !Ref EcsTaskRolePrincipal
             Action: sts:AssumeRole
+
       Policies:
-        - PolicyName: ShipHubTrackingConsume
+        - PolicyName: ShipHubTrackingConsumeAndStore
           PolicyDocument:
             Version: '2012-10-17'
             Statement:
+
+              # Read and delete tracking messages
               - Effect: Allow
                 Action:
                   - sqs:ReceiveMessage
                   - sqs:DeleteMessage
                 Resource: !GetAtt TrackingEventsQueue.Arn
+
+              # Upload and download documents
+              - Effect: Allow
+                Action:
+                  - s3:PutObject
+                  - s3:GetObject
+                Resource: !Sub '${TrackingDocumentsBucket.Arn}/*'
+
 Outputs:
+
   TrackingQueueUrl:
+    Description: URL of the main tracking events queue.
     Value: !Ref TrackingEventsQueue
+
   TrackingDlqUrl:
+    Description: URL of the tracking dead-letter queue.
     Value: !Ref TrackingDeadLetterQueue
+
   ApiTaskRoleArn:
+    Description: IAM role ARN for the ShipHub API.
     Value: !GetAtt ApiTaskRole.Arn
-  WorkerTaskRoleArn:
-    Value: !GetAtt WorkerTaskRole.Arn
+
+  TrackingServiceTaskRoleArn:
+    Description: IAM role ARN for the tracking worker.
+    Value: !GetAtt TrackingServiceTaskRole.Arn
+
+  TrackingDocumentsBucketName:
+    Description: Name of the S3 documents bucket.
+    Value: !Ref TrackingDocumentsBucket

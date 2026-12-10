@@ -35,6 +35,7 @@ services:
       TRACKING_DLQ_URL: ${TRACKING_DLQ_URL:?Set TRACKING_DLQ_URL in .env}
       TRACKING_VISIBILITY_TIMEOUT_SECONDS: ${TRACKING_VISIBILITY_TIMEOUT_SECONDS:-60}
       INTERNAL_EVENT_SECRET: ${INTERNAL_EVENT_SECRET:?Set INTERNAL_EVENT_SECRET in .env}
+      TRACKING_SERVICE_INTERNAL_URL: http://tracking-service:${TRACKING_SERVICE_PORT:-4008}
       CARRIER_MAX_REQUEST_BYTES: ${CARRIER_MAX_REQUEST_BYTES:-16384}
     ports:
       - "${API_PORT:-4000}:${API_CONTAINER_PORT:-4000}"
@@ -57,38 +58,64 @@ services:
       start_period: 30s
     restart: unless-stopped
 
-  tracking-worker:
+  tracking-service:
     build:
       context: .
       dockerfile: Dockerfile
-    command: ["node", "server/queue/worker.js"]
+    command: ["node", "tracking-service/index.js"]
     environment:
       NODE_ENV: production
       LOG_LEVEL: ${COMPOSE_LOG_LEVEL:-info}
-      HOST: 0.0.0.0
-      MONGODB_URI: mongodb://mongo:27017/shiphub
-      DATABASE_URL: postgresql://shiphub:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/shiphub
-      MONGO_SERVER_SELECTION_TIMEOUT_MS: ${MONGO_SERVER_SELECTION_TIMEOUT_MS:-5000}
+      TRACKING_SERVICE_HOST: 0.0.0.0
+      TRACKING_SERVICE_PORT: ${TRACKING_SERVICE_PORT:-4008}
+      TRACKING_DATABASE_URL: postgresql://shiphub:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@tracking-postgres:5432/shiphub_tracking
       POSTGRES_CONNECTION_TIMEOUT_MS: ${POSTGRES_CONNECTION_TIMEOUT_MS:-5000}
       POSTGRES_POOL_MAX: ${POSTGRES_POOL_MAX:-10}
-      DATABASE_CONNECT_ATTEMPTS: ${DATABASE_CONNECT_ATTEMPTS:-12}
-      DATABASE_RETRY_DELAY_MS: ${DATABASE_RETRY_DELAY_MS:-1500}
       AWS_REGION: ${AWS_REGION:?Set AWS_REGION in .env}
       AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID-}
       AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY-}
       AWS_SESSION_TOKEN: ${AWS_SESSION_TOKEN-}
       TRACKING_QUEUE_URL: ${TRACKING_QUEUE_URL:?Set TRACKING_QUEUE_URL in .env}
-      TRACKING_DLQ_URL: ${TRACKING_DLQ_URL:?Set TRACKING_DLQ_URL in .env}
       TRACKING_VISIBILITY_TIMEOUT_SECONDS: ${TRACKING_VISIBILITY_TIMEOUT_SECONDS:-60}
       INTERNAL_EVENT_SECRET: ${INTERNAL_EVENT_SECRET:?Set INTERNAL_EVENT_SECRET in .env}
-      API_INTERNAL_URL: http://api:${INTERNAL_API_PORT:-4007}
+      ORDER_SERVICE_INTERNAL_URL: http://api:${INTERNAL_API_PORT:-4007}
+      TRACKING_DOCUMENTS_BUCKET: ${TRACKING_DOCUMENTS_BUCKET:?Set TRACKING_DOCUMENTS_BUCKET in .env}
+      TRACKING_SIGNED_URL_SECONDS: ${TRACKING_SIGNED_URL_SECONDS:-300}
+      S3_ENDPOINT: ${S3_ENDPOINT:-}
+      S3_FORCE_PATH_STYLE: ${S3_FORCE_PATH_STYLE:-false}
+    ports:
+      - "127.0.0.1:${TRACKING_SERVICE_PORT:-4008}:${TRACKING_SERVICE_PORT:-4008}"
     depends_on:
-      mongo:
+      tracking-postgres:
         condition: service_healthy
-      postgres:
-        condition: service_healthy
-      api:
-        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:' + process.env.TRACKING_SERVICE_PORT + '/health').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
+    restart: unless-stopped
+
+  tracking-postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: shiphub_tracking
+      POSTGRES_USER: shiphub
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    volumes:
+      - tracking-postgres-data:/var/lib/postgresql/data
+    ports:
+      - "127.0.0.1:${TRACKING_POSTGRES_LOCAL_PORT:-5434}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
     restart: unless-stopped
 
   carrier-mock:
@@ -151,3 +178,4 @@ services:
 volumes:
   mongo-data:
   postgres-data:
+  tracking-postgres-data:

@@ -61,7 +61,7 @@ function queueUrl(env, name) {
   return value
 }
 
-export function loadConfig(env = process.env, { worker = false } = {}) {
+export function loadConfig(env = process.env) {
   const nodeEnv = env.NODE_ENV?.trim() || 'development'
   if (!environments.has(nodeEnv)) {
     throw new Error('NODE_ENV must be development, test, or production.')
@@ -74,25 +74,23 @@ export function loadConfig(env = process.env, { worker = false } = {}) {
   }
 
   const userAdminApiKey = secret(env, 'USER_ADMIN_API_KEY', {
-    required: nodeEnv === 'production' && !worker,
+    required: nodeEnv === 'production',
   })
   const adminEmail = env.ADMIN_EMAIL?.trim().toLowerCase() || null
-  if (nodeEnv === 'production' && !worker && !adminEmail) {
+  if (nodeEnv === 'production' && !adminEmail) {
     throw new Error('ADMIN_EMAIL is required.')
   }
   const adminPassword = secret(env, 'ADMIN_PASSWORD', {
-    required: nodeEnv === 'production' && !worker,
+    required: nodeEnv === 'production',
     minimumBytes: 12,
   })
-  if (!worker && Boolean(adminEmail) !== Boolean(adminPassword)) {
+  if (Boolean(adminEmail) !== Boolean(adminPassword)) {
     throw new Error('ADMIN_EMAIL and ADMIN_PASSWORD must be configured together.')
   }
   if (adminEmail && !emailPattern.test(adminEmail)) {
     throw new Error('ADMIN_EMAIL must be a valid email address.')
   }
-  const clientOrigin = worker && !env.CLIENT_ORIGIN?.trim()
-    ? 'http://localhost'
-    : url(env, 'CLIENT_ORIGIN', nodeEnv === 'production' ? '' : 'http://localhost:5173')
+  const clientOrigin = url(env, 'CLIENT_ORIGIN', nodeEnv === 'production' ? '' : 'http://localhost:5173')
   const awsRegion = env.AWS_REGION?.trim() || env.AWS_DEFAULT_REGION?.trim() || null
   const trackingQueueUrl = queueUrl(env, 'TRACKING_QUEUE_URL')
   const trackingDlqUrl = queueUrl(env, 'TRACKING_DLQ_URL')
@@ -101,19 +99,18 @@ export function loadConfig(env = process.env, { worker = false } = {}) {
   }
   if (
     nodeEnv === 'production' &&
-    (!awsRegion || !trackingQueueUrl || (!worker && !trackingDlqUrl))
+    (!awsRegion || !trackingQueueUrl || !trackingDlqUrl)
   ) {
-    const required = worker
-      ? 'AWS_REGION and TRACKING_QUEUE_URL'
-      : 'AWS_REGION, TRACKING_QUEUE_URL and TRACKING_DLQ_URL'
+    const required = 'AWS_REGION, TRACKING_QUEUE_URL and TRACKING_DLQ_URL'
     throw new Error(`${required} are required in production.`)
   }
   if (trackingQueueUrl && !awsRegion) {
     throw new Error('AWS_REGION is required when TRACKING_QUEUE_URL is configured.')
   }
-  const internalEventSecret = secret(env, 'INTERNAL_EVENT_SECRET', {
-    required: nodeEnv === 'production' || Boolean(trackingQueueUrl),
-  })
+  const internalEventSecret = secret(env, 'INTERNAL_EVENT_SECRET')
+  if (nodeEnv === 'production' && !env.TRACKING_SERVICE_INTERNAL_URL?.trim()) {
+    throw new Error('TRACKING_SERVICE_INTERNAL_URL is required in production.')
+  }
 
   return {
     nodeEnv,
@@ -125,19 +122,21 @@ export function loadConfig(env = process.env, { worker = false } = {}) {
     clientOrigin,
     mongodbUri: requiredString(env, 'MONGODB_URI'),
     databaseUrl: requiredString(env, 'DATABASE_URL'),
-    jwtSecret: secret(env, 'JWT_SECRET', { required: !worker }),
+    jwtSecret: secret(env, 'JWT_SECRET'),
     adminName: env.ADMIN_NAME?.trim() || 'ShipHub Admin',
     adminEmail,
     adminPassword,
     userAdminApiKey,
-    carrierApiUrl: worker ? env.CARRIER_API_URL?.trim() || null : url(env, 'CARRIER_API_URL'),
-    carrierMockApiKey: secret(env, 'CARRIER_MOCK_API_KEY', { required: !worker }),
-    carrierWebhookSecret: secret(env, 'CARRIER_WEBHOOK_SECRET', { required: !worker }),
+    carrierApiUrl: url(env, 'CARRIER_API_URL'),
+    carrierMockApiKey: secret(env, 'CARRIER_MOCK_API_KEY'),
+    carrierWebhookSecret: secret(env, 'CARRIER_WEBHOOK_SECRET'),
     awsRegion,
     trackingQueueUrl,
     trackingDlqUrl,
     internalEventSecret,
-    apiInternalUrl: url(env, 'API_INTERNAL_URL', 'http://127.0.0.1:4007'),
+    trackingServiceInternalUrl: env.TRACKING_SERVICE_INTERNAL_URL?.trim()
+      ? url(env, 'TRACKING_SERVICE_INTERNAL_URL')
+      : null,
     trackingVisibilityTimeoutSeconds: integer(env, 'TRACKING_VISIBILITY_TIMEOUT_SECONDS', 60, { maximum: 43200 }),
     carrierTimeoutMs: integer(env, 'CARRIER_TIMEOUT_MS', 3000, {
       maximum: 120000,

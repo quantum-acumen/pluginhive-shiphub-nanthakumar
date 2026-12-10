@@ -338,13 +338,29 @@ describe('hardening (applies with or without fault simulation)', () => {
     const declared = await fetch(`${carrier.base}/rates`, { method: 'POST', headers: asApi, body: big })
     assert.equal(declared.status, 413)
     assert.equal((await declared.json()).error.code, 'REQUEST_TOO_LARGE')
-    const chunked = await fetch(`${carrier.base}/rates`, {
+
+    let finishUpload
+    let responseReceived = false
+    const chunkedPromise = fetch(`${carrier.base}/rates`, {
       method: 'POST',
       headers: asApi,
       duplex: 'half',
-      body: new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode(big)); c.close() } }),
+      body: new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode(big))
+          finishUpload = () => controller.close()
+        },
+      }),
+    }).then((response) => {
+      responseReceived = true
+      return response
     })
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    assert.equal(responseReceived, false, 'waits for the oversized upload to finish before replying')
+    finishUpload()
+    const chunked = await chunkedPromise
     assert.equal(chunked.status, 413)
+    assert.equal((await chunked.json()).error.code, 'REQUEST_TOO_LARGE')
   })
 
   it('answers unknown routes with 404 rather than a JSON-parse 400', async () => {

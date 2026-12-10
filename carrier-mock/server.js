@@ -38,37 +38,64 @@ function parseJson(request) {
   return new Promise((resolve, reject) => {
     const chunks = []
     let bytes = 0
-    let rejected = false
-    const tooLarge = () => {
-      rejected = true
-      // Discard the rest of the upload so the client can finish sending it
-      // while the 413 response is delivered. `data` is ignored once rejected.
-      // The response then closes the connection (see send).
-      request.resume()
+    let discardBytes = 0
+    let oversized = Number(request.headers['content-length']) > config.maximumRequestBytes
+    let settled = false
+    let drainTimer
+    const maxDiscardBytes = 1024 * 1024
+    const finishTooLarge = () => {
+      if (settled) return
+      settled = true
+      clearTimeout(drainTimer)
       reject(Object.assign(new Error('Request body is too large.'), { status: 413 }))
     }
-    if (Number(request.headers['content-length']) > config.maximumRequestBytes) {
-      tooLarge()
-      return
+    const markTooLarge = () => {
+      if (oversized) return
+      oversized = true
+      chunks.length = 0
+      // Give a normal upload time to finish so its 413 response does not race
+      // the client's final TCP packets. Bound the drain for slow or huge bodies.
+      drainTimer = setTimeout(finishTooLarge, 10_000)
+      request.resume()
     }
     request.on('data', (chunk) => {
-      if (rejected) return
+      if (settled) return
+      if (oversized) {
+        discardBytes += chunk.length
+        if (discardBytes > maxDiscardBytes) finishTooLarge()
+        return
+      }
       bytes += chunk.length
       if (bytes > config.maximumRequestBytes) {
-        tooLarge()
+        markTooLarge()
         return
       }
       chunks.push(chunk)
     })
     request.on('end', () => {
-      if (rejected) return
+      if (oversized) {
+        finishTooLarge()
+        return
+      }
+      if (settled) return
+      settled = true
       try {
         resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')))
       } catch {
         reject(Object.assign(new Error('Request body must contain valid JSON.'), { status: 400 }))
       }
     })
-    request.on('error', reject)
+    request.on('error', (error) => {
+      if (oversized) finishTooLarge()
+      else if (!settled) {
+        settled = true
+        reject(error)
+      }
+    })
+    if (oversized) {
+      drainTimer = setTimeout(finishTooLarge, 10_000)
+      request.resume()
+    }
   })
 }
 

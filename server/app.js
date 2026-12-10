@@ -26,10 +26,12 @@ export function createApp({
   authService,
   rateService,
   shipmentService,
+  trackingClient,
   clientOrigin = 'http://localhost:5173',
   userAdminApiKey = process.env.USER_ADMIN_API_KEY,
   carrierWebhookSecret,
   enqueueCarrierEvent,
+  enqueueTrackingEvent,
 }) {
   const app = express()
   const adminAuth = createAdminAuth(authService, userAdminApiKey)
@@ -40,7 +42,7 @@ export function createApp({
     response.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS')
     response.setHeader(
       'Access-Control-Allow-Headers',
-      'Content-Type, Idempotency-Key, Authorization, X-Carrier-Signature',
+      'Content-Type, Idempotency-Key, Authorization, X-Carrier-Signature, X-Correlation-ID',
     )
     response.setHeader('Vary', 'Origin')
     if (request.method === 'OPTIONS') return response.status(204).end()
@@ -74,12 +76,13 @@ export function createApp({
       orderService,
       rateService,
       shipmentService,
+      trackingClient,
       referenceService,
       userService,
       authenticate,
     }),
   )
-  app.use('/api/v1/webhooks', createWebhookRouter(shipmentService, webhookAuth, enqueueCarrierEvent))
+  app.use('/api/v1/webhooks', createWebhookRouter(shipmentService, webhookAuth, enqueueCarrierEvent ?? enqueueTrackingEvent))
   app.use(
     '/api/v1/sellers',
     createSellersRouter(referenceService, adminAuth, { userService, authService }),

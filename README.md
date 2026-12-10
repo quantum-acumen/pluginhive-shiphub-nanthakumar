@@ -13,13 +13,16 @@ ShipHub is a React/Vite seller and admin portal backed by a versioned Node.js AP
 ```sh
 test -f .env || cp .env.example .env
 # Set ADMIN_EMAIL, ADMIN_PASSWORD, USER_ADMIN_API_KEY, JWT_SECRET,
-# CARRIER_MOCK_API_KEY, CARRIER_WEBHOOK_SECRET, and CLIENT_ORIGIN in .env.
-# Generate each value with: node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"
+# CARRIER_MOCK_API_KEY, CARRIER_WEBHOOK_SECRET, INTERNAL_EVENT_SECRET,
+# AWS_REGION, TRACKING_QUEUE_URL, TRACKING_DLQ_URL, TRACKING_DOCUMENTS_BUCKET,
+# and CLIENT_ORIGIN in .env. Deploy the tracking-events template first and
+# copy the queue and bucket names from its outputs. Generate secrets with:
+# node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"
 chmod 600 .env
 docker compose up --build
 ```
 
-Open `http://localhost:4000` and sign in using `ADMIN_EMAIL` and `ADMIN_PASSWORD` from the local `.env`. The API bootstraps that Admin account on startup. Compose starts the API, mock carrier, MongoDB, and PostgreSQL on a private network. Only the API and mock-carrier ports are published; database files use named volumes and remain after containers restart or are recreated. `USER_ADMIN_API_KEY` remains available for administrative API clients, while the web app uses the Admin JWT.
+Open `http://localhost:4000` and sign in using `ADMIN_EMAIL` and `ADMIN_PASSWORD` from the local `.env`. The API bootstraps that Admin account on startup. Compose starts the Order API, Tracking Service, mock carrier, MongoDB, and separate Order and Tracking PostgreSQL databases. The tracking database and service ports are bound to loopback for local inspection; the services use private Compose networking. Database files use named volumes and remain after containers restart or are recreated. Set `TRACKING_DOCUMENTS_BUCKET` to the private S3 bucket created by the Iteration 7 infrastructure template. `USER_ADMIN_API_KEY` remains available for administrative API clients, while the web app uses the Admin JWT.
 
 ```sh
 docker compose logs -f api
@@ -39,11 +42,13 @@ npm ci
 npm ci --prefix client
 test -f .env || cp .env.example .env
 test -f client/.env || cp client/.env.example client/.env
-docker compose -f docker-compose.yml -f docker-compose.local.yml up -d mongo postgres
+docker compose -f docker-compose.yml -f docker-compose.local.yml up -d mongo postgres tracking-postgres
 npm run dev
 ```
 
-The API listens on `http://localhost:4000`; Vite runs on `http://localhost:5173` and proxies `/api/v1` to the API. `MONGODB_URI`, `DATABASE_URL`, `PORT`, `HOST`, `CLIENT_ORIGIN`, `JWT_SECRET`, `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `CARRIER_API_URL`, `CARRIER_MOCK_API_KEY`, and `CARRIER_WEBHOOK_SECRET` are read from the root `.env`. PostgreSQL tables are created idempotently at API startup.
+In a second terminal, run the Tracking Service with `npm run start:tracking`. It consumes the configured SQS queue, uses the isolated tracking database, and needs access to the private bucket named by `TRACKING_DOCUMENTS_BUCKET`. For AWS setup and additional environment values, see [the service boundary decision](./docs/iteration-7-service-boundary.md), [message contract](./docs/iteration-7-message-contract.md), and [trade-offs](./docs/iteration-7-tradeoffs.md).
+
+The API listens on `http://localhost:4000`; Vite runs on `http://localhost:5173` and proxies `/api/v1` to the API. The API reads `MONGODB_URI`, `DATABASE_URL`, `PORT`, `HOST`, `CLIENT_ORIGIN`, `JWT_SECRET`, `ADMIN_EMAIL`, `ADMIN_PASSWORD`, carrier settings, and `INTERNAL_EVENT_SECRET` from the root `.env`. Generate a 32-byte internal secret even for local API runs because the private callback listener uses it. PostgreSQL tables are created idempotently at API startup.
 
 The local override publishes MongoDB and PostgreSQL only on loopback (`27018` and `5433`) so the host-run API can reach them. The normal `docker compose up --build` setup does not publish database ports. Keep the password in `DATABASE_URL` synchronized with `POSTGRES_PASSWORD`. PostgreSQL only applies `POSTGRES_PASSWORD` when its data volume is initialized; changing it later does not change the stored role password. To apply a new password to an existing local Compose database, run:
 
@@ -63,15 +68,29 @@ The client uses a common email/password login. Admins see all orders and can cre
 
 Then update the password in `DATABASE_URL` in `.env` to the same value and restart the API.
 
+## Browser user flow
+
+Use the Docker Compose setup above, or start the API, frontend, databases, and carrier mock locally. With the local setup, open `http://localhost:5173`; with Docker Compose, open `http://localhost:4000`. The Admin credentials come from `ADMIN_EMAIL` and `ADMIN_PASSWORD` in `.env`.
+
+1. Sign in as Admin. The Admin account is created automatically when the API starts.
+2. Open **Sellers**, create a seller account with a name, email, business address, and temporary password, then return to **Orders**. The seller can now sign in with that email and password.
+3. As Admin, choose **Create order**, select the active seller, enter the customer, origin, destination, shipment and delivery dates, package count, and weight, then submit. Or sign out, sign in as the seller, and create an order there; seller-created orders are assigned to that seller automatically.
+4. Open an order to view its details. As the assigned seller, enter package dimensions, choose **Compare rates**, select a carrier service, and generate the shipping label. Create the manifest when the label is ready.
+5. Record fulfilment milestones with **Mark picked up**, **Mark in transit**, and the applicable delivery action, or let the carrier webhook update tracking. Use **Refresh tracking** to reload shipment details. Live order updates appear while connected.
+6. Use **Sign out** to switch roles. Admins can view and manage all orders and seller accounts; sellers only see and fulfil orders assigned to their account.
+
+The mock carrier is started with the stack and is required for rate comparison and label creation. The existing [manual API flow](#seller-authentication-and-shipping) documents how to exercise the same seller and carrier journey with `curl`.
+
 ## Tests and CI
 
-The project uses Jest for API/service tests, Node's test runner for the carrier simulator, and Supertest for HTTP boundaries. Unit tests cover order validation/idempotency, rate selection, shipment transitions, and webhook behavior. API tests cover authentication, authorization, invalid requests, and error responses. The shipping E2E test starts the actual carrier mock process and uses isolated in-memory ShipHub repositories to verify order creation → quote retrieval → rate selection → label generation → signed tracking. It also covers invalid input and a simulated carrier outage. Database integration tests run against dedicated test databases; they verify MongoDB persistence through the order API, shipment event duplicate handling, and PostgreSQL seller/carrier reads and writes.
+The project uses Jest for API/service tests, Node's test runner for the carrier simulator, and Supertest for HTTP boundaries. Unit tests cover order validation/idempotency, rate selection, shipment transitions, and webhook behavior. API tests cover authentication, authorization, invalid requests, and error responses. The shipping E2E test starts the actual carrier mock process and uses isolated in-memory ShipHub repositories to verify order creation → quote retrieval → rate selection → label generation → signed tracking. The Tracking Service integration test sends a versioned event through the private Order Service HTTP callback, simulates a downstream outage and retry, and checks correlation IDs in both services' logs. It uses in-memory database and S3 adapters; real AWS SQS/S3 and database integration tests require the configured sandbox. Database integration tests run against dedicated test databases and verify MongoDB persistence and PostgreSQL seller/carrier operations.
 
 ```sh
 npm ci
 npm run lint
 npm run build
 npm test
+npm run test:tracking-integration
 npm run test:carrier
 ```
 
@@ -86,7 +105,7 @@ DATABASE_URL="$TEST_DATABASE_URL" npm run validate:migrations
 npm test
 ```
 
-`npm run test:e2e` runs only the shipping workflow. `npm run test:api` runs only the order API suite. `.github/workflows/ci.yml` runs lint, frontend build, PostgreSQL schema validation, Jest (including the database tests), and carrier simulator tests for pushes and pull requests. CI uses disposable MongoDB and PostgreSQL services and test-only credentials.
+`npm run test:e2e` runs only the shipping workflow. `npm run test:api` runs only the order API suite. `npm run test:tracking-integration` runs the cross-service callback and retry check. `.github/workflows/ci.yml` runs lint, frontend build, PostgreSQL schema validation, Jest (including the database tests), and carrier simulator tests for pushes and pull requests. CI uses disposable MongoDB and PostgreSQL services and test-only credentials.
 
 PostgreSQL currently uses the idempotent `server/db/postgres-schema.sql` baseline during startup rather than versioned migration files. `npm run validate:migrations` applies it inside a transaction, verifies rollback leaves no tables, then applies it twice and checks the UUID foreign-key type. CI runs this against its disposable PostgreSQL database. For a future versioned migration, add explicit forward and down scripts and test both against a fresh disposable database before deployment; back up persistent data before applying any destructive down migration.
 
@@ -374,11 +393,11 @@ Compose is the recommended setup because the API expects both databases. To buil
 docker build -t shiphub-api .
 ```
 
-The image includes the production API dependencies and built frontend, but no database or `.env` file. Configure `MONGODB_URI` and `DATABASE_URL` to reachable database hosts when running it independently.
+The image includes the Order API and Tracking Service runtimes, production dependencies, and built frontend, but no database or `.env` file. Configure the service database URLs, SQS queue, AWS region, and private document bucket when running it independently.
 
 ## Tracking events and live updates
 
-Iteration 6 adds an SQS tracking-event worker, a dead-letter queue, per-carrier failure handling, and seller-scoped Socket.IO updates. AWS resources, IAM scope, environment variables, retry/recovery instructions and the event flow are documented in [docs/iteration-6-architecture.md](docs/iteration-6-architecture.md). The AWS queues and task roles must be deployed in the provided sandbox; they are not created by Docker Compose.
+Iteration 7 splits tracking event processing and document storage from the Order API. The service boundary, versioned messages, private S3 storage, IAM resources, trade-offs, and cross-service failure test are documented in the [decision record](docs/iteration-7-service-boundary.md), [message contract](docs/iteration-7-message-contract.md), and [trade-offs](docs/iteration-7-tradeoffs.md). Iteration 6's SQS and Socket.IO background is in [docs/iteration-6-architecture.md](docs/iteration-6-architecture.md). Deploy the queue, roles, and private bucket from `infra/aws/tracking-events.yml`; Docker Compose does not create AWS resources.
 
 ## Frontend structure and configuration
 

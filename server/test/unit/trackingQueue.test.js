@@ -8,8 +8,15 @@ test('tracking webhook producer queues the validated envelope without processing
     region: 'us-east-1',
     client: { send: async (value) => { command = value; return { MessageId: 'sqs-message-1' } } },
   })
-  const event = { eventId: 'event-1', trackingNumber: 'TRK-1', eventType: 'IN_TRANSIT' }
+  const event = { eventId: 'event-1', trackingNumber: 'TRK-1', eventType: 'IN_TRANSIT', occurredAt: '2026-12-10T00:00:00.000Z' }
   await expect(queue.enqueue(event, 'swiftship', 'correlation-1')).resolves.toEqual({ messageId: 'sqs-message-1' })
   expect(command).toBeInstanceOf(SendMessageCommand)
-  expect(JSON.parse(command.input.MessageBody)).toEqual({ event, carrierCode: 'swiftship', correlationId: 'correlation-1' })
+  expect(JSON.parse(command.input.MessageBody)).toEqual({
+    type: 'carrier.tracking-received',
+    version: 1,
+    eventId: 'carrier:event-1',
+    occurredAt: event.occurredAt,
+    correlationId: 'correlation-1',
+    payload: { event, carrierCode: 'swiftship' },
+  })
 })

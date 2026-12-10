@@ -18,6 +18,7 @@ import * as orderService from './services/orderService.js'
 import { loadConfig } from './config.js'
 import { configureLogger, logger } from './logger.js'
 import { createTrackingQueue } from './queue/trackingQueue.js'
+import { createTrackingClient } from './services/trackingClient.js'
 import { attachSocketServer, emitShipmentStatus } from './realtime.js'
 
 export async function startServer() {
@@ -85,25 +86,37 @@ export async function startServer() {
     secret: config.jwtSecret,
   })
   const internalEventPublisher = (payload) => emitShipmentStatus(io, payload)
+  const trackingQueue = config.trackingQueueUrl
+    ? createTrackingQueue({ queueUrl: config.trackingQueueUrl, region: config.awsRegion })
+    : undefined
+  const shipmentService = createShipmentService({
+    orderService,
+    carrierClient,
+    publishTrackingEvent: trackingQueue?.enqueueEvent,
+  })
+  const trackingClient = createTrackingClient({
+    baseUrl: config.trackingServiceInternalUrl,
+    internalSecret: config.internalEventSecret,
+  })
   const app = createApp({
     orderService,
     referenceService,
     userService,
     authService,
     rateService: createRateService({ orderService, carrierClient }),
-    shipmentService: createShipmentService({ orderService, carrierClient }),
+    shipmentService,
+    trackingClient,
     clientOrigin: config.clientOrigin,
     userAdminApiKey: config.userAdminApiKey,
     carrierWebhookSecret: config.carrierWebhookSecret,
-    enqueueCarrierEvent: config.trackingQueueUrl
-      ? createTrackingQueue({ queueUrl: config.trackingQueueUrl, region: config.awsRegion }).enqueue
-      : undefined,
+    enqueueCarrierEvent: trackingQueue?.enqueue,
   })
   const server = createServer(app)
   const io = attachSocketServer(server, { clientOrigin: config.clientOrigin, authService })
   const internalServer = createServer(createInternalEventsApp({
     internalEventSecret: config.internalEventSecret,
     publishShipmentUpdate: internalEventPublisher,
+    processCarrierEvent: (event, carrierCode) => shipmentService.processCarrierEvent(event, carrierCode),
   }))
   const listen = (target, host, port) => new Promise((resolve, reject) => {
     const onError = (error) => reject(error)
