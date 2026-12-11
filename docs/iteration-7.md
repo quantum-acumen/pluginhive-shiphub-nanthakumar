@@ -1,4 +1,4 @@
-# Iteration 7 service boundary decision
+# Iteration 7 Tracking Service
 
 ## Decision
 
@@ -20,7 +20,7 @@ The Tracking Service consumes versioned events from SQS, owns its PostgreSQL eve
 
 The Order Service publishes messages to the tracking SQS queue. The Tracking Service long-polls that queue, stores a message as processing, performs the event-specific action, records completion, and only then deletes the message. Carrier tracking events are applied through the Order Service's private authenticated callback. Label/manifest events are written to S3 and indexed in the Tracking Service database. A seller asks the Order Service for a document link; after checking ownership, the Order Service asks the Tracking Service to create a short-lived presigned URL.
 
-Every message has `type`, `version`, `eventId`, `occurredAt`, `correlationId`, and `payload`. Current message types are `carrier.tracking-received` v1, `shipment.label-created` v1, and `shipment.manifest-created` v1. See [the contract](iteration-7-message-contract.md).
+Every message has `type`, `version`, `eventId`, `occurredAt`, `correlationId`, and `payload`. Current message types are `carrier.tracking-received` v1, `shipment.label-created` v1, and `shipment.manifest-created` v1. See [the contract](#tracking-message-contract).
 
 The Order Service takes an incoming `X-Correlation-ID` when valid or generates a UUID. It includes that ID in the SQS envelope and logs. The Tracking Service logs it on receipt and processing, and forwards it to the Order Service callback.
 
@@ -63,3 +63,51 @@ For host-run development, start MongoDB, the Order PostgreSQL database, and `tra
 | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN` | Local development only | Optional AWS SDK credentials. Prefer IAM task roles in AWS. |
 
 The mock carrier currently returns structured label metadata rather than a PDF. The Tracking Service stores that label metadata and manifest metadata as private JSON objects; real printable carrier files can replace those payloads without changing the ownership or event flow.
+
+## Tracking message contract
+
+Messages are UTF-8 JSON in the `shiphub-tracking-event` SQS queue. Consumers must reject unknown versions and leave malformed messages for bounded DLQ redrive. SQS standard queues are at-least-once and do not guarantee order; consumers must be idempotent by `eventId`.
+
+### Envelope v1
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `type` | string | Event name from the table below. |
+| `version` | integer | Contract version, currently `1`. |
+| `eventId` | string | Stable unique identifier for this logical event. |
+| `occurredAt` | RFC 3339 string | Event creation time in UTC. |
+| `correlationId` | string | Request/workflow ID propagated across the Order and Tracking services. |
+| `payload` | object | Event-specific data. |
+
+### Event types
+
+| Name | Payload fields |
+| --- | --- |
+| `carrier.tracking-received` v1 | `carrierCode`, `event` (`eventId`, `trackingNumber`, `eventType`, `occurredAt`, optional `message`) |
+| `shipment.label-created` v1 | `orderId`, `sellerId`, `shipmentId`, `labelReference`, `label` (JSON artifact content) |
+| `shipment.manifest-created` v1 | `orderId`, `sellerId`, `shipmentId`, `manifestReference`, `manifestCreatedAt`, `manifest` (JSON artifact content) |
+
+### Processing rules
+
+- The Order Service generates a correlation ID if the request has no usable `X-Correlation-ID` and carries it unchanged in the envelope.
+- The Tracking Service records `eventId` uniquely before acknowledging work. Replays return the prior result and do not create another object.
+- Carrier events are passed to the Order Service private callback with the same correlation ID. The Order Service validates transitions and remains the status authority.
+- Label and manifest payloads are stored as private JSON objects. S3 object keys are deterministic per shipment and document type. Signed URLs are short-lived and are issued only after Order Service ownership checks.
+- A queue message is deleted only after its database and required S3/callback work succeeds. Temporary failures are retried by SQS and eventually sent to the DLQ.
+
+## Distributed-system trade-offs
+
+| Trade-off | ShipHub impact | Handling |
+| --- | --- | --- |
+| Eventual consistency | A webhook can be accepted before the Tracking Service updates the Order Service projection. | The API returns `202` only after SQS accepts the event. The seller UI refreshes after socket updates and can manually refresh tracking. |
+| Partial availability | Orders and sign-in can remain available while tracking processing is down, but tracking and document links may lag. | Independent `/health` endpoints, queue backlog alarms/inspection, retries, and a DLQ make the failure visible and recoverable. |
+| At-least-once delivery | A message may be processed more than once after a timeout or crash. | Stable event IDs, a unique tracking-ledger constraint, deterministic S3 keys, and idempotent Order Service updates prevent duplicate effects. |
+| Added latency | Webhook work now includes queue delivery and an internal callback; document links need a service-to-service request. | Webhooks acknowledge after enqueue only. The document-link call is bounded by timeout, and signed URLs are short-lived. |
+| More operational work | There are more deployments, credentials, health checks, logs, and a database to monitor. | Compose defines the service and its database; AWS roles grant only queue/S3 access; correlation IDs and health checks support diagnosis. |
+| Split data ownership | The Order Service has a shipment status projection while the Tracking Service owns the event ledger and document index. | Treat the Order Service projection as authoritative for user-visible order status. Reconcile from the ledger/queue during incident recovery; do not write statuses directly from the browser. |
+| Cross-service failure during callbacks | Tracking may record an event before an Order Service callback succeeds. | Keep the SQS message undeleted until callback success. A retry sees the ledger row in a retryable state and resumes processing. |
+| S3 availability or signing failure | Labels/manifests may be generated by the carrier while document upload or URL signing fails. | Keep the queue message retryable, make uploads idempotent, and return a safe retryable error for signed-link requests. |
+
+### Debugging record
+
+The cross-service integration test makes the Order Service callback return `503`, verifies the Tracking Service records a retryable failure and does not mark the event complete, then restores the callback and replays the same message. The event reaches the Order Service on retry, and both services log the same correlation ID. The root cause is a temporary downstream outage; retaining the SQS message and retrying prevents event loss. Run it with `npm run test:tracking-integration`.
