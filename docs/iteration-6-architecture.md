@@ -1,6 +1,6 @@
 # Iteration 6: event-driven ShipHub
 
-This document records the original Iteration 6 worker design. Iteration 7 replaces that worker with the independently deployed Tracking Service; see [the current service boundary](iteration-7-service-boundary.md), [message contract](iteration-7-message-contract.md), and [trade-offs](iteration-7-tradeoffs.md) before using current run instructions.
+This document records the original Iteration 6 worker design. Iteration 7 replaces that worker with the independently deployed Tracking Service; see [the Iteration 7 documentation](iteration-7.md) before using current run instructions.
 
 ## Architecture
 
@@ -78,7 +78,7 @@ Set the following values in the existing uncommitted `.env` file. Never put AWS 
 
 Deploy `infra/aws/tracking-events.yml` in the sandbox region to create the queue, DLQ and separate ECS API/worker task roles. Its `MaximumReceiveCount` parameter defaults to five. Use the outputs for the queue URLs and task role ARNs. The template grants no wildcard actions or resources. Verify least privilege by using the API role to send a message, then confirming `aws sqs purge-queue --queue-url "$TRACKING_QUEUE_URL"` is denied. Do not attach administrator or SQS full-access policies.
 
-For the Iteration 6 layout, the worker ran as `tracking-worker`. The current Compose service is `tracking-service`; stop it with `docker compose stop tracking-service`, send signed carrier events, inspect the queue backlog, and restart it with `docker compose start tracking-service`. Current service startup and environment configuration are documented in [Iteration 7](iteration-7-service-boundary.md). The CI cross-service integration uses an in-memory database/document store and local HTTP callback; unit tests mock the SQS client.
+For the Iteration 6 layout, the worker ran as `tracking-worker`. The current Compose service is `tracking-service`; stop it with `docker compose stop tracking-service`, send signed carrier events, inspect the queue backlog, and restart it with `docker compose start tracking-service`. Current service startup and environment configuration are documented in [Iteration 7](iteration-7.md#run-and-configure). The CI cross-service integration uses an in-memory database/document store and local HTTP callback; unit tests mock the SQS client.
 
 ## Socket event
 

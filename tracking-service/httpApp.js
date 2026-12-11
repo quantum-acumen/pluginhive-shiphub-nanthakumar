@@ -1,17 +1,37 @@
 import { timingSafeEqual } from 'node:crypto'
 import express from 'express'
+import { renderMetrics, recordHttpError, recordHttpRequest } from '../observability/metrics.js'
+import { httpTracingMiddleware } from '../observability/tracing.js'
 
-export function createTrackingHttpApp({ database, documentStore, internalSecret, signedUrlSeconds = 300 }) {
+export function createTrackingHttpApp({ database, documentStore, internalSecret, signedUrlSeconds = 300, checkQueue }) {
   const app = express()
   app.disable('x-powered-by')
-  app.get('/health', async (_request, response) => {
+  app.use(httpTracingMiddleware('tracking-service'))
+  app.use((request, response, next) => {
+    response.once('finish', () => {
+      if (response.statusCode >= 400) recordHttpError('tracking-service', request.method, response.statusCode)
+      recordHttpRequest('tracking-service', request.method, response.statusCode)
+    })
+    next()
+  })
+  app.get('/health/live', (_request, response) => response.json({ status: 'ok', service: 'tracking-service', check: 'liveness' }))
+  app.get('/health/ready', async (_request, response) => {
+    const dependencies = { postgres: 'unhealthy', sqs: checkQueue ? 'unhealthy' : 'unknown' }
     try {
       await database.pool.query('SELECT 1')
-      response.json({ status: 'ok', service: 'tracking-service' })
+      dependencies.postgres = 'ok'
+      await checkQueue?.()
+      if (checkQueue) dependencies.sqs = 'ok'
+      response.json({ status: 'ok', service: 'tracking-service', check: 'readiness', dependencies })
     } catch {
-      response.status(503).json({ status: 'unhealthy', service: 'tracking-service' })
+      response.status(503).json({ status: 'unhealthy', service: 'tracking-service', check: 'readiness', dependencies })
     }
   })
+  app.get('/health', async (_request, response) => {
+    try { await database.pool.query('SELECT 1'); response.json({ status: 'ok', service: 'tracking-service', check: 'readiness' }) }
+    catch { response.status(503).json({ status: 'unhealthy', service: 'tracking-service', check: 'readiness' }) }
+  })
+  app.get('/metrics', (_request, response) => response.type('text/plain; version=0.0.4; charset=utf-8').send(renderMetrics()))
   app.get('/internal/documents/:orderId/:type', async (request, response) => {
     const supplied = Buffer.from(request.get('X-ShipHub-Internal-Event') ?? '')
     const expected = Buffer.from(internalSecret)

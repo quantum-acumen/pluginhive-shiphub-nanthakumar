@@ -33,7 +33,7 @@ export function createWebhookRouter(
         ) {
           throw new HttpError(400, 'INVALID_CARRIER_EVENT', 'Carrier tracking event is invalid.')
         }
-        const correlationId = request.get('X-Correlation-ID')
+        const correlationId = request.correlationId ?? request.get('X-Correlation-ID')
         const safeCorrelationId = typeof correlationId === 'string' && /^[a-zA-Z0-9._:-]{1,128}$/.test(correlationId)
           ? correlationId
           : randomUUID()
@@ -45,28 +45,26 @@ export function createWebhookRouter(
             safeCorrelationId,
           )
         } catch (error) {
-          logger.error(JSON.stringify({
-            service: 'carrier-webhook',
+          logger.error('Carrier webhook could not be queued', {
             outcome: 'queue_failed',
             eventId: event.eventId,
             carrierCode: request.params.carrierCode,
             correlationId: safeCorrelationId ?? null,
             errorCode: error?.name ?? 'SQS_SEND_FAILED',
-          }))
+          })
           throw new HttpError(
             503,
             'TRACKING_QUEUE_UNAVAILABLE',
             'The tracking event could not be queued. The carrier should retry.',
           )
         }
-        logger.info(JSON.stringify({
-          service: 'carrier-webhook',
+        logger.info('Carrier webhook queued', {
           outcome: 'queued',
           eventId: event.eventId,
           carrierCode: request.params.carrierCode,
           sqsMessageId: queued.messageId ?? null,
           correlationId: safeCorrelationId ?? null,
-        }))
+        })
         response.status(202).json({ accepted: true, eventId: event.eventId, messageId: queued.messageId })
         return
       }

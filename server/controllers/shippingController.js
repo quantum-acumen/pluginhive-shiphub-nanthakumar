@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { HttpError } from '../errors.js'
 
 function correlationId(request) {
+  if (request.correlationId) return request.correlationId
   const incoming = request.get('X-Correlation-ID')
   return typeof incoming === 'string' && /^[a-zA-Z0-9._:-]{1,128}$/.test(incoming)
     ? incoming
@@ -48,6 +49,10 @@ export function createShippingController(rateService, shipmentService, trackingC
       if (!trackingClient) {
         response.status(503).json({ error: { code: 'TRACKING_SERVICE_UNAVAILABLE', message: 'Shipment documents are temporarily unavailable.' } })
         return
+      }
+      if (request.query.format === 'preview') {
+        response.set('Cache-Control', 'private, no-store')
+        return response.json(await trackingClient.getDocument(id, type))
       }
       response.json(await trackingClient.getDocumentUrl(id, type))
     }),

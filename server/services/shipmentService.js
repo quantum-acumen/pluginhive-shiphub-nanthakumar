@@ -16,9 +16,9 @@ export function createShipmentService({
     if (!publishTrackingEvent) return
     try {
       await publishTrackingEvent(message)
-      logger.info(JSON.stringify({ service: 'order-service', outcome: 'tracking_event_published', eventId: message.eventId, correlationId: message.correlationId ?? null }))
+      logger.info('Tracking event published', { outcome: 'tracking_event_published', eventId: message.eventId, correlationId: message.correlationId ?? null })
     } catch (error) {
-      logger.error(JSON.stringify({ service: 'order-service', outcome: 'tracking_event_publish_failed', eventId: message.eventId, correlationId: message.correlationId ?? null, error: error.message }))
+      logger.error('Tracking event publish failed', { outcome: 'tracking_event_publish_failed', eventId: message.eventId, correlationId: message.correlationId ?? null, error })
       throw new HttpError(503, 'TRACKING_QUEUE_UNAVAILABLE', 'Shipment was saved, but its tracking document event could not be queued. Retry the request.')
     }
   }

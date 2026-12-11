@@ -1,0 +1,16 @@
+groups:
+  - name: shiphub
+    rules:
+      - alert: ShipHubServiceDown
+        expr: up{job=~"order-service|tracking-service"} == 0
+        for: 1m
+        annotations:
+          summary: '{{ $labels.job }} metrics endpoint is unreachable'
+          description: 'Prometheus could not scrape {{ $labels.instance }} for at least one minute.'
+
+      - alert: ShipHubTrackingQueueBacklog
+        expr: max by (queue) (shiphub_sqs_queue_messages{queue="main",state="visible"}) >= 100
+        for: 5m
+        annotations:
+          summary: 'ShipHub tracking queue is backed up'
+          description: 'The main queue has had at least 100 visible messages for five minutes.'

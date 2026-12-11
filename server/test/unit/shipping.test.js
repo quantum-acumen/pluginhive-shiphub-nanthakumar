@@ -132,6 +132,32 @@ test('carrier rate service selects only a current quote for the seller order', a
   )
 })
 
+test('rate shopping serves repeated complete quotes from cache and falls back when Redis fails', async () => {
+  const rate = calculateRates(input)[0]
+  const values = new Map()
+  const cache = {
+    available: true,
+    get: jest.fn(async (key) => values.get(key) ?? null),
+    set: jest.fn(async (key, value) => values.set(key, value)),
+  }
+  const carrierClient = { getRates: jest.fn(async () => [rate]) }
+  const service = createRateService({
+    orderService: { getOrder: async () => order },
+    carrierClient,
+    cache,
+  })
+
+  await expect(service.getRates(order.id, dimensions, sellerId)).resolves.toEqual([rate])
+  await expect(service.getRates(order.id, dimensions, sellerId)).resolves.toEqual([rate])
+  expect(carrierClient.getRates).toHaveBeenCalledTimes(1)
+  expect(cache.get).toHaveBeenCalledTimes(2)
+
+  cache.get.mockRejectedValueOnce(new Error('Redis stopped'))
+  values.clear()
+  await expect(service.getRates(order.id, dimensions, sellerId)).resolves.toEqual([rate])
+  expect(carrierClient.getRates).toHaveBeenCalledTimes(2)
+})
+
 test('carrier rate service returns partial rates and identifies the unavailable carrier', async () => {
   const rates = calculateRates(input)
   const orderService = { getOrder: jest.fn(async () => order) }

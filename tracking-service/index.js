@@ -1,9 +1,12 @@
 import { createServer } from 'node:http'
-import { DeleteMessageCommand, ReceiveMessageCommand, SQSClient } from '@aws-sdk/client-sqs'
+import { DeleteMessageCommand, GetQueueAttributesCommand, ReceiveMessageCommand, SQSClient } from '@aws-sdk/client-sqs'
 import { createTrackingDatabase } from './db.js'
 import { createDocumentStore } from './s3.js'
 import { createTrackingProcessor } from './processor.js'
 import { createTrackingHttpApp } from './httpApp.js'
+import { createStructuredLogger } from '../observability/logger.js'
+import { startTracing, stopTracing, extractTrace, startSpan } from '../observability/tracing.js'
+import { setQueueDepth } from '../observability/metrics.js'
 
 const required = (name) => {
   const value = process.env[name]?.trim()
@@ -15,6 +18,7 @@ const port = Number(process.env.TRACKING_SERVICE_PORT ?? 4008)
 const host = process.env.TRACKING_SERVICE_HOST ?? '0.0.0.0'
 const region = required('AWS_REGION')
 const queueUrl = required('TRACKING_QUEUE_URL')
+const dlqUrl = process.env.TRACKING_DLQ_URL?.trim()
 const internalSecret = required('INTERNAL_EVENT_SECRET')
 const internalUrl = required('ORDER_SERVICE_INTERNAL_URL')
 const db = createTrackingDatabase({
@@ -30,27 +34,56 @@ const documents = createDocumentStore({
   signedUrlSeconds: Number(process.env.TRACKING_SIGNED_URL_SECONDS ?? 300),
 })
 const sqs = new SQSClient({ region })
+const logger = createStructuredLogger('tracking-service')
+db.pool.on('error', (error) => {
+  logger.warn('Tracking PostgreSQL connection closed', {
+    outcome: 'database_connection_error',
+    code: error.code ?? error.name,
+  })
+})
+
+async function refreshQueueDepth(queue, url) {
+  try {
+    const { Attributes } = await sqs.send(new GetQueueAttributesCommand({
+      QueueUrl: url,
+      AttributeNames: ['ApproximateNumberOfMessages', 'ApproximateNumberOfMessagesNotVisible'],
+    }), { abortSignal: AbortSignal.timeout(2000) })
+    setQueueDepth(
+      queue,
+      Number(Attributes?.ApproximateNumberOfMessages ?? 0),
+      Number(Attributes?.ApproximateNumberOfMessagesNotVisible ?? 0),
+    )
+  } catch (error) {
+    logger.warn('Could not refresh tracking queue metrics', {
+      outcome: 'queue_metrics_failed',
+      queue,
+      code: error.name,
+    })
+  }
+}
 
 async function main() {
+  await startTracing('tracking-service')
   await db.initialize()
   const app = createTrackingHttpApp({
     database: db,
     documentStore: documents,
     internalSecret,
     signedUrlSeconds: Number(process.env.TRACKING_SIGNED_URL_SECONDS ?? 300),
+    checkQueue: async () => sqs.send(new GetQueueAttributesCommand({ QueueUrl: queueUrl, AttributeNames: ['QueueArn'] })),
   })
   const server = createServer(app)
   await new Promise((resolve, reject) => {
     server.once('error', reject)
     server.listen(port, host, resolve)
   })
-  console.info(JSON.stringify({ service: 'tracking-service', outcome: 'started', host, port }))
+  logger.info('Tracking Service started', { host, port, outcome: 'started' })
   const processor = createTrackingProcessor({
     database: db,
     documentStore: documents,
     orderServiceInternalUrl: internalUrl,
     internalSecret,
-    logger: console,
+    logger,
   })
   let stopping = false
   const stop = () => { stopping = true }
@@ -67,36 +100,43 @@ async function main() {
         AttributeNames: ['ApproximateReceiveCount'],
       }))
     } catch (error) {
-      console.error(JSON.stringify({ service: 'tracking-service', outcome: 'receive_failed', error: error.message }))
+      logger.error('Failed to receive tracking messages', { outcome: 'receive_failed', error })
       await new Promise((resolve) => setTimeout(resolve, 3000))
       continue
     }
-    await Promise.all((batch.Messages ?? []).map(async (message) => {
+    const queueMetrics = [refreshQueueDepth('main', queueUrl)]
+    if (dlqUrl) queueMetrics.push(refreshQueueDepth('dlq', dlqUrl))
+    const processing = (batch.Messages ?? []).map(async (message) => {
       let envelope
       try {
         envelope = JSON.parse(message.Body ?? '')
-        await processor.process(envelope)
+        const parent = envelope?.traceContext ? extractTrace(envelope.traceContext) : undefined
+        if (parent) {
+          const { context } = await import('@opentelemetry/api')
+          await context.with(parent, () => startSpan('tracking.process', () => processor.process(envelope), { 'messaging.system': 'aws.sqs', 'messaging.operation': 'process' }))
+        } else await startSpan('tracking.process', () => processor.process(envelope), { 'messaging.system': 'aws.sqs', 'messaging.operation': 'process' })
         await sqs.send(new DeleteMessageCommand({ QueueUrl: queueUrl, ReceiptHandle: message.ReceiptHandle }))
       } catch (error) {
-        console.error(JSON.stringify({
-          service: 'tracking-service',
+        logger.error('Tracking message processing failed', {
           outcome: 'message_retry',
           sqsMessageId: message.MessageId ?? null,
           eventId: envelope?.eventId ?? null,
           correlationId: envelope?.correlationId ?? null,
-          error: error.message,
-        }))
+          error,
+        })
       }
-    }))
+    })
+    await Promise.all([...queueMetrics, ...processing])
   }
   await new Promise((resolve) => server.close(resolve))
 }
 
 main().catch((error) => {
-  console.error(JSON.stringify({ service: 'tracking-service', outcome: 'startup_failed', error: error.message }))
+  logger.error('Tracking Service failed to start', { outcome: 'startup_failed', error })
   process.exitCode = 1
 }).finally(async () => {
   sqs.destroy()
   documents.destroy()
   await db.pool.end()
+  await stopTracing()
 })

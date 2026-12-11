@@ -1,0 +1,71 @@
+{
+  "uid": "shiphub-overview",
+  "title": "ShipHub Overview",
+  "schemaVersion": 41,
+  "refresh": "30s",
+  "time": { "from": "now-1h", "to": "now" },
+  "panels": [
+    {
+      "id": 1,
+      "title": "Orders created per minute",
+      "type": "timeseries",
+      "gridPos": { "x": 0, "y": 0, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "shiphub-prometheus" },
+      "fieldConfig": { "defaults": { "min": 0 }, "overrides": [] },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "60 * sum(rate(shiphub_order_creations_total{job=\"order-service\"}[5m]))",
+          "legendFormat": "Orders per minute"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "title": "Carrier webhook processing time (p95)",
+      "description": "Time from SQS publication to successful processing, including queue wait.",
+      "type": "timeseries",
+      "gridPos": { "x": 12, "y": 0, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "shiphub-prometheus" },
+      "fieldConfig": { "defaults": { "unit": "s", "min": 0 }, "overrides": [] },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(shiphub_carrier_webhook_processing_duration_seconds_bucket{job=\"tracking-service\"}[5m])))",
+          "legendFormat": "p95"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "title": "HTTP error rate by service",
+      "description": "Percentage of requests returning HTTP 400 or higher over the last five minutes.",
+      "type": "timeseries",
+      "gridPos": { "x": 0, "y": 8, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "shiphub-prometheus" },
+      "fieldConfig": { "defaults": { "unit": "percentunit", "min": 0, "max": 1 }, "overrides": [] },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "(sum by (service) (rate(shiphub_http_errors_total[5m])) or 0 * sum by (service) (rate(shiphub_http_requests_total[5m]))) / sum by (service) (rate(shiphub_http_requests_total[5m]))",
+          "legendFormat": "{{service}}"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "title": "SQS queue depth",
+      "type": "timeseries",
+      "gridPos": { "x": 12, "y": 8, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "shiphub-prometheus" },
+      "fieldConfig": { "defaults": { "min": 0, "decimals": 0 }, "overrides": [] },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max by (queue, state) (shiphub_sqs_queue_messages{job=\"tracking-service\"}) or max by (queue, state) (shiphub_sqs_queue_messages{job=\"order-service\"})",
+          "legendFormat": "{{queue}} / {{state}}"
+        }
+      ]
+    }
+  ]
+}

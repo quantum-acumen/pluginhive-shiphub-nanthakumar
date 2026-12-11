@@ -46,7 +46,7 @@ docker compose -f docker-compose.yml -f docker-compose.local.yml up -d mongo pos
 npm run dev
 ```
 
-In a second terminal, run the Tracking Service with `npm run start:tracking`. It consumes the configured SQS queue, uses the isolated tracking database, and needs access to the private bucket named by `TRACKING_DOCUMENTS_BUCKET`. For AWS setup and additional environment values, see [the service boundary decision](./docs/iteration-7-service-boundary.md), [message contract](./docs/iteration-7-message-contract.md), and [trade-offs](./docs/iteration-7-tradeoffs.md).
+In a second terminal, run the Tracking Service with `npm run start:tracking`. It consumes the configured SQS queue, uses the isolated tracking database, and needs access to the private bucket named by `TRACKING_DOCUMENTS_BUCKET`. For AWS setup and additional environment values, see [the Iteration 7 documentation](./docs/iteration-7.md#run-and-configure).
 
 The API listens on `http://localhost:4000`; Vite runs on `http://localhost:5173` and proxies `/api/v1` to the API. The API reads `MONGODB_URI`, `DATABASE_URL`, `PORT`, `HOST`, `CLIENT_ORIGIN`, `JWT_SECRET`, `ADMIN_EMAIL`, `ADMIN_PASSWORD`, carrier settings, and `INTERNAL_EVENT_SECRET` from the root `.env`. Generate a 32-byte internal secret even for local API runs because the private callback listener uses it. PostgreSQL tables are created idempotently at API startup.
 
@@ -397,7 +397,9 @@ The image includes the Order API and Tracking Service runtimes, production depen
 
 ## Tracking events and live updates
 
-Iteration 7 splits tracking event processing and document storage from the Order API. The service boundary, versioned messages, private S3 storage, IAM resources, trade-offs, and cross-service failure test are documented in the [decision record](docs/iteration-7-service-boundary.md), [message contract](docs/iteration-7-message-contract.md), and [trade-offs](docs/iteration-7-tradeoffs.md). Iteration 6's SQS and Socket.IO background is in [docs/iteration-6-architecture.md](docs/iteration-6-architecture.md). Deploy the queue, roles, and private bucket from `infra/aws/tracking-events.yml`; Docker Compose does not create AWS resources.
+Iteration 7 splits tracking event processing and document storage from the Order API. The service boundary, versioned messages, private S3 storage, IAM resources, trade-offs, and cross-service failure test are documented in the [Iteration 7 documentation](docs/iteration-7.md). Iteration 6's SQS and Socket.IO background is in [docs/iteration-6-architecture.md](docs/iteration-6-architecture.md). Deploy the queue, roles, and private bucket from `infra/aws/tracking-events.yml`; Docker Compose does not create AWS resources.
+
+Iteration 8's structured logs, Prometheus metrics, Jaeger traces, readiness checks, CloudWatch alarms, first SLO, and Redis rate cache are described in [docs/iteration-8-observability.md](docs/iteration-8-observability.md).
 
 ## Frontend structure and configuration
 

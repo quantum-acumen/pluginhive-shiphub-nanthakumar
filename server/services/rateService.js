@@ -2,6 +2,9 @@ import mongoose from 'mongoose'
 import { HttpError } from '../errors.js'
 import { createCircuitBreaker } from './circuitBreaker.js'
 import { logger } from '../logger.js'
+import { rateCacheKey } from './rateCache.js'
+import { recordCacheResult } from '../../observability/metrics.js'
+import { startSpan } from '../../observability/tracing.js'
 
 const dimensionFields = ['lengthCm', 'widthCm', 'heightCm']
 
@@ -38,17 +41,40 @@ function validateDimensions(input) {
   }
 }
 
-export function createRateService({ orderService, carrierClient }) {
+export function createRateService({ orderService, carrierClient, cache }) {
   const carriers = ['swiftship', 'parcelpost', 'greenfreight']
   const breakers = new Map(carriers.map((code) => [code, createCircuitBreaker({
     threshold: 3,
     resetAfterMs: 15000,
-    onStateChange: (state) => logger.warn(JSON.stringify({ carrierCode: code, outcome: 'circuit_state', state })),
+    onStateChange: (state) => logger.warn('Carrier rate circuit state changed', { carrierCode: code, outcome: 'circuit_state', state }),
   })]))
 
   async function rateShopping(shipment) {
+    const key = rateCacheKey(shipment)
+    if (cache?.available) {
+      try {
+        const cached = await startSpan('rate-cache.lookup', async (span) => {
+          const value = await cache.get(key)
+          span.setAttribute('cache.hit', Boolean(value))
+          return value
+        }, { 'cache.system': 'redis' })
+        if (cached) {
+          recordCacheResult('hit')
+          logger.info('Rate shopping cache hit', { outcome: 'rate_cache_hit' })
+          return cached
+        }
+      } catch (error) {
+        logger.warn('Rate cache lookup failed; querying carriers', { outcome: 'rate_cache_error', code: error.code ?? error.name })
+      }
+    }
+    recordCacheResult('miss')
+    logger.info('Rate shopping cache miss', { outcome: 'rate_cache_miss' })
     if (typeof carrierClient.getRateForCarrier !== 'function') {
-      return { rates: await carrierClient.getRates(shipment), unavailableCarriers: [] }
+      const complete = { rates: await carrierClient.getRates(shipment), unavailableCarriers: [] }
+      try { if (cache?.available) await cache.set(key, complete) } catch (error) {
+        logger.warn('Could not populate rate cache', { outcome: 'rate_cache_error', code: error.code ?? error.name })
+      }
+      return complete
     }
     const results = await Promise.all(carriers.map(async (carrierCode) => {
       try {
@@ -64,7 +90,7 @@ export function createRateService({ orderService, carrierClient }) {
         })
         return { carrierCode, rate }
       } catch (error) {
-        logger.warn(JSON.stringify({ carrierCode, outcome: 'carrier_rate_failure', code: error.code ?? null, status: error.status ?? null, message: error.message }))
+        logger.warn('Carrier rate request failed', { carrierCode, outcome: 'carrier_rate_failure', code: error.code ?? null, status: error.status ?? null, error })
         return { carrierCode, error }
       }
     }))
@@ -74,11 +100,17 @@ export function createRateService({ orderService, carrierClient }) {
       reason: error.code === 'CARRIER_CIRCUIT_OPEN' ? 'circuit_open' : 'unavailable',
     }))
     if (!rates.length && unavailableCarriers.length) {
-      logger.error(JSON.stringify({ outcome: 'all_carriers_unavailable', carrierCodes: unavailableCarriers.map(({ carrierCode }) => carrierCode) }))
+      logger.error('All carrier rate services are unavailable', { outcome: 'all_carriers_unavailable', carrierCodes: unavailableCarriers.map(({ carrierCode }) => carrierCode) })
       throw new HttpError(503, 'ALL_CARRIERS_UNAVAILABLE', 'All carrier rate services are currently unavailable. Please try again shortly.', unavailableCarriers.map(({ carrierCode }) => `${carrierCode} is unavailable.`))
     }
-    if (unavailableCarriers.length) logger.warn(JSON.stringify({ outcome: 'partial_carrier_rates', unavailableCarriers }))
-    return { rates, unavailableCarriers }
+    if (unavailableCarriers.length) logger.warn('Some carrier rates are unavailable', { outcome: 'partial_carrier_rates', unavailableCarriers })
+    const result = { rates, unavailableCarriers }
+    if (!unavailableCarriers.length && cache?.available) {
+      try { await cache.set(key, result) } catch (error) {
+        logger.warn('Could not populate rate cache', { outcome: 'rate_cache_error', code: error.code ?? error.name })
+      }
+    }
+    return result
   }
 
   async function getOrderShipment(id, dimensionsInput, sellerId) {

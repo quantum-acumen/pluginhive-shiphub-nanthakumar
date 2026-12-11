@@ -1,6 +1,9 @@
+import { currentTraceFields } from '../observability/tracing.js'
+
 const levels = { debug: 10, info: 20, warn: 30, error: 40, silent: 100 }
 const sensitiveEnvironmentKey =
   /(SECRET|PASSWORD|TOKEN|API_KEY|DATABASE_URL|MONGODB_URI)/i
+const serviceName = 'order-service'
 
 let threshold = levels[process.env.LOG_LEVEL] ?? levels.info
 let configuredSensitiveValues = []
@@ -60,7 +63,16 @@ function sanitize(value, key, seen = new WeakSet()) {
 
 function write(level, args) {
   if (levels[level] < threshold) return
-  console[level](...args.map((value) => sanitize(value, '')))
+  const sanitized = args.map((value) => sanitize(value, ''))
+  const message = typeof sanitized[0] === 'string' ? sanitized.shift() : 'Application event'
+  const fields = {}
+  for (const value of sanitized) {
+    if (value instanceof Error) fields.error = value
+    else if (value && typeof value === 'object' && !Array.isArray(value)) Object.assign(fields, value)
+    else fields.details = [...(fields.details ?? []), value]
+  }
+  const traceSpan = currentTraceFields()
+  console[level](JSON.stringify({ timestamp: new Date().toISOString(), level, service: serviceName, message, ...traceSpan, ...fields }))
 }
 
 export const logger = {
