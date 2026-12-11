@@ -20,4 +20,6 @@ CREATE TABLE IF NOT EXISTS sellers (
   CONSTRAINT sellers_name_not_blank CHECK (length(trim(name)) > 0)
 );
 
+ALTER TABLE sellers ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT TRUE;
+
 CREATE INDEX IF NOT EXISTS sellers_carrier_id_idx ON sellers(carrier_id);

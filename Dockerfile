@@ -17,6 +17,7 @@ COPY --from=production-dependencies /app/node_modules ./node_modules
 COPY package.json ./
 COPY server/ ./server/
 COPY tracking-service/ ./tracking-service/
+COPY observability/*.js ./observability/
 COPY --from=client-build /app/client/dist ./client/dist
 USER node
 EXPOSE 4000 4008

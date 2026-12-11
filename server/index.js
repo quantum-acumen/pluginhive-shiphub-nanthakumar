@@ -39,6 +39,12 @@ export async function startServer() {
     config.postgresConnectionTimeoutMs,
     config.postgresPoolMax,
   )
+  pool.on('error', (error) => {
+    logger.warn('Order PostgreSQL connection closed', {
+      outcome: 'database_connection_error',
+      code: error.code ?? error.name,
+    })
+  })
   const userService = createUserService(userRepository)
   try {
     await Promise.all([

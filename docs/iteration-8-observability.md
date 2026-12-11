@@ -2,13 +2,14 @@
 
 ## Run locally
 
-The Compose stack includes Redis, Prometheus and Jaeger. Start it with:
+The Compose stack includes Redis, Prometheus, Grafana, and Jaeger. To start it, run:
 
 ```sh
 docker compose up --build -d
 ```
 
 - Prometheus: <http://localhost:9090>; scrape targets are `api:4000/metrics` and `tracking-service:4008/metrics` inside Compose.
+- Grafana: <http://localhost:3000/d/shiphub-overview/shiphub-overview>. Sign in with Grafana's initial local credentials (`admin` / `admin`) and set a new password when prompted. The Prometheus data source and **ShipHub Overview** dashboard are provisioned automatically.
 - Jaeger: <http://localhost:16686>. Search for `order-service` or `tracking-service`; use a correlation ID from JSON logs to locate related service logs.
 - Liveness endpoints: `/health/live`. Readiness endpoints: `/health/ready`; these return 503 when a required database or configured SQS queue is unavailable. `/health` remains a liveness-compatible endpoint.
 
@@ -29,6 +30,8 @@ Both services expose Prometheus text at `/metrics`.
 | `shiphub_rate_cache_hits_total`, `shiphub_rate_cache_misses_total` | Counters | None | Redis hit/miss paths for rate shopping. |
 
 Labels exclude request, event, order and user IDs to keep cardinality bounded.
+
+The dashboard shows orders created per minute, p95 carrier webhook processing time including queue wait, HTTP error percentage by service, and visible and in-flight SQS messages. In Prometheus, check **Status → Targets** first. The order and webhook panels need real orders or carrier events before they have data to plot.
 
 ## Rate cache
 

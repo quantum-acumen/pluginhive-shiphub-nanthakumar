@@ -155,6 +155,18 @@ services:
       - tracking-service
     restart: unless-stopped
 
+  grafana:
+    image: grafana/grafana:13.4.0
+    volumes:
+      - grafana-data:/var/lib/grafana
+      - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./observability/grafana/dashboards:/etc/grafana/dashboards:ro
+    ports:
+      - "127.0.0.1:3000:3000"
+    depends_on:
+      - prometheus
+    restart: unless-stopped
+
   carrier-mock:
     build:
       context: ./carrier-mock
@@ -213,6 +225,7 @@ services:
     restart: unless-stopped
 
 volumes:
+  grafana-data:
   mongo-data:
   postgres-data:
   tracking-postgres-data:

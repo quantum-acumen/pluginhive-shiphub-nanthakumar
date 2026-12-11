@@ -1,6 +1,5 @@
 import { asyncHandler } from './asyncHandler.js'
 import { HttpError } from '../errors.js'
-import { recordOrderCreated } from '../../observability/metrics.js'
 
 function requireAdmin(request) {
   if (request.auth.role !== 'admin') {
@@ -84,7 +83,6 @@ export function createOrderController(service, referenceService, userService) {
         undefined,
         orderSellerId,
       )
-      if (!result.replayed) recordOrderCreated()
       response
         .status(result.replayed ? 200 : 201)
         .set('Idempotency-Replayed', String(result.replayed))

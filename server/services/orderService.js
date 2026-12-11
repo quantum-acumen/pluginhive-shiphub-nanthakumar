@@ -1,4 +1,5 @@
 import mongoose from 'mongoose'
+import { recordOrderCreated } from '../../observability/metrics.js'
 import { HttpError, notFound } from '../errors.js'
 import { orderRepository } from '../repositories/orderRepository.js'
 import { validateIdempotencyKey, validateOrderInput, validateOrderStatusInput } from '../utils/validations.js';
@@ -151,6 +152,7 @@ export async function createOrder(
         ? { idempotencyKey, requestHash: hash }
         : {}),
     })
+    recordOrderCreated()
     return { order: toOrderResponse(order), replayed: false }
   } catch (error) {
     if (error?.code === 11000 && idempotencyKey) {

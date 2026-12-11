@@ -35,6 +35,32 @@ const documents = createDocumentStore({
 })
 const sqs = new SQSClient({ region })
 const logger = createStructuredLogger('tracking-service')
+db.pool.on('error', (error) => {
+  logger.warn('Tracking PostgreSQL connection closed', {
+    outcome: 'database_connection_error',
+    code: error.code ?? error.name,
+  })
+})
+
+async function refreshQueueDepth(queue, url) {
+  try {
+    const { Attributes } = await sqs.send(new GetQueueAttributesCommand({
+      QueueUrl: url,
+      AttributeNames: ['ApproximateNumberOfMessages', 'ApproximateNumberOfMessagesNotVisible'],
+    }), { abortSignal: AbortSignal.timeout(2000) })
+    setQueueDepth(
+      queue,
+      Number(Attributes?.ApproximateNumberOfMessages ?? 0),
+      Number(Attributes?.ApproximateNumberOfMessagesNotVisible ?? 0),
+    )
+  } catch (error) {
+    logger.warn('Could not refresh tracking queue metrics', {
+      outcome: 'queue_metrics_failed',
+      queue,
+      code: error.name,
+    })
+  }
+}
 
 async function main() {
   await startTracing('tracking-service')
@@ -73,18 +99,14 @@ async function main() {
         VisibilityTimeout: Number(process.env.TRACKING_VISIBILITY_TIMEOUT_SECONDS ?? 60),
         AttributeNames: ['ApproximateReceiveCount'],
       }))
-      const depth = await sqs.send(new GetQueueAttributesCommand({ QueueUrl: queueUrl, AttributeNames: ['ApproximateNumberOfMessages', 'ApproximateNumberOfMessagesNotVisible'] }))
-      setQueueDepth('main', Number(depth.Attributes?.ApproximateNumberOfMessages ?? 0), Number(depth.Attributes?.ApproximateNumberOfMessagesNotVisible ?? 0))
-      if (dlqUrl) {
-        const dlqDepth = await sqs.send(new GetQueueAttributesCommand({ QueueUrl: dlqUrl, AttributeNames: ['ApproximateNumberOfMessages', 'ApproximateNumberOfMessagesNotVisible'] }))
-        setQueueDepth('dlq', Number(dlqDepth.Attributes?.ApproximateNumberOfMessages ?? 0), Number(dlqDepth.Attributes?.ApproximateNumberOfMessagesNotVisible ?? 0))
-      }
     } catch (error) {
       logger.error('Failed to receive tracking messages', { outcome: 'receive_failed', error })
       await new Promise((resolve) => setTimeout(resolve, 3000))
       continue
     }
-    await Promise.all((batch.Messages ?? []).map(async (message) => {
+    const queueMetrics = [refreshQueueDepth('main', queueUrl)]
+    if (dlqUrl) queueMetrics.push(refreshQueueDepth('dlq', dlqUrl))
+    const processing = (batch.Messages ?? []).map(async (message) => {
       let envelope
       try {
         envelope = JSON.parse(message.Body ?? '')
@@ -103,7 +125,8 @@ async function main() {
           error,
         })
       }
-    }))
+    })
+    await Promise.all([...queueMetrics, ...processing])
   }
   await new Promise((resolve) => server.close(resolve))
 }
