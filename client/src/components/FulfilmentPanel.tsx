@@ -6,12 +6,17 @@ import {
   getOrder,
   getCarrierRates,
   getShipment,
-  getShipmentDocumentUrl,
+  getShipmentDocument,
   markShipmentStatus,
   selectCarrierRate,
 } from '../api/orders'
 import { ApiError } from '../api/request'
-import { openLabelTab, renderShippingLabel } from '../utils/shippingLabel'
+import {
+  openShipmentDocumentTab,
+  renderShippingLabel,
+  renderShipmentManifest,
+  renderStoredShippingLabel,
+} from '../utils/shippingLabel'
 import type {
   CarrierRate,
   PackageDimensions,
@@ -139,7 +144,7 @@ function FulfilmentPanel({ order, onOrderUpdated }: FulfilmentPanelProps) {
   }
 
   const generateLabel = async () => {
-    const labelTab = openLabelTab()
+    const labelTab = openShipmentDocumentTab('parcel-label')
     setLabelLoading(true)
     setError(null)
     try {
@@ -187,12 +192,24 @@ function FulfilmentPanel({ order, onOrderUpdated }: FulfilmentPanelProps) {
   }
 
   const openDocument = async (type: 'label' | 'manifest') => {
+    if (!shipment) return
+    const tab = openShipmentDocumentTab(type === 'label' ? 'stored-label' : 'manifest')
+    if (!tab) {
+      setError('Your browser blocked the new tab. Allow pop-ups for ShipHub and try again.')
+      return
+    }
     setDocumentLoading(type)
     setError(null)
     try {
-      const { url } = await getShipmentDocumentUrl(order.id, type)
-      window.location.assign(url)
+      const document = await getShipmentDocument(order.id, type)
+      if (tab.closed) return
+      if (type === 'label') {
+        renderStoredShippingLabel(tab, order, shipment, document)
+      } else {
+        renderShipmentManifest(tab, order, shipment, document)
+      }
     } catch (cause) {
+      if (!tab.closed) tab.close()
       setError(errorMessage(cause, `Unable to open the shipment ${type}.`))
     } finally {
       setDocumentLoading(null)
@@ -201,7 +218,7 @@ function FulfilmentPanel({ order, onOrderUpdated }: FulfilmentPanelProps) {
 
   const openPrintableLabel = () => {
     if (!shipment) return
-    const labelTab = openLabelTab()
+    const labelTab = openShipmentDocumentTab('parcel-label')
     if (!labelTab) {
       setError('Your browser blocked the new tab. Allow pop-ups for ShipHub and try again.')
       return
@@ -311,7 +328,7 @@ function FulfilmentPanel({ order, onOrderUpdated }: FulfilmentPanelProps) {
               disabled={documentLoading !== null}
               onClick={() => void openDocument('label')}
             >
-              {documentLoading === 'label' ? 'Preparing file…' : 'Open stored label file'}
+              {documentLoading === 'label' ? 'Preparing label…' : 'Open stored label'}
             </button>
             {shipment.manifestReference && (
               <button

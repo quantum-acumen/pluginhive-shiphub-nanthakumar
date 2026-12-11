@@ -50,6 +50,10 @@ export function createShippingController(rateService, shipmentService, trackingC
         response.status(503).json({ error: { code: 'TRACKING_SERVICE_UNAVAILABLE', message: 'Shipment documents are temporarily unavailable.' } })
         return
       }
+      if (request.query.format === 'preview') {
+        response.set('Cache-Control', 'private, no-store')
+        return response.json(await trackingClient.getDocument(id, type))
+      }
       response.json(await trackingClient.getDocumentUrl(id, type))
     }),
     createLabel: asyncHandler(async (request, response) => {

@@ -158,12 +158,12 @@ export function getShipment(orderId: string): Promise<ShippingShipment | null> {
   )
 }
 
-export function getShipmentDocumentUrl(
+export function getShipmentDocument(
   orderId: string,
   type: 'label' | 'manifest',
-): Promise<{ url: string; expiresIn: number }> {
-  return request<{ url: string; expiresIn: number }>(
-    `/api/v1/orders/${encodeURIComponent(orderId)}/shipment/documents/${type}`,
+): Promise<Record<string, unknown>> {
+  return request<Record<string, unknown>>(
+    `/api/v1/orders/${encodeURIComponent(orderId)}/shipment/documents/${type}?format=preview`,
   )
 }
 
