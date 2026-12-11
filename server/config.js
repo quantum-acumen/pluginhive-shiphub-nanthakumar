@@ -137,6 +137,7 @@ export function loadConfig(env = process.env) {
     trackingServiceInternalUrl: env.TRACKING_SERVICE_INTERNAL_URL?.trim()
       ? url(env, 'TRACKING_SERVICE_INTERNAL_URL')
       : null,
+    redisUrl: env.REDIS_URL?.trim() || null,
     trackingVisibilityTimeoutSeconds: integer(env, 'TRACKING_VISIBILITY_TIMEOUT_SECONDS', 60, { maximum: 43200 }),
     carrierTimeoutMs: integer(env, 'CARRIER_TIMEOUT_MS', 3000, {
       maximum: 120000,

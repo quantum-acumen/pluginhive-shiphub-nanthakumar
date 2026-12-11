@@ -1,6 +1,7 @@
 import { timingSafeEqual } from 'node:crypto'
 import express from 'express'
 import { errorHandler } from './middleware/errorHandler.js'
+import { logger } from './logger.js'
 
 const eventPath = '/internal/events/shipment-status'
 const carrierEventPath = '/internal/events/carrier'
@@ -68,10 +69,10 @@ export function createInternalEventsApp({ internalEventSecret, publishShipmentUp
             occurredAt: event.occurredAt,
           })
         }
-        console.info(JSON.stringify({ service: 'order-service', outcome: 'tracking_applied', eventId: event.eventId, correlationId }))
+        logger.info('Carrier tracking event applied', { outcome: 'tracking_applied', eventId: event.eventId, correlationId })
         return response.json(result)
       } catch (error) {
-        console.error(JSON.stringify({ service: 'order-service', outcome: 'tracking_failed', eventId: event.eventId, correlationId: request.get('X-Correlation-ID') ?? null, error: error.message }))
+        logger.error('Carrier tracking event failed', { outcome: 'tracking_failed', eventId: event.eventId, correlationId: request.get('X-Correlation-ID') ?? null, error })
         const status = Number.isInteger(error.status) ? error.status : 500
         return response.status(status).json({ error: { code: error.code ?? 'TRACKING_PROCESSING_FAILED', message: error.message } })
       }

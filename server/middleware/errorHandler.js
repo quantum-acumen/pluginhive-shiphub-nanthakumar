@@ -66,7 +66,7 @@ export function errorHandler(error, _request, response, next) {
     message = 'A required database is currently unavailable.'
   }
 
-  if (status === 500) logger.error('Request failed:', error)
+  if (status === 500) logger.error('Request failed', { error })
   response.status(status).json({
     error: {
       code,

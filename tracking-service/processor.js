@@ -1,35 +1,41 @@
 import { validateTrackingMessage } from './message.js'
+import { observeWebhookDuration } from '../observability/metrics.js'
+import { injectTrace } from '../observability/tracing.js'
 
 export function createTrackingProcessor({ database, documentStore, orderServiceInternalUrl, internalSecret, fetchImpl = fetch, logger = console }) {
   async function process(rawMessage) {
     const message = validateTrackingMessage(rawMessage)
     const context = { service: 'tracking-service', eventId: message.eventId, correlationId: message.correlationId, eventType: message.type }
-    logger.info(JSON.stringify({ ...context, outcome: 'received' }))
+    logger.info('Tracking event received', { ...context, outcome: 'received' })
     let started
     try {
       started = await database.beginEvent(message)
     } catch (error) {
-      logger.error(JSON.stringify({ ...context, outcome: 'retry', error: error.message }))
+      logger.error('Could not record tracking event', { ...context, outcome: 'retry', error })
       throw error
     }
     if (started.completed) {
-      logger.info(JSON.stringify({ ...context, outcome: 'duplicate' }))
+      logger.info('Completed tracking event was received again', { ...context, outcome: 'duplicate' })
       return { duplicate: true }
     }
+    let webhookProcessingSeconds
     try {
       if (message.type === 'carrier.tracking-received') {
         const { carrierCode, event } = message.payload
+        const traceContext = injectTrace({})
         const response = await fetchImpl(new URL('/internal/events/carrier', orderServiceInternalUrl), {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
             'X-ShipHub-Internal-Event': internalSecret,
             'X-Correlation-ID': message.correlationId,
+            ...traceContext,
           },
           body: JSON.stringify({ carrierCode, event }),
           signal: AbortSignal.timeout(5000),
         })
         if (!response.ok) throw new Error(`Order Service rejected tracking event (${response.status}).`)
+        webhookProcessingSeconds = Math.max(0, (Date.now() - Date.parse(message.queuedAt ?? event.occurredAt)) / 1000)
       } else {
         const payload = message.payload
         const documentType = message.type === 'shipment.label-created' ? 'label' : 'manifest'
@@ -50,11 +56,12 @@ export function createTrackingProcessor({ database, documentStore, orderServiceI
         })
       }
       await database.finishEvent(message.eventId)
-      logger.info(JSON.stringify({ ...context, outcome: 'processed' }))
+      if (webhookProcessingSeconds !== undefined) observeWebhookDuration(webhookProcessingSeconds)
+      logger.info('Tracking event processed', { ...context, outcome: 'processed' })
       return { duplicate: false }
     } catch (error) {
       await database.failEvent(message.eventId, error)
-      logger.error(JSON.stringify({ ...context, outcome: 'retry', error: error.message }))
+      logger.error('Tracking event processing failed', { ...context, outcome: 'retry', error })
       throw error
     }
   }

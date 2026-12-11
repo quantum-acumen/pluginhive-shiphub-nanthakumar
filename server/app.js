@@ -13,6 +13,10 @@ import { createWebhookRouter } from './routes/webhooks.js'
 import { createSellerAuth } from './middleware/sellerAuth.js'
 import { createAdminAuth } from './middleware/adminAuth.js'
 import { createCarrierWebhookAuth } from './middleware/carrierWebhookAuth.js'
+import { renderMetrics, recordHttpError, recordHttpRequest } from '../observability/metrics.js'
+import { randomUUID } from 'node:crypto'
+import { httpTracingMiddleware } from '../observability/tracing.js'
+import { logger } from './logger.js'
 
 const projectDirectory = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -32,8 +36,34 @@ export function createApp({
   carrierWebhookSecret,
   enqueueCarrierEvent,
   enqueueTrackingEvent,
+  readinessChecks = {},
 }) {
   const app = express()
+  app.use((request, response, next) => {
+    const incoming = request.get('X-Correlation-ID')
+    request.correlationId = typeof incoming === 'string' && /^[a-zA-Z0-9._:-]{1,128}$/.test(incoming) ? incoming : randomUUID()
+    response.setHeader('X-Correlation-ID', request.correlationId)
+    const started = process.hrtime.bigint()
+    response.once('finish', () => {
+      logger.info('HTTP request completed', {
+        correlationId: request.correlationId,
+        ...(request.traceContext ?? {}),
+        method: request.method,
+        route: request.route?.path ?? request.path,
+        statusCode: response.statusCode,
+        durationMs: Number(process.hrtime.bigint() - started) / 1e6,
+      })
+    })
+    next()
+  })
+  app.use(httpTracingMiddleware('order-service'))
+  app.use((request, response, next) => {
+    response.once('finish', () => {
+      if (response.statusCode >= 400) recordHttpError('order-service', request.method, response.statusCode)
+      recordHttpRequest('order-service', request.method, response.statusCode)
+    })
+    next()
+  })
   const adminAuth = createAdminAuth(authService, userAdminApiKey)
   const webhookAuth = createCarrierWebhookAuth(carrierWebhookSecret)
 
@@ -56,7 +86,19 @@ export function createApp({
       },
     }),
   )
-  app.get('/health', (_request, response) => response.json({ status: 'ok' }))
+  app.get('/health/live', (_request, response) => response.json({ status: 'ok', service: 'order-service', check: 'liveness' }))
+  app.get('/health/ready', async (_request, response) => {
+    const checks = await Promise.all(Object.entries(readinessChecks).map(async ([name, check]) => {
+      try { await check(); return [name, 'ok'] } catch { return [name, 'unhealthy'] }
+    }))
+    const dependencies = Object.fromEntries(checks)
+    const ready = checks.every(([, state]) => state === 'ok')
+    response.status(ready ? 200 : 503).json({ status: ready ? 'ok' : 'unhealthy', service: 'order-service', check: 'readiness', dependencies })
+  })
+  app.get('/health', (_request, response) => response.json({ status: 'ok', service: 'order-service', check: 'liveness' }))
+  app.get('/metrics', (_request, response) => {
+    response.type('text/plain; version=0.0.4; charset=utf-8').send(renderMetrics())
+  })
   app.post(
     '/graphql',
     createGraphqlHandler({

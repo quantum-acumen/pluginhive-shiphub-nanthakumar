@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { HttpError } from '../errors.js'
 
 function correlationId(request) {
+  if (request.correlationId) return request.correlationId
   const incoming = request.get('X-Correlation-ID')
   return typeof incoming === 'string' && /^[a-zA-Z0-9._:-]{1,128}$/.test(incoming)
     ? incoming

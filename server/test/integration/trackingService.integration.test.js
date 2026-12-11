@@ -5,6 +5,7 @@ import { createApp } from '../../app.js'
 import { createInternalEventsApp } from '../../internalEventsApp.js'
 import { createTrackingHttpApp } from '../../../tracking-service/httpApp.js'
 import { createTrackingProcessor } from '../../../tracking-service/processor.js'
+import { configureLogger } from '../../logger.js'
 
 const secret = 'tracking-service-internal-secret-for-tests'
 
@@ -57,6 +58,7 @@ test('Order and Tracking services apply a queued event with the same correlation
   const trackingLogs = { info: jest.fn(), error: jest.fn() }
   const apiLog = jest.spyOn(console, 'info').mockImplementation(() => {})
   const apiErrorLog = jest.spyOn(console, 'error').mockImplementation(() => {})
+  configureLogger('info')
   const processor = createTrackingProcessor({
     database,
     documentStore: { put: jest.fn() },
@@ -75,12 +77,13 @@ test('Order and Tracking services apply a queued event with the same correlation
       sellerId: 'seller-1', orderId: 'order-1', shipmentStatus: 'PickedUp', eventId: 'event-123',
     }))
     expect(database.finishEvent).toHaveBeenCalledWith('carrier:event-123')
-    expect(JSON.parse(trackingLogs.info.mock.calls[0][0]).correlationId).toBe('flow-7-day-31')
+    expect(trackingLogs.info.mock.calls[0][1].correlationId).toBe('flow-7-day-31')
     expect(JSON.parse(apiLog.mock.calls.find(([line]) => line.includes('tracking_applied'))[0]).correlationId).toBe('flow-7-day-31')
     expect(JSON.parse(apiErrorLog.mock.calls[0][0]).correlationId).toBe('flow-7-day-31')
   } finally {
     apiLog.mockRestore()
     apiErrorLog.mockRestore()
+    configureLogger('silent')
     await new Promise((resolve) => orderServer.close(resolve))
   }
 })

@@ -399,6 +399,8 @@ The image includes the Order API and Tracking Service runtimes, production depen
 
 Iteration 7 splits tracking event processing and document storage from the Order API. The service boundary, versioned messages, private S3 storage, IAM resources, trade-offs, and cross-service failure test are documented in the [decision record](docs/iteration-7-service-boundary.md), [message contract](docs/iteration-7-message-contract.md), and [trade-offs](docs/iteration-7-tradeoffs.md). Iteration 6's SQS and Socket.IO background is in [docs/iteration-6-architecture.md](docs/iteration-6-architecture.md). Deploy the queue, roles, and private bucket from `infra/aws/tracking-events.yml`; Docker Compose does not create AWS resources.
 
+Iteration 8's structured logs, Prometheus metrics, Jaeger traces, readiness checks, CloudWatch alarms, first SLO, and Redis rate cache are described in [docs/iteration-8-observability.md](docs/iteration-8-observability.md).
+
 ## Frontend structure and configuration
 
 The React/Vite app starts in `client/src/main.tsx`; `App.tsx` handles seller session state, order listing, and order details. REST request functions live in `client/src/api/`; seller sign-in and fulfilment UI components live in `client/src/components/`; shared order types are in `client/src/types/order.ts`, and styles are in `client/src/App.css` and `client/src/index.css`.

@@ -25,6 +25,8 @@ The web app uses a role-specific JWT for Admin and Seller access. The legacy `US
 | `NODE_ENV` | Runtime environment | `development`, `test`, or `production` |
 | `LOG_LEVEL` | Local/API log verbosity | `debug`, `info`, `warn`, `error`, `silent` |
 | `COMPOSE_LOG_LEVEL` | Container log verbosity | Defaults to `info` |
+| `REDIS_URL` | Redis rate-cache connection | Optional for host development; Compose points to its private Redis service |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | OpenTelemetry collector base URL | Optional; Compose points to Jaeger OTLP HTTP on port 4318 |
 | `HOST`, `PORT` | API bind address and port | Compose binds to `0.0.0.0` |
 | `CLIENT_ORIGIN` | Allowed browser origin | Required in production |
 | `MONGODB_URI`, `DATABASE_URL` | Database connection strings | Host-run development uses loopback ports; Compose overrides them with service names |
@@ -79,6 +81,9 @@ docker compose up --build -d
 docker compose ps
 curl -fsS http://localhost:4000/health
 curl -fsS http://localhost:4010/health
+curl -fsS http://localhost:4000/health/ready
+curl -fsS http://localhost:4000/metrics
+curl -fsS http://localhost:4008/metrics
 ```
 
 The normal Compose network keeps MongoDB and PostgreSQL private. The local override publishes them on loopback only. Confirm API-to-carrier DNS and health from inside the API container without printing secrets:

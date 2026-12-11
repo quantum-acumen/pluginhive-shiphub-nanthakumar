@@ -37,6 +37,9 @@ services:
       INTERNAL_EVENT_SECRET: ${INTERNAL_EVENT_SECRET:?Set INTERNAL_EVENT_SECRET in .env}
       TRACKING_SERVICE_INTERNAL_URL: http://tracking-service:${TRACKING_SERVICE_PORT:-4008}
       CARRIER_MAX_REQUEST_BYTES: ${CARRIER_MAX_REQUEST_BYTES:-16384}
+      REDIS_URL: redis://redis:6379
+      OTEL_SERVICE_NAME: order-service
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
     ports:
       - "${API_PORT:-4000}:${API_CONTAINER_PORT:-4000}"
     depends_on:
@@ -46,12 +49,14 @@ services:
         condition: service_healthy
       carrier-mock:
         condition: service_healthy
+      redis:
+        condition: service_healthy
     healthcheck:
       test:
         - CMD
         - node
         - -e
-        - "fetch('http://127.0.0.1:' + process.env.PORT + '/health').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
+        - "fetch('http://127.0.0.1:' + process.env.PORT + '/health/ready').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
       interval: 10s
       timeout: 3s
       retries: 5
@@ -76,6 +81,7 @@ services:
       AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY-}
       AWS_SESSION_TOKEN: ${AWS_SESSION_TOKEN-}
       TRACKING_QUEUE_URL: ${TRACKING_QUEUE_URL:?Set TRACKING_QUEUE_URL in .env}
+      TRACKING_DLQ_URL: ${TRACKING_DLQ_URL:?Set TRACKING_DLQ_URL in .env}
       TRACKING_VISIBILITY_TIMEOUT_SECONDS: ${TRACKING_VISIBILITY_TIMEOUT_SECONDS:-60}
       INTERNAL_EVENT_SECRET: ${INTERNAL_EVENT_SECRET:?Set INTERNAL_EVENT_SECRET in .env}
       ORDER_SERVICE_INTERNAL_URL: http://api:${INTERNAL_API_PORT:-4007}
@@ -83,6 +89,8 @@ services:
       TRACKING_SIGNED_URL_SECONDS: ${TRACKING_SIGNED_URL_SECONDS:-300}
       S3_ENDPOINT: ${S3_ENDPOINT:-}
       S3_FORCE_PATH_STYLE: ${S3_FORCE_PATH_STYLE:-false}
+      OTEL_SERVICE_NAME: tracking-service
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
     ports:
       - "127.0.0.1:${TRACKING_SERVICE_PORT:-4008}:${TRACKING_SERVICE_PORT:-4008}"
     depends_on:
@@ -93,7 +101,7 @@ services:
         - CMD
         - node
         - -e
-        - "fetch('http://127.0.0.1:' + process.env.TRACKING_SERVICE_PORT + '/health').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
+        - "fetch('http://127.0.0.1:' + process.env.TRACKING_SERVICE_PORT + '/health/ready').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
       interval: 10s
       timeout: 3s
       retries: 5
@@ -116,6 +124,35 @@ services:
       timeout: 3s
       retries: 10
       start_period: 10s
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  jaeger:
+    image: jaegertracing/all-in-one:1.57
+    environment:
+      COLLECTOR_OTLP_ENABLED: "true"
+    ports:
+      - "127.0.0.1:16686:16686"
+    restart: unless-stopped
+
+  prometheus:
+    image: prom/prometheus:v2.52.0
+    volumes:
+      - ./observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports:
+      - "127.0.0.1:9090:9090"
+    depends_on:
+      - api
+      - tracking-service
     restart: unless-stopped
 
   carrier-mock:

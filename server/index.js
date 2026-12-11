@@ -20,8 +20,12 @@ import { configureLogger, logger } from './logger.js'
 import { createTrackingQueue } from './queue/trackingQueue.js'
 import { createTrackingClient } from './services/trackingClient.js'
 import { attachSocketServer, emitShipmentStatus } from './realtime.js'
+import { startTracing, stopTracing } from '../observability/tracing.js'
+import { createRateCache } from './services/rateCache.js'
+import mongoose from 'mongoose'
 
 export async function startServer() {
+  await startTracing('order-service')
   const config = loadConfig()
   configureLogger(config.logLevel, [
     config.jwtSecret,
@@ -71,8 +75,10 @@ export async function startServer() {
     throw error
   }
 
+  const rateCache = await createRateCache({ url: config.redisUrl })
   const referenceService = createReferenceService(
     createReferenceRepository(pool),
+    { invalidateRates: () => rateCache.invalidate() },
   )
   const carrierClient = createCarrierClient({
     baseUrl: config.carrierApiUrl,
@@ -103,13 +109,18 @@ export async function startServer() {
     referenceService,
     userService,
     authService,
-    rateService: createRateService({ orderService, carrierClient }),
+    rateService: createRateService({ orderService, carrierClient, cache: rateCache }),
     shipmentService,
     trackingClient,
     clientOrigin: config.clientOrigin,
     userAdminApiKey: config.userAdminApiKey,
     carrierWebhookSecret: config.carrierWebhookSecret,
     enqueueCarrierEvent: trackingQueue?.enqueue,
+    readinessChecks: {
+      mongodb: async () => { if (mongoose.connection.readyState !== 1) throw new Error('MongoDB is unavailable.') },
+      postgres: async () => { await pool.query('SELECT 1') },
+      sqs: async () => { if (trackingQueue) await trackingQueue.check() },
+    },
   })
   const server = createServer(app)
   const io = attachSocketServer(server, { clientOrigin: config.clientOrigin, authService })
@@ -135,6 +146,8 @@ export async function startServer() {
       await new Promise((resolve) => internalServer.close(resolve))
     }
     await Promise.all([pool.end(), disconnectMongo()])
+    await rateCache.close()
+    await stopTracing()
     throw error
   }
   logger.info(
@@ -156,6 +169,8 @@ export async function startServer() {
       })),
     ])
     await Promise.all([pool.end(), disconnectMongo()])
+    await rateCache.close()
+    await stopTracing()
   }
   process.once('SIGINT', shutdown)
   process.once('SIGTERM', shutdown)

@@ -11,12 +11,14 @@ test('tracking webhook producer queues the validated envelope without processing
   const event = { eventId: 'event-1', trackingNumber: 'TRK-1', eventType: 'IN_TRANSIT', occurredAt: '2026-12-10T00:00:00.000Z' }
   await expect(queue.enqueue(event, 'swiftship', 'correlation-1')).resolves.toEqual({ messageId: 'sqs-message-1' })
   expect(command).toBeInstanceOf(SendMessageCommand)
-  expect(JSON.parse(command.input.MessageBody)).toEqual({
+  const queued = JSON.parse(command.input.MessageBody)
+  expect(queued).toEqual(expect.objectContaining({
     type: 'carrier.tracking-received',
     version: 1,
     eventId: 'carrier:event-1',
     occurredAt: event.occurredAt,
     correlationId: 'correlation-1',
     payload: { event, carrierCode: 'swiftship' },
-  })
+  }))
+  expect(Number.isFinite(Date.parse(queued.queuedAt))).toBe(true)
 })

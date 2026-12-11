@@ -1,0 +1,97 @@
+const counters = new Map()
+const gauges = new Map()
+const histograms = new Map()
+
+const histogramBuckets = [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30]
+
+function labelKey(labels = {}) {
+  return JSON.stringify(Object.entries(labels).sort(([left], [right]) => left.localeCompare(right)))
+}
+
+function labelsText(labels = {}) {
+  const entries = Object.entries(labels)
+  return entries.length
+    ? `{${entries.map(([key, value]) => `${key}="${String(value).replaceAll('\\', '\\\\').replaceAll('"', '\\"').replaceAll('\n', '\\n')}"`).join(',')}}`
+    : ''
+}
+
+function increment(map, name, labels = {}, amount = 1) {
+  const key = labelKey(labels)
+  const metric = map.get(name) ?? new Map()
+  metric.set(key, { labels, value: (metric.get(key)?.value ?? 0) + amount })
+  map.set(name, metric)
+}
+
+export function recordOrderCreated() {
+  increment(counters, 'shiphub_order_creations_total')
+}
+
+export function recordTrackingEventAccepted() {
+  increment(counters, 'shiphub_tracking_events_accepted_total')
+}
+
+export function recordHttpError(service, method, status) {
+  increment(counters, 'shiphub_http_errors_total', { service, method, status: String(status) })
+}
+
+export function recordHttpRequest(service, method, status) {
+  increment(counters, 'shiphub_http_requests_total', { service, method, status: String(status) })
+}
+
+export function recordCacheResult(result) {
+  increment(counters, `shiphub_rate_cache_${result === 'hit' ? 'hits' : 'misses'}_total`)
+}
+
+export function observeWebhookDuration(seconds) {
+  const metric = histograms.get('shiphub_carrier_webhook_processing_duration_seconds') ?? new Map()
+  const key = labelKey({})
+  const sample = metric.get(key) ?? { labels: {}, count: 0, sum: 0, buckets: histogramBuckets.map(() => 0) }
+  sample.count += 1
+  sample.sum += seconds
+  histogramBuckets.forEach((boundary, index) => {
+    if (seconds <= boundary) sample.buckets[index] += 1
+  })
+  metric.set(key, sample)
+  histograms.set('shiphub_carrier_webhook_processing_duration_seconds', metric)
+}
+
+export function setQueueDepth(queue, visible, inFlight = 0) {
+  gauges.set('shiphub_sqs_queue_messages', gauges.get('shiphub_sqs_queue_messages') ?? new Map())
+  const values = gauges.get('shiphub_sqs_queue_messages')
+  values.set(labelKey({ queue, state: 'visible' }), { labels: { queue, state: 'visible' }, value: visible })
+  values.set(labelKey({ queue, state: 'in_flight' }), { labels: { queue, state: 'in_flight' }, value: inFlight })
+}
+
+function escapeHelp(value) {
+  return value.replaceAll('\\', '\\\\').replaceAll('\n', '\\n')
+}
+
+export function renderMetrics() {
+  const lines = []
+  const counterHelp = {
+    shiphub_order_creations_total: 'Orders successfully created.',
+    shiphub_tracking_events_accepted_total: 'Carrier tracking events accepted into SQS.',
+    shiphub_http_errors_total: 'HTTP requests that completed with an error status.',
+    shiphub_http_requests_total: 'HTTP requests completed.',
+    shiphub_rate_cache_hits_total: 'Rate-shopping responses served from Redis.',
+    shiphub_rate_cache_misses_total: 'Rate-shopping requests that called carrier services.',
+  }
+  for (const [name, series] of counters) {
+    lines.push(`# HELP ${name} ${escapeHelp(counterHelp[name] ?? name)}`, `# TYPE ${name} counter`)
+    for (const { labels, value } of series.values()) lines.push(`${name}${labelsText(labels)} ${value}`)
+  }
+  for (const [name, series] of gauges) {
+    lines.push(`# HELP ${name} Current queue message counts by queue state.`, `# TYPE ${name} gauge`)
+    for (const { labels, value } of series.values()) lines.push(`${name}${labelsText(labels)} ${value}`)
+  }
+  for (const [name, series] of histograms) {
+    lines.push(`# HELP ${name} Duration of carrier webhook handling in seconds.`, `# TYPE ${name} histogram`)
+    for (const { labels, count, sum, buckets } of series.values()) {
+      histogramBuckets.forEach((boundary, index) => lines.push(`${name}_bucket${labelsText({ ...labels, le: boundary })} ${buckets[index]}`))
+      lines.push(`${name}_bucket${labelsText({ ...labels, le: '+Inf' })} ${count}`)
+      lines.push(`${name}_sum${labelsText(labels)} ${sum}`)
+      lines.push(`${name}_count${labelsText(labels)} ${count}`)
+    }
+  }
+  return `${lines.join('\n')}\n`
+}
