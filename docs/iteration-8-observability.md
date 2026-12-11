@@ -33,6 +33,17 @@ Labels exclude request, event, order and user IDs to keep cardinality bounded.
 
 The dashboard shows orders created per minute, p95 carrier webhook processing time including queue wait, HTTP error percentage by service, and visible and in-flight SQS messages. In Prometheus, check **Status → Targets** first. The order and webhook panels need real orders or carrier events before they have data to plot.
 
+### Prometheus alerts
+
+Open [Prometheus Alerts](http://localhost:9090/alerts) to see the local rules and their current states.
+
+- **ShipHubServiceDown** fires when either service's metrics endpoint is unreachable for one minute.
+- **ShipHubTrackingQueueBacklog** fires when the main tracking queue has at least 100 visible messages for five minutes.
+
+To test the service alert in local Compose, run `docker compose stop tracking-service` and watch the alert go from **Pending** to **Firing**. Run `docker compose start tracking-service` and wait for the next successful scrape and evaluation to return it to **Inactive**. The alerts are displayed in Prometheus. AWS alarm states are shown separately in CloudWatch.
+
+To view a completed test, open **Graph** and query `ALERTS{alertname="ShipHubServiceDown",job="tracking-service"}` over the time of the outage. The `alertstate` label identifies the pending and firing samples.
+
 ## Rate cache
 
 The cache key is `shiphub:rates:v1:<sha256>` over normalized origin/destination, weight, package count, and all three package dimensions. These are the carrier quote inputs. Complete successful results expire after 60 seconds. Partial results and failed requests are never cached. Carrier create/update/delete operations invalidate the rate key namespace. Redis read/write errors fall back to carrier requests; if invalidation cannot reach Redis, the 60-second TTL bounds stale data.
