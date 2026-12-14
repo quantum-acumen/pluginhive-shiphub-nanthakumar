@@ -1,3 +1,5 @@
+import { getAccessToken, reportUnauthorized } from '../auth/session'
+
 const configuredApiBaseUrl = import.meta.env.VITE_API_BASE_URL ?? ''
 const apiBaseUrl = configuredApiBaseUrl
   .replace(/\/api\/v1\/?$/, '')
@@ -9,8 +11,8 @@ export class ApiError extends Error {
   status?: number
 }
 
-export function getAccessToken(): string | null {
-  return typeof sessionStorage === 'undefined' ? null : sessionStorage.getItem('shiphub.accessToken')
+interface RequestOptions extends RequestInit {
+  skipAccessToken?: boolean
 }
 
 const pendingReads = new Map<string, Promise<unknown>>()
@@ -27,22 +29,16 @@ export function read<T>(path: string): Promise<T> {
 
 export async function request<T>(
   path: string,
-  init?: RequestInit,
+  { skipAccessToken = false, ...init }: RequestOptions = {},
 ): Promise<T> {
-  const token = getAccessToken()
-  const response = await fetch(`${apiBaseUrl}${path}`, {
-    ...init,
-    headers: {
-      ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      ...init?.headers,
-    },
-  })
+  const token = skipAccessToken ? null : getAccessToken()
+  const headers = new Headers(init.headers)
+  if (init.body && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json')
+  if (token && !headers.has('Authorization')) headers.set('Authorization', `Bearer ${token}`)
+  const response = await fetch(`${apiBaseUrl}${path}`, { ...init, headers })
 
   if (!response.ok) {
-    if (response.status === 401 && typeof window !== 'undefined') {
-      window.dispatchEvent(new Event('shiphub:unauthorized'))
-    }
+    if (response.status === 401) reportUnauthorized(headers.get('Authorization'))
     const body = (await response.json().catch(() => null)) as
       | {
           error?: string | {

@@ -1,4 +1,4 @@
-import { ApiError, getAccessToken, read, request } from './request'
+import { read, request } from './request'
 
 export interface AuthUser {
   id: string
@@ -12,12 +12,6 @@ type AuthSession =
   | { user: AuthUser; token: string }
   | { user: AuthUser; passwordChangeToken: string }
 
-export type SignInResult =
-  | { status: 'authenticated'; user: AuthUser }
-  | { status: 'password-change' }
-
-const passwordChangeTokenKey = 'shiphub.passwordChangeToken'
-
 export interface SellerRegistration {
   name: string
   email: string
@@ -25,25 +19,12 @@ export interface SellerRegistration {
   address?: string
 }
 
-function saveSession(session: AuthSession): SignInResult {
-  clearSession()
-  if ('passwordChangeToken' in session) {
-    sessionStorage.setItem(passwordChangeTokenKey, session.passwordChangeToken)
-    return { status: 'password-change' }
-  }
-  sessionStorage.setItem('shiphub.accessToken', session.token)
-  return { status: 'authenticated', user: session.user }
-}
-
-export async function registerSeller(
-  input: SellerRegistration,
-): Promise<SignInResult> {
-  return saveSession(
-    await request<AuthSession>('/api/v1/auth/register', {
-      method: 'POST',
-      body: JSON.stringify(input),
-    }),
-  )
+export function registerSeller(input: SellerRegistration): Promise<AuthSession> {
+  return request<AuthSession>('/api/v1/auth/register', {
+    method: 'POST',
+    skipAccessToken: true,
+    body: JSON.stringify(input),
+  })
 }
 
 async function passwordEncryptionKey(): Promise<CryptoKey> {
@@ -78,26 +59,19 @@ async function encryptPassword(key: CryptoKey, password: string, label: [number 
   return btoa(String.fromCharCode(...new Uint8Array(ciphertext)))
 }
 
-export async function loginSeller(email: string, password: string): Promise<SignInResult> {
+export async function loginSeller(email: string, password: string): Promise<AuthSession> {
   const key = await passwordEncryptionKey()
   const sentAt = Date.now()
   const encryptedPassword = await encryptPassword(key, password, [sentAt, email])
-  return saveSession(
-    await request<AuthSession>('/api/v1/auth/login', {
-      method: 'POST',
-      redirect: 'error',
-      body: JSON.stringify({ email, sentAt, encryptedPassword }),
-    }),
-  )
+  return request<AuthSession>('/api/v1/auth/login', {
+    method: 'POST',
+    redirect: 'error',
+    skipAccessToken: true,
+    body: JSON.stringify({ email, sentAt, encryptedPassword }),
+  })
 }
 
-export function hasPendingPasswordChange(): boolean {
-  return Boolean(sessionStorage.getItem(passwordChangeTokenKey))
-}
-
-export async function changeSellerPassword(password: string, confirmation: string): Promise<void> {
-  const token = sessionStorage.getItem(passwordChangeTokenKey)
-  if (!token) throw new Error('Sign in again to set a new password.')
+export async function changeSellerPassword(token: string, password: string, confirmation: string): Promise<void> {
   const key = await passwordEncryptionKey()
   const [encryptedPassword, encryptedConfirmation] = await Promise.all([
     encryptPassword(key, password, [token, 'new-password']),
@@ -109,23 +83,8 @@ export async function changeSellerPassword(password: string, confirmation: strin
     redirect: 'error',
     body: JSON.stringify({ encryptedPassword, encryptedConfirmation }),
   })
-  clearSession()
 }
 
-export async function getCurrentUser(): Promise<AuthUser | null> {
-  if (!getAccessToken()) return null
-  try {
-    return await read<AuthUser>('/api/v1/auth/me')
-  } catch (error) {
-    if (error instanceof ApiError && error.status === 401) {
-      clearSession()
-      return null
-    }
-    throw error
-  }
-}
-
-export function clearSession(): void {
-  sessionStorage.removeItem('shiphub.accessToken')
-  sessionStorage.removeItem(passwordChangeTokenKey)
+export function getCurrentUser(): Promise<AuthUser> {
+  return read<AuthUser>('/api/v1/auth/me')
 }

@@ -1,13 +1,9 @@
 import { useState } from 'react'
 import type { FormEvent } from 'react'
-import { changeSellerPassword } from '../api/auth'
+import { useAuth } from '../auth/AuthContext'
 
-interface SetSellerPasswordProps {
-  onComplete: () => void
-  onBackToLogin: () => void
-}
-
-export default function SetSellerPassword({ onComplete, onBackToLogin }: SetSellerPasswordProps) {
+export default function SetSellerPassword() {
+  const { changePassword, logout } = useAuth()
   const [password, setPassword] = useState('')
   const [confirmation, setConfirmation] = useState('')
   const [error, setError] = useState<string | null>(null)
@@ -15,6 +11,7 @@ export default function SetSellerPassword({ onComplete, onBackToLogin }: SetSell
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
+    if (submitting) return
     if ([...password.trim()].length < 15 || password.length > 128) {
       setError('Use a password with at least 15 characters and at most 128.')
       return
@@ -26,8 +23,7 @@ export default function SetSellerPassword({ onComplete, onBackToLogin }: SetSell
     setError(null)
     setSubmitting(true)
     try {
-      await changeSellerPassword(password, confirmation)
-      onComplete()
+      await changePassword(password, confirmation)
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Unable to set your new password.')
     } finally {
@@ -70,7 +66,7 @@ export default function SetSellerPassword({ onComplete, onBackToLogin }: SetSell
           <button className="create-button auth-submit" disabled={submitting}>
             {submitting ? 'Saving…' : 'Submit'}
           </button>
-          <button className="secondary-button" type="button" disabled={submitting} onClick={onBackToLogin}>
+          <button className="secondary-button" type="button" disabled={submitting} onClick={logout}>
             Back to sign in
           </button>
         </form>

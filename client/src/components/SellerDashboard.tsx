@@ -10,10 +10,10 @@ import {
   getOrders,
   updateOrderStatus as updateOrderStatusRequest,
 } from '../api/orders'
-import type { AuthUser } from '../api/auth'
 import { getSellers } from '../api/references'
 import type { Seller } from '../api/references'
-import { ApiError, getAccessToken } from '../api/request'
+import { ApiError } from '../api/request'
+import { useAuth } from '../auth/AuthContext'
 import { ORDER_STATUSES } from '../types/order'
 import type { CreateOrderInput, OrderStatus, ShippingOrder } from '../types/order'
 import internetIcon from '../assets/internet.png'
@@ -87,11 +87,6 @@ function orderIdFromHash(): string | null {
   return match ? decodeURIComponent(match[1]) : null
 }
 
-interface SellerDashboardProps {
-  user: AuthUser
-  onLogout: () => void
-}
-
 const liveConnectionWaitMs = 500
 const searchDebounceMs = 150
 const shipmentRefreshDebounceMs = 120
@@ -104,8 +99,10 @@ function keepKnownLabel(current: ShippingOrder | null, updated: ShippingOrder): 
     : updated
 }
 
-export default function SellerDashboard({ user, onLogout }: SellerDashboardProps) {
-  const isAdmin = user.role === 'admin'
+export default function SellerDashboard() {
+  const { user, role, getAccessToken, logout } = useAuth()
+  const isAdmin = role === 'admin'
+  const userId = user?.id
   const [orders, setOrders] = useState<ShippingOrder[]>([])
   const [sellers, setSellers] = useState<Seller[]>([])
   const [sellersLoading, setSellersLoading] = useState(isAdmin)
@@ -326,7 +323,7 @@ export default function SellerDashboard({ user, onLogout }: SellerDashboardProps
       socket.removeAllListeners()
       socket.disconnect()
     }
-  }, [user.id])
+  }, [getAccessToken, userId])
 
   const openOrder = useCallback((id: string) => {
     window.location.hash = `/orders/${encodeURIComponent(id)}`
@@ -564,13 +561,13 @@ export default function SellerDashboard({ user, onLogout }: SellerDashboardProps
           <span className="account-name">
             <img
               className="account-role-icon"
-              src={user.role === 'admin' ? settingsIcon : userIcon}
-              alt={user.role === 'admin' ? 'Admin settings' : 'Seller account'}
-              title={user.role === 'admin' ? 'Admin' : 'Seller'}
+              src={isAdmin ? settingsIcon : userIcon}
+              alt={isAdmin ? 'Admin settings' : 'Seller account'}
+              title={isAdmin ? 'Admin' : 'Seller'}
             />
-            <span className="account-label">{user.name}</span>
+            <span className="account-label">{user?.name}</span>
           </span>
-          <button className="secondary-button" type="button" onClick={onLogout}>
+          <button className="secondary-button" type="button" onClick={logout}>
             Sign out
           </button>
         </div>

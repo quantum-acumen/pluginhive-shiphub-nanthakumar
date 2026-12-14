@@ -1,4 +1,5 @@
-import { ApiError, getAccessToken, request } from './request'
+import { getAccessToken, reportUnauthorized } from '../auth/session'
+import { ApiError, request } from './request'
 
 interface GraphQLErrorPayload {
   message: string
@@ -35,6 +36,7 @@ export async function graphqlRequest<TData, TVariables extends object>(
   query: string,
   variables: TVariables,
 ): Promise<TData> {
+  const token = getAccessToken()
   const response = await request<GraphQLResponse<TData>>('/graphql', {
     method: 'POST',
     body: JSON.stringify({ query, variables }),
@@ -47,9 +49,7 @@ export async function graphqlRequest<TData, TVariables extends object>(
     error.details = firstError.extensions?.details
     if (error.code === 'UNAUTHORIZED' || error.code === 'UNAUTHENTICATED') {
       error.status = 401
-      if (typeof window !== 'undefined') {
-        window.dispatchEvent(new Event('shiphub:unauthorized'))
-      }
+      reportUnauthorized(token ? `Bearer ${token}` : null)
     } else if (error.code === 'FORBIDDEN') {
       error.status = 403
     }
