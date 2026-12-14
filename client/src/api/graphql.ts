@@ -13,6 +13,25 @@ interface GraphQLResponse<TData> {
   errors?: GraphQLErrorPayload[]
 }
 
+const pendingQueries = new Map<string, Promise<unknown>>()
+
+export function graphqlQuery<TData, TVariables extends object>(
+  query: string,
+  variables: TVariables,
+  revision = 0,
+): Promise<TData> {
+  const token = sessionStorage.getItem('shiphub.accessToken')
+  const key = JSON.stringify([token, query, variables, revision])
+  const pending = pendingQueries.get(key)
+  if (pending) return pending as Promise<TData>
+
+  // Share only in-flight reads. Retries and live updates use a new revision.
+  const result = graphqlRequest<TData, TVariables>(query, variables)
+    .finally(() => pendingQueries.delete(key))
+  pendingQueries.set(key, result)
+  return result
+}
+
 export async function graphqlRequest<TData, TVariables extends object>(
   query: string,
   variables: TVariables,

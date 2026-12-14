@@ -1,20 +1,23 @@
-import { useEffect, useState } from 'react'
-import type { FormEvent } from 'react'
+import { useState } from 'react'
+import type { Dispatch, FormEvent, SetStateAction } from 'react'
 import {
   createSellerAccount,
-  getSellers,
   updateSeller,
 } from '../api/references'
 import type { Seller } from '../api/references'
 import { ApiError } from '../api/request'
 
 interface AdminSellersPanelProps {
-  onSellerChange: (sellers: Seller[]) => void
+  sellers: Seller[]
+  loading: boolean
+  loadError: string | null
+  onRefresh: () => void
+  onSellerChange: Dispatch<SetStateAction<Seller[]>>
 }
 
-function AdminSellersPanel({ onSellerChange }: AdminSellersPanelProps) {
-  const [sellers, setSellers] = useState<Seller[]>([])
-  const [loading, setLoading] = useState(true)
+function AdminSellersPanel({
+  sellers, loading, loadError, onRefresh, onSellerChange,
+}: AdminSellersPanelProps) {
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [name, setName] = useState('')
@@ -28,54 +31,13 @@ function AdminSellersPanel({ onSellerChange }: AdminSellersPanelProps) {
     address: '',
   })
 
-  const refresh = async () => {
-    setLoading(true)
-    setError(null)
-    try {
-      const result = await getSellers()
-      setSellers(result)
-      onSellerChange(result)
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Unable to load sellers.')
-    } finally {
-      setLoading(false)
-    }
-  }
-
-  useEffect(() => {
-    let active = true
-    getSellers()
-      .then((result) => {
-        if (active) {
-          setSellers(result)
-          onSellerChange(result)
-          setError(null)
-        }
-      })
-      .catch((cause: unknown) => {
-        if (active) {
-          setError(
-            cause instanceof Error ? cause.message : 'Unable to load sellers.',
-          )
-        }
-      })
-      .finally(() => {
-        if (active) setLoading(false)
-      })
-    return () => {
-      active = false
-    }
-  }, [onSellerChange])
-
   const createAccount = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     setSubmitting(true)
     setError(null)
     try {
       const seller = await createSellerAccount({ name, email, address, password })
-      const next = [seller, ...sellers]
-      setSellers(next)
-      onSellerChange(next)
+      onSellerChange((current) => [seller, ...current])
       setName('')
       setEmail('')
       setAddress('')
@@ -99,11 +61,9 @@ function AdminSellersPanel({ onSellerChange }: AdminSellersPanelProps) {
       const updated = await updateSeller(seller.id, {
         isActive: seller.isActive !== true,
       })
-      const next = sellers.map((item) =>
-        item.id === seller.id ? updated : item,
+      onSellerChange((current) =>
+        current.map((item) => item.id === seller.id ? updated : item),
       )
-      setSellers(next)
-      onSellerChange(next)
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Unable to update seller.')
     }
@@ -113,9 +73,9 @@ function AdminSellersPanel({ onSellerChange }: AdminSellersPanelProps) {
     setError(null)
     try {
       const updated = await updateSeller(seller.id, editValues)
-      const next = sellers.map((item) => item.id === seller.id ? updated : item)
-      setSellers(next)
-      onSellerChange(next)
+      onSellerChange((current) =>
+        current.map((item) => item.id === seller.id ? updated : item),
+      )
       setEditingSellerId(null)
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Unable to update seller.')
@@ -133,7 +93,10 @@ function AdminSellersPanel({ onSellerChange }: AdminSellersPanelProps) {
           className="secondary-button"
           type="button"
           disabled={loading}
-          onClick={() => void refresh()}
+          onClick={() => {
+            setError(null)
+            onRefresh()
+          }}
         >
           Refresh
         </button>
@@ -196,9 +159,9 @@ function AdminSellersPanel({ onSellerChange }: AdminSellersPanelProps) {
         </div>
       </form>
 
-      {error && <p className="message error" role="alert">{error}</p>}
+      {(error || loadError) && <p className="message error" role="alert">{error || loadError}</p>}
       {loading && <p className="message" role="status">Loading sellers…</p>}
-      {!loading && !error && sellers.length === 0 && (
+      {!loading && !error && !loadError && sellers.length === 0 && (
         <p className="message">No seller accounts have been created.</p>
       )}
       {!loading && sellers.length > 0 && (

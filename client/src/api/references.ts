@@ -1,5 +1,5 @@
 import { request } from './request'
-import { graphqlRequest } from './graphql'
+import { graphqlQuery } from './graphql'
 
 export interface Seller {
   id: string
@@ -44,14 +44,15 @@ interface ListResponse<T> {
   data: T[]
 }
 
-export async function getSellers(): Promise<Seller[]> {
-  const result = await graphqlRequest<{ sellers: Seller[] }, Record<string, never>>(
+export async function getSellers(revision = 0): Promise<Seller[]> {
+  const result = await graphqlQuery<{ sellers: Seller[] }, Record<string, never>>(
     `query Sellers {
       sellers {
         id name email address carrierId carrierName isActive createdAt updatedAt
       }
     }`,
     {},
+    revision,
   )
   return result.sellers
 }

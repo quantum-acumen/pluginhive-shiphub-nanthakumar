@@ -104,10 +104,14 @@ interface SellerDashboardProps {
   onLogout: () => void
 }
 
+const liveConnectionWaitMs = 500
+
 function SellerDashboard({ user, onLogout }: SellerDashboardProps) {
   const isAdmin = user.role === 'admin'
   const [orders, setOrders] = useState<ShippingOrder[]>([])
   const [sellers, setSellers] = useState<Seller[]>([])
+  const [sellersLoading, setSellersLoading] = useState(isAdmin)
+  const [sellersReload, setSellersReload] = useState(0)
   const [activeSection, setActiveSection] = useState<'orders' | 'sellers'>('orders')
   const [assignedSellerId, setAssignedSellerId] = useState('')
   const [page, setPage] = useState(1)
@@ -133,6 +137,7 @@ function SellerDashboard({ user, onLogout }: SellerDashboardProps) {
   const [formErrors, setFormErrors] = useState<OrderFieldErrors>({})
   const [sellerLoadError, setSellerLoadError] = useState<string | null>(null)
   const [liveStatus, setLiveStatus] = useState<'connecting' | 'connected' | 'disconnected'>('connecting')
+  const [orderReadsReady, setOrderReadsReady] = useState(false)
   const [adminActionLoading, setAdminActionLoading] = useState(false)
   const [editOrderOpen, setEditOrderOpen] = useState(false)
   const [searchText, setSearchText] = useState('')
@@ -144,7 +149,7 @@ function SellerDashboard({ user, onLogout }: SellerDashboardProps) {
   useEffect(() => {
     if (!isAdmin) return
     let active = true
-    getSellers()
+    getSellers(sellersReload)
       .then((result) => {
         if (active) {
           setSellers(result)
@@ -161,10 +166,13 @@ function SellerDashboard({ user, onLogout }: SellerDashboardProps) {
           )
         }
       })
+      .finally(() => {
+        if (active) setSellersLoading(false)
+      })
     return () => {
       active = false
     }
-  }, [isAdmin])
+  }, [isAdmin, sellersReload])
 
   
   useEffect(() => {
@@ -180,8 +188,9 @@ function SellerDashboard({ user, onLogout }: SellerDashboardProps) {
   }, [])
 
   useEffect(() => {
+    if (!orderReadsReady) return
     let active = true
-    getOrders(page, 10, customerSearch)
+    getOrders(page, 10, customerSearch, ordersReload)
       .then((result) => {
         if (active) {
           const resultIds = new Set(result.data.map((order) => order.id))
@@ -223,13 +232,13 @@ function SellerDashboard({ user, onLogout }: SellerDashboardProps) {
     return () => {
       active = false
     }
-  }, [customerSearch, ordersReload, page])
+  }, [customerSearch, orderReadsReady, ordersReload, page])
 
   useEffect(() => {
-    if (!selectedId) return
+    if (!orderReadsReady || !selectedId) return
 
     let active = true
-    getOrder(selectedId)
+    getOrder(selectedId, detailReload)
       .then((order) => {
         if (active) setSelectedOrder(order)
       })
@@ -250,12 +259,13 @@ function SellerDashboard({ user, onLogout }: SellerDashboardProps) {
     return () => {
       active = false
     }
-  }, [detailReload, selectedId])
+  }, [detailReload, orderReadsReady, selectedId])
 
   useEffect(() => {
     const token = sessionStorage.getItem('shiphub.accessToken')
     if (!token) {
       setLiveStatus('disconnected')
+      setOrderReadsReady(true)
       return
     }
     const socketBaseUrl = (import.meta.env.VITE_API_BASE_URL || window.location.origin).replace(/\/api\/v1\/?$/, '')
@@ -263,18 +273,36 @@ function SellerDashboard({ user, onLogout }: SellerDashboardProps) {
       auth: { token },
       reconnection: true,
     })
+    let needsCatchUp = false
+    // Subscribe before taking the first snapshot when possible. HTTP can load without the socket.
+    const fallback = window.setTimeout(() => {
+      needsCatchUp = true
+      setOrderReadsReady(true)
+    }, liveConnectionWaitMs)
+    const handleOffline = () => {
+      window.clearTimeout(fallback)
+      needsCatchUp = true
+      setOrderReadsReady(true)
+      setLiveStatus('disconnected')
+    }
     socket.on('connect', () => {
+      window.clearTimeout(fallback)
       setLiveStatus('connected')
-      setOrdersReload((value) => value + 1)
-      if (selectedIdRef.current) setDetailReload((value) => value + 1)
+      setOrderReadsReady(true)
+      if (needsCatchUp) {
+        needsCatchUp = false
+        setOrdersReload((value) => value + 1)
+        if (selectedIdRef.current) setDetailReload((value) => value + 1)
+      }
     })
-    socket.on('disconnect', () => setLiveStatus('disconnected'))
-    socket.on('connect_error', () => setLiveStatus('disconnected'))
+    socket.on('disconnect', handleOffline)
+    socket.on('connect_error', handleOffline)
     socket.on('shipment:status', (event: { orderId?: string }) => {
       setOrdersReload((value) => value + 1)
       if (event.orderId && event.orderId === selectedIdRef.current) setDetailReload((value) => value + 1)
     })
     return () => {
+      window.clearTimeout(fallback)
       socket.removeAllListeners()
       socket.disconnect()
     }
@@ -286,6 +314,12 @@ function SellerDashboard({ user, onLogout }: SellerDashboardProps) {
 
   const showOrders = () => {
     window.location.hash = '/'
+  }
+
+  const refreshSellers = () => {
+    setSellersLoading(true)
+    setSellerLoadError(null)
+    setSellersReload((revision) => revision + 1)
   }
 
   const assignSelectedOrder = async () => {
@@ -501,7 +535,13 @@ function SellerDashboard({ user, onLogout }: SellerDashboardProps) {
 
       <main className="page-content">
         {activeSection === 'sellers' && isAdmin ? (
-          <AdminSellersPanel onSellerChange={setSellers} />
+          <AdminSellersPanel
+            sellers={sellers}
+            loading={sellersLoading}
+            loadError={sellerLoadError}
+            onRefresh={refreshSellers}
+            onSellerChange={setSellers}
+          />
         ) : selectedId ? (
           <section aria-labelledby="detail-heading">
             <button className="back-button" onClick={showOrders} type="button">
@@ -718,26 +758,14 @@ function SellerDashboard({ user, onLogout }: SellerDashboardProps) {
                 <button
                   className="secondary-button"
                   type="button"
-                  onClick={() => {
-                    void getSellers()
-                      .then((result) => {
-                        setSellers(result)
-                        setSellerLoadError(null)
-                      })
-                      .catch((cause: unknown) => {
-                        setSellerLoadError(
-                          cause instanceof Error
-                            ? cause.message
-                            : 'Unable to load seller accounts.',
-                        )
-                      })
-                  }}
+                  onClick={refreshSellers}
                 >
                   Retry seller accounts
                 </button>
               </div>
             )}
             {isAdmin &&
+              !sellersLoading &&
               !sellerLoadError &&
               !sellers.some((seller) => seller.isActive === true) && (
                 <div className="message">

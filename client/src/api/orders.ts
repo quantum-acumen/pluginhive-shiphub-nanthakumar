@@ -7,7 +7,7 @@ import type {
   ShippingOrder,
 } from '../types/order'
 import { request } from './request'
-import { graphqlRequest } from './graphql'
+import { graphqlQuery, graphqlRequest } from './graphql'
 
 const ORDER_FIELDS = `
   id orderNumber customerName origin destination status shipmentDate
@@ -33,9 +33,10 @@ export function getOrders(
   page = 1,
   pageSize = 10,
   customerName = '',
+  revision = 0,
 ): Promise<OrderPage> {
   const normalizedCustomerName = customerName.trim()
-  return graphqlRequest<{ orders: OrderPage }, {
+  return graphqlQuery<{ orders: OrderPage }, {
     page: number
     pageSize: number
     customerName?: string
@@ -51,13 +52,15 @@ export function getOrders(
       pageSize,
       ...(normalizedCustomerName ? { customerName: normalizedCustomerName } : {}),
     },
+    revision,
   ).then(({ orders }) => orders)
 }
 
-export function getOrder(id: string): Promise<ShippingOrder> {
-  return graphqlRequest<{ order: ShippingOrder | null }, { id: string }>(
+export function getOrder(id: string, revision = 0): Promise<ShippingOrder> {
+  return graphqlQuery<{ order: ShippingOrder | null }, { id: string }>(
     `query Order($id: ID!) { order(id: $id) { ${ORDER_FIELDS} } }`,
     { id },
+    revision,
   ).then(({ order }) => {
     if (!order) throw new Error('Order not found.')
     return order
