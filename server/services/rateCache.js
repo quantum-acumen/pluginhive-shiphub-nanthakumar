@@ -4,8 +4,10 @@ import { logger } from '../logger.js'
 
 export const RATE_CACHE_TTL_SECONDS = 60
 
-export function rateCacheKey(shipment) {
+export function rateCacheKey(shipment, sellerId, carrierCodes = []) {
   const normalized = {
+    sellerId,
+    carrierCodes: [...carrierCodes].sort(),
     origin: shipment.origin.trim().toLowerCase(),
     destination: shipment.destination.trim().toLowerCase(),
     weightKg: shipment.weightKg,
@@ -16,7 +18,7 @@ export function rateCacheKey(shipment) {
       heightCm: shipment.dimensions.heightCm,
     },
   }
-  return `shiphub:rates:v1:${createHash('sha256').update(JSON.stringify(normalized)).digest('hex')}`
+  return `shiphub:rates:v2:${createHash('sha256').update(JSON.stringify(normalized)).digest('hex')}`
 }
 
 export async function createRateCache({ url } = {}) {
@@ -42,7 +44,7 @@ export async function createRateCache({ url } = {}) {
     },
     async invalidate() {
       if (!client.isReady) return
-      for await (const key of client.scanIterator({ MATCH: 'shiphub:rates:v1:*', COUNT: 100 })) await client.del(key)
+      for await (const key of client.scanIterator({ MATCH: 'shiphub:rates:v2:*', COUNT: 100 })) await client.del(key)
     },
     async close() {
       clearInterval(reconnectTimer)

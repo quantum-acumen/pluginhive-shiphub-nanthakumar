@@ -133,18 +133,16 @@ export function createAuthService({
   }
 
   return {
-    async registerSeller(input) {
+    async registerSeller(input, { carrierIds, actor } = {}) {
       ensureJwtSecret(secret)
       const data = validateRegistration(input)
       if (await users.findByEmail(data.email)) {
         throw new HttpError(409, 'DUPLICATE_USER', 'An account with this email already exists.')
       }
 
-      const seller = await referenceService.createSeller({
-        name: data.name,
-        email: data.email,
-        address: data.address,
-      })
+      const profile = { name: data.name, email: data.email, address: data.address }
+      if (carrierIds !== undefined) profile.carrierIds = carrierIds
+      const seller = actor ? await referenceService.createSeller(profile, actor) : await referenceService.createSeller(profile)
       let user
       try {
         user = await userService.createSellerUser(

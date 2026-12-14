@@ -51,6 +51,7 @@ type Seller {
   name: String!
   email: String!
   address: String
+  carrierIds: [ID!]!
   carrierId: ID
   carrierName: String
   isActive: Boolean

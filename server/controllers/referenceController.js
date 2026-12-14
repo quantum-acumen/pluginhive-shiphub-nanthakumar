@@ -1,3 +1,4 @@
+import { adminActor } from '../middleware/adminAuth.js'
 import { asyncHandler } from './asyncHandler.js'
 
 export function createReferenceController(service, resource) {
@@ -26,15 +27,15 @@ export function createReferenceController(service, resource) {
       response.json(await service[methods.get](request.params.id))
     }),
     create: asyncHandler(async (request, response) => {
-      response.status(201).json(await service[methods.create](request.body))
+      response.status(201).json(await service[methods.create](request.body, adminActor(request.auth)))
     }),
     update: asyncHandler(async (request, response) => {
       response.json(
-        await service[methods.update](request.params.id, request.body),
+        await service[methods.update](request.params.id, request.body, adminActor(request.auth)),
       )
     }),
     remove: asyncHandler(async (request, response) => {
-      await service[methods.remove](request.params.id)
+      await service[methods.remove](request.params.id, adminActor(request.auth))
       response.status(204).end()
     }),
   }

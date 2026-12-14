@@ -132,7 +132,7 @@ export function createApp({
     '/api/v1/sellers',
     createSellersRouter(referenceService, adminAuth, { userService, authService }),
   )
-  app.use('/api/v1/carriers', createCarriersRouter(referenceService, adminAuth))
+  app.use('/api/v1/carriers', createCarriersRouter(referenceService, adminAuth, authenticate))
   app.use('/api/v1/users', createUsersRouter(userService, adminAuth))
   app.use('/api/v1', (_request, _response, next) => {
     next(new HttpError(404, 'ENDPOINT_NOT_FOUND', 'API endpoint not found.'))

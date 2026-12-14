@@ -22,7 +22,7 @@ test('carrier mutations invalidate cached rate quotes', async () => {
     deleteCarrier: jest.fn(async () => true),
   }
   const service = createReferenceService(repository, { invalidateRates })
-  await service.createCarrier({ name: 'SwiftShip', contactEmail: 'ops@example.test', phone: '555-0100' })
+  await service.createCarrier({ name: 'SwiftShip', code: 'swiftship', trackingUrlTemplate: 'https://carrier.example/track/{trackingNumber}', contactEmail: 'ops@example.test', phone: '555-0100' })
   await service.updateCarrier(id, { name: 'SwiftShip Express' })
   await service.deleteCarrier(id)
   expect(invalidateRates).toHaveBeenCalledTimes(3)

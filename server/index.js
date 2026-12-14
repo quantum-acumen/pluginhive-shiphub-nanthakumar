@@ -105,6 +105,7 @@ export async function startServer() {
     orderService,
     carrierClient,
     publishTrackingEvent: trackingQueue?.enqueueEvent,
+    listPermittedCarriers: referenceService.listPermittedCarriers,
   })
   const trackingClient = createTrackingClient({
     baseUrl: config.trackingServiceInternalUrl,
@@ -115,7 +116,9 @@ export async function startServer() {
     referenceService,
     userService,
     authService,
-    rateService: createRateService({ orderService, carrierClient, cache: rateCache }),
+    rateService: createRateService({
+      orderService, carrierClient, cache: rateCache, listPermittedCarriers: referenceService.listPermittedCarriers,
+    }),
     shipmentService,
     trackingClient,
     clientOrigin: config.clientOrigin,

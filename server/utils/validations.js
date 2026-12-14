@@ -122,12 +122,28 @@ function assertObject(input) {
   }
 }
 
+const trackingPlaceholder = '{trackingNumber}'
+
+function validTrackingTemplate(value) {
+  if (typeof value !== 'string' || value.length > 500 || /[\s\\]/.test(value) ||
+      value.split(trackingPlaceholder).length !== 2) return false
+
+  const placeholder = 'shiphub-tracking-placeholder'
+  try {
+    const url = new URL(value.replace(trackingPlaceholder, placeholder))
+    return url.protocol === 'https:' && value.startsWith('https://') && !url.username && !url.password &&
+      !url.host.includes(placeholder) && [url.pathname, url.search, url.hash].some((part) => part.includes(placeholder))
+  } catch {
+    return false
+  }
+}
+
 export function validateFields(input, kind, partial = false) {
   assertObject(input)
   const allowed =
     kind === 'seller'
       ? ['name', 'email', 'address', 'carrierId']
-      : ['name', 'contactEmail', 'phone']
+      : ['name', 'contactEmail', 'phone', 'code', 'trackingUrlTemplate', 'isActive']
   const unknown = Object.keys(input).filter((key) => !allowed.includes(key))
   if (unknown.length) {
     throw new HttpError(
@@ -144,7 +160,7 @@ export function validateFields(input, kind, partial = false) {
   const errors = []
   for (const field of allowed) {
     if (!Object.hasOwn(input, field)) {
-      if (!partial && (field === 'name' || (kind === 'seller' && field === 'email'))) {
+      if (!partial && ['name', 'email', 'code', 'trackingUrlTemplate'].includes(field)) {
         errors.push(`${field} is required.`)
       }
       continue
@@ -172,10 +188,26 @@ export function validateFields(input, kind, partial = false) {
     } else if (field === 'address' || field === 'phone') {
       if (value !== null && typeof value !== 'string') {
         errors.push(`${field} must be a string or null.`)
-      } else if (typeof value === 'string' && value.length > 500) {
-        errors.push(`${field} must be 500 characters or fewer.`)
+      } else if (typeof value === 'string' && value.trim().length > (field === 'phone' ? 40 : 500)) {
+        errors.push(`${field} must be ${field === 'phone' ? 40 : 500} characters or fewer.`)
       } else {
         output[field] = typeof value === 'string' ? value.trim() : null
+      }
+    } else if (field === 'isActive') {
+      if (typeof value !== 'boolean') errors.push('isActive must be a boolean.')
+      else output.isActive = value
+    } else if (field === 'code') {
+      if (typeof value !== 'string' || !/^[a-z0-9][a-z0-9_-]{0,29}$/i.test(value.trim())) {
+        errors.push('code must be 1 to 30 characters using letters, numbers, hyphens or underscores, starting with a letter or number.')
+      } else {
+        output.code = value.trim().toLowerCase()
+      }
+    } else if (field === 'trackingUrlTemplate') {
+      const template = typeof value === 'string' ? value.trim() : value
+      if (!validTrackingTemplate(template)) {
+        errors.push('trackingUrlTemplate must be an HTTPS URL of at most 500 characters containing one {trackingNumber} placeholder.')
+      } else {
+        output.trackingUrlTemplate = template
       }
     } else if (field === 'carrierId') {
       if (value === null) {

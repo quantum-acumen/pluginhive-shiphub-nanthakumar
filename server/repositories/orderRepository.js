@@ -7,6 +7,16 @@ function rateInputs(order) {
   return { origin, destination, packageCount, weightKg }
 }
 
+function labelInputs(order) {
+  return {
+    ...rateInputs(order),
+    customerName: order.customerName,
+    shipmentDate: new Date(order.shipmentDate),
+    estimatedDelivery: new Date(order.estimatedDelivery),
+    'selectedRate.rateId': order.selectedRate.rateId,
+  }
+}
+
 export const orderRepository = {
   listPage: async (skip, limit, customerName, sellerId) => {
     const filter = {
@@ -34,14 +44,39 @@ export const orderRepository = {
         _id: id,
         ...(sellerId ? { sellerId } : {}),
         ...(previousStatus ? { status: previousStatus } : {}),
+        'labelRequest.token': { $exists: false },
       },
       { status },
       { new: true, runValidators: true },
     ).lean(),
+  cancelBeforeLabel: (id, cancellation) =>
+    Order.findOneAndUpdate(
+      { _id: id, status: 'Pending', generatedLabel: { $exists: false }, 'labelRequest.token': { $exists: false } },
+      { $set: { status: 'Cancelled', cancellation } },
+      { returnDocument: 'after', runValidators: true },
+    ).lean(),
+  reserveLabel: (order, token, startedAt, staleBefore) =>
+    Order.findOneAndUpdate(
+      {
+        _id: order.id,
+        sellerId: order.sellerId,
+        status: 'Pending',
+        ...labelInputs(order),
+        generatedLabel: { $exists: false },
+        $or: [
+          { 'labelRequest.token': { $exists: false } },
+          { 'labelRequest.startedAt': { $lte: staleBefore } },
+        ],
+      },
+      { $set: { labelRequest: { token, startedAt } } },
+    ).lean(),
+  releaseLabel: (id, token) =>
+    Order.updateOne({ _id: id, 'labelRequest.token': token }, { $unset: { labelRequest: 1 } }),
   selectRate: (id, sellerId, selectedRate, expectedOrder) =>
     Order.findOneAndUpdate(
       {
         _id: id, ...(sellerId ? { sellerId } : {}), status: 'Pending',
+        generatedLabel: { $exists: false }, 'labelRequest.token': { $exists: false },
         ...(expectedOrder ? rateInputs(expectedOrder) : {}),
       },
       { selectedRate },
@@ -60,6 +95,7 @@ export const orderRepository = {
       {
         _id: id, ...(sellerId ? { sellerId } : {}), status: 'Pending',
         generatedLabel: { $exists: false },
+        'labelRequest.token': { $exists: false },
         ...rateInputs(expectedOrder),
       },
       {
@@ -69,20 +105,17 @@ export const orderRepository = {
       },
       { new: true, runValidators: true },
     ).lean(),
-  saveGeneratedLabel: (order, generatedLabel) =>
+  saveGeneratedLabel: (order, generatedLabel, token) =>
     Order.findOneAndUpdate(
       {
         _id: order.id,
         sellerId: order.sellerId,
         status: 'Pending',
-        ...rateInputs(order),
-        customerName: order.customerName,
-        shipmentDate: new Date(order.shipmentDate),
-        estimatedDelivery: new Date(order.estimatedDelivery),
-        'selectedRate.rateId': order.selectedRate.rateId,
+        ...labelInputs(order),
         generatedLabel: { $exists: false },
+        ...(token ? { 'labelRequest.token': token } : {}),
       },
-      { $set: { generatedLabel } },
+      { $set: { generatedLabel }, $unset: { labelRequest: 1 } },
       { new: true, runValidators: true },
     ).lean(),
   discardGeneratedLabel: (orderId, shipmentId) =>

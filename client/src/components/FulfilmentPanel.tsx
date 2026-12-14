@@ -70,6 +70,8 @@ function errorMessage(error: unknown, fallback: string): string {
 function FulfilmentPanel({ order, onOrderUpdated, onLabelGenerated }: FulfilmentPanelProps) {
   const [dimensions, setDimensions] =
     useState<PackageDimensions>(initialDimensions)
+  const [changingRate, setChangingRate] = useState(false)
+  const cancelled = order.status === 'Cancelled'
   const [rates, setRates] = useState<CarrierRate[]>([])
   const [unavailableCarriers, setUnavailableCarriers] = useState<string[]>([])
   const [hasRequestedRates, setHasRequestedRates] = useState(false)
@@ -187,6 +189,7 @@ function FulfilmentPanel({ order, onOrderUpdated, onLabelGenerated }: Fulfilment
     try {
       const updated = await selectCarrierRate(order.id, rateId, dimensions , order.sellerId)
       onOrderUpdated(updated)
+      setChangingRate(false)
       setRates([])
     } catch (cause) {
       setError(errorMessage(cause, 'Unable to select this carrier rate.'))
@@ -214,6 +217,8 @@ function FulfilmentPanel({ order, onOrderUpdated, onLabelGenerated }: Fulfilment
       if (cause instanceof ApiError && cause.code === 'TRACKING_QUEUE_UNAVAILABLE') {
         onLabelGenerated(order.id)
         void refreshShipment()
+      } else if (cause instanceof ApiError && cause.code === 'CARRIER_NOT_PERMITTED') {
+        setChangingRate(true)
       } else if (cause instanceof ApiError && cause.code === 'ORDER_CHANGED_DURING_LABEL') {
         void refreshShipment()
       }
@@ -381,7 +386,7 @@ function FulfilmentPanel({ order, onOrderUpdated, onLabelGenerated }: Fulfilment
                 {documentLoading === 'manifest' ? 'Preparing manifest…' : 'Open manifest'}
               </button>
             )}
-            {shipment.status === 'LabelCreated' && (
+            {!cancelled && shipment.status === 'LabelCreated' && (
               <button
                 className="create-button"
                 type="button"
@@ -391,7 +396,7 @@ function FulfilmentPanel({ order, onOrderUpdated, onLabelGenerated }: Fulfilment
                 {manifestLoading ? 'Creating manifest…' : 'Create manifest'}
               </button>
             )}
-            {(statusActions[shipment.status] ?? []).map(([status, label]) => (
+            {!cancelled && (statusActions[shipment.status] ?? []).map(([status, label]) => (
               <button
                 className="create-button"
                 type="button"
@@ -406,9 +411,10 @@ function FulfilmentPanel({ order, onOrderUpdated, onLabelGenerated }: Fulfilment
         </div>
       )}
 
-      {!shipmentLoading && !shipment && !shipmentError && (
+      {cancelled && <p className="message">Cancelled orders cannot be fulfilled.</p>}
+      {!cancelled && order.status === 'Pending' && !shipmentLoading && !shipment && !shipmentError && (
         <>
-          {order.selectedRate ? (
+          {order.selectedRate && !changingRate ? (
             <div className="selected-rate">
               <div>
                 <span className="field-label">Selected service</span>
@@ -430,6 +436,11 @@ function FulfilmentPanel({ order, onOrderUpdated, onLabelGenerated }: Fulfilment
               >
                 {labelLoading ? 'Generating label…' : 'Generate shipping label'}
               </button>
+              {!order.shippingLabelGenerated && (
+                <button className="secondary-button" type="button" disabled={labelLoading} onClick={() => setChangingRate(true)}>
+                  Change carrier rate
+                </button>
+              )}
             </div>
           ) : (
             <form className="dimensions-form" onSubmit={requestRates}>

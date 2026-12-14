@@ -23,6 +23,7 @@ import userIcon from '../assets/user.png'
 import OrderTable from './OrderTable'
 import { formatOrderDate } from '../utils/formatOrderDate'
 
+const ReferenceManager = lazy(() => import('./ReferenceManager'))
 const AdminSellersPanel = lazy(() => import('./AdminSellersPanel'))
 const AdminOrderEditForm = lazy(() => import('./AdminOrderEditForm'))
 const FulfilmentPanel = lazy(() => import('./FulfilmentPanel'))
@@ -107,7 +108,7 @@ export default function SellerDashboard() {
   const [sellers, setSellers] = useState<Seller[]>([])
   const [sellersLoading, setSellersLoading] = useState(isAdmin)
   const [sellersReload, setSellersReload] = useState(0)
-  const [activeSection, setActiveSection] = useState<'orders' | 'sellers'>('orders')
+  const [activeSection, setActiveSection] = useState<'orders' | 'sellers' | 'carriers'>('orders')
   const [assignedSellerId, setAssignedSellerId] = useState('')
   const [page, setPage] = useState(1)
   const [pagination, setPagination] = useState({
@@ -330,6 +331,7 @@ export default function SellerDashboard() {
   }, [])
 
   const showOrders = () => {
+    setActiveSection('orders')
     window.location.hash = '/'
   }
 
@@ -400,6 +402,7 @@ export default function SellerDashboard() {
 
   const changeOrderStatus = async (status: OrderStatus) => {
     if (!selectedOrder || status === selectedOrder.status) return
+    if (status === 'Cancelled' && !window.confirm(`Cancel order ${selectedOrder.orderNumber}?`)) return
     setAdminActionLoading(true)
     setDetailError(null)
     try {
@@ -530,10 +533,7 @@ export default function SellerDashboard() {
           <button
             className={activeSection === 'orders' ? 'active' : ''}
             aria-current={activeSection === 'orders' ? 'page' : undefined}
-            onClick={() => {
-              setActiveSection('orders')
-              showOrders()
-            }}
+            onClick={showOrders}
             type="button"
           >
             Orders
@@ -548,6 +548,14 @@ export default function SellerDashboard() {
               Sellers
             </button>
           )}
+          <button
+            className={activeSection === 'carriers' ? 'active' : ''}
+            aria-current={activeSection === 'carriers' ? 'page' : undefined}
+            onClick={() => setActiveSection('carriers')}
+            type="button"
+          >
+            Carriers
+          </button>
         </nav>
         <div className="account-controls">
           <span className="live-status" role="status" aria-live="polite">
@@ -584,6 +592,10 @@ export default function SellerDashboard() {
               onSellerChange={setSellers}
             />
           </Suspense>
+        ) : activeSection === 'carriers' ? (
+          <Suspense fallback={<p className="message" role="status">Loading carriers…</p>}>
+            <ReferenceManager kind={isAdmin ? 'carriers' : 'permitted'} />
+          </Suspense>
         ) : selectedId ? (
           <section aria-labelledby="detail-heading">
             <button className="back-button" onClick={showOrders} type="button">
@@ -613,8 +625,9 @@ export default function SellerDashboard() {
                     <p className="eyebrow">{selectedOrder.orderNumber}</p>
                     <h1 id="detail-heading">Order details</h1>
                   </div>
-                  <span className={`status status-${selectedOrder.status.toLowerCase().replace(' ', '-')}`}>
-                    {selectedOrder.status}
+                  <span className={`status status-${selectedOrder.status === 'Pending' && selectedOrder.shippingLabelGenerated
+                    ? 'labelcreated' : selectedOrder.status.toLowerCase().replace(' ', '-')}`}>
+                    {selectedOrder.status === 'Pending' && selectedOrder.shippingLabelGenerated ? 'Label Created' : selectedOrder.status}
                   </span>
                 </div>
                 <div className="detail-card">
@@ -644,7 +657,7 @@ export default function SellerDashboard() {
                       Order status
                       <select
                         value={selectedOrder.status}
-                        disabled={adminActionLoading}
+                        disabled={adminActionLoading || selectedOrder.status === 'Cancelled'}
                         onChange={(event) => {
                           const status = ORDER_STATUSES.find(
                             (candidate) => candidate === event.target.value,
@@ -653,7 +666,13 @@ export default function SellerDashboard() {
                         }}
                       >
                         {ORDER_STATUSES.map((status) => (
-                          <option key={status} value={status}>{status}</option>
+                          <option
+                            key={status}
+                            value={status}
+                            disabled={status === 'Cancelled' && selectedOrder.status !== 'Cancelled' && !canEditOrder}
+                          >
+                            {status}
+                          </option>
                         ))}
                       </select>
                     </label>
@@ -688,6 +707,7 @@ export default function SellerDashboard() {
                         type="button"
                         disabled={
                           adminActionLoading ||
+                          selectedOrder.status !== 'Pending' || Boolean(selectedOrder.selectedRate) ||
                           !assignedSellerId ||
                           assignedSellerId === selectedOrder.sellerId
                         }
@@ -698,7 +718,7 @@ export default function SellerDashboard() {
                       <button
                         className="secondary-button danger-button"
                         type="button"
-                        disabled={adminActionLoading}
+                        disabled={adminActionLoading || selectedOrder.status !== 'Pending' || Boolean(selectedOrder.selectedRate)}
                         onClick={() => void removeSelectedOrder()}
                       >
                         Delete order

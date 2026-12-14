@@ -101,6 +101,8 @@ integration('database integration boundaries (dedicated test databases only)', (
     expect((await orderService.getOrder(String(order._id), orderRepository, sellerId)).shippingLabelGenerated).toBe(true)
     await expect(orderService.updateOrder(String(order._id), {}, orderRepository, sellerId))
       .rejects.toMatchObject({ status: 409, code: 'ORDER_LABEL_ALREADY_GENERATED' })
+    await expect(orderService.cancelOrder(String(order._id), { role: 'admin', userId: 'admin-test' }))
+      .rejects.toMatchObject({ code: 'CARRIER_VOID_UNSUPPORTED' })
     const event = { eventId: randomUUID(), eventType: 'PICKED_UP', status: 'PickedUp', occurredAt: new Date() }
     const first = await shipmentRepository.applyEvent(shipment._id, ['LabelCreated'], event)
     const duplicate = await shipmentRepository.applyEvent(shipment._id, ['LabelCreated'], event)
@@ -159,9 +161,90 @@ integration('database integration boundaries (dedicated test databases only)', (
       .rejects.toMatchObject({ status: 409, code: 'ORDER_LABEL_ALREADY_GENERATED' })
   })
 
+  test('enforces Admin cancellation and records its audit atomically with the order status', async () => {
+    const sellerId = randomUUID()
+    const admin = { role: 'admin', userId: 'admin-test' }
+    const input = {
+      customerName: 'Cancellation Test', origin: 'Austin', destination: 'Dallas',
+      shipmentDate: '2026-12-10', estimatedDelivery: '2026-12-12', packageCount: 1, weightKg: 1,
+    }
+    const { order } = await orderService.createOrder(input, undefined, orderRepository, sellerId)
+    const app = createApp({
+      orderService, referenceService: {}, userService: {}, rateService: {}, shipmentService: {},
+      authService: { authenticate: async (header) => header === 'Bearer admin' ? admin : { role: 'seller', sellerId } },
+    })
+    const rest = `/api/v1/orders/${order.id}/status`
+    await request(app).patch(rest).set('Authorization', 'Bearer seller').send({ status: 'Cancelled' }).expect(403)
+    const graphql = await request(app).post('/graphql').set('Authorization', 'Bearer seller').send({
+      query: `mutation { updateOrderStatus(id: "${order.id}", status: "Cancelled") { status } }`,
+    }).expect(200)
+    expect(graphql.body.errors[0].extensions.code).toBe('FORBIDDEN')
+    const rated = await orderService.selectOrderRate(order.id, { rateId: 'RATE-0123456789abcdef' }, sellerId)
+    const token = await orderService.reserveLabel(rated)
+    await expect(orderService.cancelOrder(order.id, admin)).rejects.toMatchObject({ code: 'LABEL_REQUEST_IN_PROGRESS' })
+    await orderService.releaseLabel(order.id, token)
+    await request(app).patch(rest).set('Authorization', 'Bearer admin').send({ status: 'Cancelled' }).expect(200)
+    const current = await orderRepository.findById(order.id)
+    expect(current).toMatchObject({
+      status: 'Cancelled', cancellation: { cancelledBy: admin.userId, previousStatus: 'Pending', cancelledAt: expect.any(Date) },
+    })
+    await expect(orderService.reserveLabel(rated)).rejects.toMatchObject({ code: 'LABEL_REQUEST_CONFLICT' })
+    await expect(orderService.updateOrder(order.id, input, orderRepository, sellerId))
+      .rejects.toMatchObject({ code: 'ORDER_NOT_EDITABLE' })
+  })
+
+  test('assigns newly created active carriers to sellers and preserves revocations', async () => {
+    const carriers = await references.listCarriers()
+    const swiftShip = carriers.find(({ code }) => code === 'swiftship')
+    const parcelPost = carriers.find(({ code }) => code === 'parcelpost')
+    const newCarrier = await references.createCarrier({
+      name: 'New Carrier Portal Entry',
+      code: `portal_${randomUUID().slice(0, 8)}`,
+      trackingUrlTemplate: 'https://carrier.example/track/{trackingNumber}',
+    })
+    const profile = { name: 'Carrier Permissions', email: `${randomUUID()}@example.test`, carrierId: swiftShip.id }
+    const seller = await references.createSeller(profile, { ids: [swiftShip.id, parcelPost.id, newCarrier.id], assignedBy: 'admin-test' })
+    try {
+      expect(await references.listPermittedCarriers(seller.id)).toEqual([
+        expect.objectContaining({ code: 'parcelpost' }),
+        expect.objectContaining({ code: newCarrier.code }),
+        expect.objectContaining({ code: 'swiftship' }),
+      ])
+      await references.updateCarrier(parcelPost.id, { isActive: false })
+      expect(await references.listPermittedCarriers(seller.id)).toEqual([
+        expect.objectContaining({ code: newCarrier.code }), expect.objectContaining({ code: 'swiftship' }),
+      ])
+      await references.updateSeller(seller.id, {}, { ids: [], assignedBy: 'admin-test' })
+      await expect(references.updateSeller(seller.id, { name: 'Rejected update' }, { ids: [parcelPost.id], assignedBy: 'admin-test' }))
+        .rejects.toMatchObject({ code: 'INVALID_CARRIER_ASSIGNMENT' })
+      await initializePostgres(pool)
+      expect(await references.listPermittedCarriers(seller.id)).toEqual([])
+      expect(await references.getSeller(seller.id)).toMatchObject({ name: profile.name, carrierIds: [] })
+      const { rows } = await pool.query('SELECT is_active, assigned_by FROM seller_carriers WHERE seller_id = $1', [seller.id])
+      expect(rows).toEqual(Array(3).fill({ is_active: false, assigned_by: 'admin-test' }))
+      const updated = await references.updateSeller(seller.id, {}, { ids: [newCarrier.id], assignedBy: 'admin-test' })
+      expect(updated.carrierIds).toEqual([newCarrier.id])
+    } finally {
+      await references.updateCarrier(parcelPost.id, { isActive: true })
+      await references.deleteSeller(seller.id)
+    }
+  })
+
   test('reads and writes PostgreSQL carrier and seller references', async () => {
     const suffix = randomUUID()
-    const carrier = await references.createCarrier({ name: `Carrier ${suffix}`, contactEmail: `carrier-${suffix}@example.test`, phone: '555-0100' })
+    const trackingUrlTemplate = 'https://carrier.example/track/{trackingNumber}'
+    const code = `carrier_${suffix.slice(0, 12)}`
+    const carrier = await references.createCarrier({
+      name: `Carrier ${suffix}`, code, trackingUrlTemplate,
+      contactEmail: `carrier-${suffix}@example.test`, phone: '555-0100',
+    })
+    expect(carrier).toMatchObject({ code, carrierCode: code.toUpperCase(), trackingUrlTemplate })
+    const updatedCode = `${code}_new`
+    const newTemplate = 'https://carrier.example/find?id={trackingNumber}'
+    expect(await references.updateCarrier(carrier.id, { code: updatedCode, trackingUrlTemplate: newTemplate }))
+      .toMatchObject({ code: updatedCode, carrierCode: updatedCode.toUpperCase(), trackingUrlTemplate: newTemplate })
+    await expect(references.createCarrier({ name: `Duplicate code ${suffix}`, code: updatedCode, trackingUrlTemplate }))
+      .rejects.toMatchObject({ code: '23505' })
     const seller = await references.createSeller({ name: `Seller ${suffix}`, email: `seller-${suffix}@example.test`, address: 'Test address', carrierId: carrier.id })
     const fetched = await references.getSeller(seller.id)
     const listed = await references.listCarriers()

@@ -22,17 +22,18 @@
 
 ## System architecture
 
-The Order Service owns authentication, orders, and shipment status. The Tracking Service owns its event ledger and document index. Carrier Mock provides quotes and labels and sends signed shipment updates.
+The Order Service owns authentication, orders, and shipment status. The Tracking Service owns its event ledger and document index. Carrier Mock implements the external carrier API boundary for quotes, labels, and signed shipment updates. PostgreSQL holds seller-to-carrier permissions, and the Order Service checks them before using Redis or calling a carrier.
 
 ```mermaid
 %%{init: {"flowchart": {"nodeSpacing": 24, "rankSpacing": 30}}}%%
 flowchart TD
-    Web["React web app"] -->|"REST and GraphQL"| Order["Order Service"]
+    Web["React web app"] --> AuthContext["AuthContext and protected routes"]
+    AuthContext -->|"Authenticated REST and GraphQL"| Order["Order Service"]
     Order -.->|"Socket.IO status updates"| Web
     Order -->|"Users, orders, shipments"| Mongo[("MongoDB")]
-    Order -->|"Seller and carrier references"| OrderDB[("Order PostgreSQL")]
-    Order -->|"Rate lookups"| Redis[("Redis")]
-    Order -->|"Quotes and labels"| Carrier["Carrier Mock"]
+    Order -->|"Sellers, carriers and seller_carriers"| OrderDB[("Order PostgreSQL")]
+    Order -->|"Seller-scoped quotes and invalidation"| Redis[("Redis")]
+    Order -->|"Quotes and labels"| Carrier["External carrier APIs via Carrier Mock"]
     Carrier -->|"HMAC-signed webhook"| Order
     Order -.->|"Tracking and document events"| Queue["AWS SQS tracking queue"]
     Queue -.->|"Long-poll delivery"| Tracking["Tracking Service"]
@@ -45,7 +46,7 @@ flowchart TD
     Tracking -.->|"Metrics and traces"| Obs
     Queue -.-> AWSMon["Amazon CloudWatch"]
     DLQ -.-> AWSMon
-    class Web frontend
+    class Web,AuthContext frontend
     class Order,Carrier,Tracking backend
     class Mongo,OrderDB,Redis,TrackingDB data
     class Queue,DLQ,S3 aws
@@ -76,10 +77,18 @@ flowchart TD
     Setup -->|"Password saved"| SignIn
     SetupRequired -->|No| Token["Issue access JWT"]
     Token --> Dashboard["Open Admin or Seller dashboard"]
-    Dashboard --> Create["Create assigned or seller-owned order"]
+    Dashboard --> Admin{"Admin role?"}
+    Admin -->|Yes| Manage["Manage seller accounts, carriers and permissions"]
+    Admin -->|No| Create["Create assigned or seller-owned order"]
+    Manage --> Permissions[("Manage assignments in Order PostgreSQL")]
+    Manage --> Cancel["Request cancellation of an eligible order"]
+    Cancel --> CancelAudit[("Store cancellation and audit in MongoDB")]
+    Permissions --> Create
     Create --> Save[("MongoDB stores Pending order")]
-    Save --> Quote["Compare carrier rates and select a quote"]
-    Quote --> Ship["Create label and tracking number, then generate manifest"]
+    Save --> Allowed{"Any active permitted carriers?"}
+    Allowed -->|No| NoCarriers(["Show carrier assignment message"])
+    Allowed -->|Yes| Quote["Compare authorised cached or live quotes and select a rate"]
+    Quote --> Ship["Revalidate the carrier and generate the label and manifest"]
 
     Ship -.->|"Document events"| Queue["AWS SQS tracking queue"]
     Ship --> Carrier["Carrier reports shipment milestones"]
@@ -101,9 +110,9 @@ flowchart TD
     Retry -.->|"Receive limit reached"| Dead["SQS dead-letter queue"]
     Dead -.-> Alarm["CloudWatch alarm and operator investigation"]
 
-    class SignIn,Unauthorized,Setup,Dashboard,Create,Quote,Refresh frontend
-    class Auth,Valid,SetupRequired,SetupToken,Token,Ship,Carrier,Ingest,Worker,Document,Update backend
-    class Save,ViewDB,Ledger data
+    class SignIn,Unauthorized,Setup,Dashboard,Create,Quote,Refresh,Manage,NoCarriers frontend
+    class Auth,Valid,SetupRequired,SetupToken,Token,Ship,Carrier,Ingest,Worker,Document,Update,Admin,Cancel,Allowed backend
+    class Save,ViewDB,Ledger,Permissions,CancelAudit data
     class Queue,Store,Delete,Retry,Dead aws
     class Alarm monitoring
     classDef frontend fill:#dbeafe,stroke:#2563eb,color:#102a56
@@ -218,7 +227,7 @@ flowchart TD
 
 ## C. Carrier rate comparison
 
-The service queries SwiftShip, ParcelPost, and GreenFreight in parallel on a cache miss. Retry and circuit decisions apply per carrier. A breaker opens after three consecutive failed operations and allows one half-open probe after 15 seconds.
+The service queries the seller’s active assigned integrations in parallel on a cache miss. The supported integrations are SwiftShip, ParcelPost, and GreenFreight. Retry and circuit decisions apply per carrier. A breaker opens after three consecutive failed operations and allows one half-open probe after 15 seconds.
 
 ```mermaid
 %%{init: {"flowchart": {"nodeSpacing": 24, "rankSpacing": 30}}}%%
@@ -227,9 +236,13 @@ flowchart TD
     Form --> Check{"Order scope and dimensions valid?"}
     Check -->|No| Fix["Show validation or order error"]
     Fix --> Form
-    Check -->|Yes| Lookup[("Look up rate key in Redis when available")]
+    Check -->|Yes| Permissions[("Read active carrier assignments from PostgreSQL")]
+    Permissions --> Allowed{"Any active permitted carriers?"}
+    Allowed -->|No| Unassigned(["Show no-active-carriers message"])
+    Allowed -->|Yes| Lookup[("Look up seller and carrier scoped rate key in Redis")]
     Lookup --> Hit{"Cached result returned?"}
-    Hit -->|Yes| Show["Display available rates"]
+    Hit -->|Yes| Recheck["Recheck current permissions"]
+    Recheck --> Show["Display authorised rates"]
     Hit -->|No| Parallel["On miss or Redis failure, start parallel carrier lookups"]
 
     Parallel --> Gate{"Breaker permits request or recovery probe?"}
@@ -247,12 +260,12 @@ flowchart TD
 
     Merge --> All{"All carrier calls succeeded?"}
     All -->|Yes| Cache[("Cache full result in Redis for 60 s when available")]
-    Cache -->|"Return even if cache write fails"| Show
+    Cache -->|"Continue even if cache write fails"| Recheck
     All -->|No| Any{"Any quotes available?"}
     Any -->|No| NoRates["Show 503 and allow retry"]
     NoRates --> Form
     Any -->|Yes| Partial["Report unavailable carriers with the partial result"]
-    Partial --> Show
+    Partial --> Recheck
 
     Show --> Choose["Select a carrier rate"]
     Choose --> Current{"Quote still available on recheck?"}
@@ -261,9 +274,10 @@ flowchart TD
     Current -->|Yes| Save[("Save selected rate in MongoDB")]
     Save --> End(["Rate selected"])
 
-    class Form,Fix,Show,NoRates,Choose,Refresh frontend
+    class Form,Fix,Show,NoRates,Choose,Refresh,Unassigned frontend
     class Check,Hit,Parallel,Gate,Call,OK,Retry,Backoff,Record,Success,Unavailable,Merge,All,Any,Partial,Current backend
-    class Lookup,Cache,Save data
+    class Permissions,Lookup,Cache,Save data
+    class Allowed,Recheck backend
     classDef frontend fill:#dbeafe,stroke:#2563eb,color:#102a56
     classDef backend fill:#dcfce7,stroke:#15803d,color:#123923
     classDef data fill:#ede9fe,stroke:#7c3aed,color:#352069
@@ -280,7 +294,9 @@ Label and manifest requests are synchronous. With the tracking queue configured,
 %%{init: {"flowchart": {"nodeSpacing": 24, "rankSpacing": 30}}}%%
 flowchart TD
     Start(["Start with a selected carrier rate"]) --> Label["Request label through Order Service"]
-    Label --> Ready{"Label created by carrier or already saved?"}
+    Label --> Eligible{"Order eligible and selected carrier permitted, or label already saved?"}
+    Eligible -->|No| LabelError
+    Eligible -->|Yes| Ready{"Label created by carrier or already saved?"}
     Ready -->|No| LabelError(["Show missing rate or carrier error"])
     Ready -->|Yes| ShipDB[("Save or reuse shipment, label reference, and tracking number in MongoDB")]
     ShipDB --> LabelEvent["Publish label-created event and await SQS acknowledgement"]
@@ -320,7 +336,7 @@ flowchart TD
     Exception -->|"Carrier cancels shipment"| Cancelled(["Cancelled"])
 
     class Manifest,LabelRetry,ManifestRetry frontend
-    class Label,Ready,LabelEvent,LabelSent,LabelAvailable,CanManifest,ManifestEvent,ManifestSent,ManifestAvailable,Worker,Pickup,Transit,Delivery,Delivered,Exception,Resume,Hold,Cancelled backend
+    class Eligible,Label,Ready,LabelEvent,LabelSent,LabelAvailable,CanManifest,ManifestEvent,ManifestSent,ManifestAvailable,Worker,Pickup,Transit,Delivery,Delivered,Exception,Resume,Hold,Cancelled backend
     class ShipDB,ManifestDB,Index data
     class Queue,S3,Retry aws
     classDef frontend fill:#dbeafe,stroke:#2563eb,color:#102a56
@@ -514,6 +530,273 @@ flowchart TD
     classDef monitoring fill:#ccfbf1,stroke:#0f766e,color:#134e4a
     classDef operations fill:#e2e8f0,stroke:#475569,color:#1e293b
 ```
+
+## I. Admin and carrier management
+
+ShipHub reuses Admin and Seller roles, AuthContext, temporary-password setup, seller profile and account status management, and order creation and assignment. The changes add an Admin Carriers tab, seller carrier permissions, permission-aware rate and label requests, and audited Admin cancellation. Sellers can see their available carriers in their own Carriers tab.
+
+### I.1 Admin management
+
+```mermaid
+flowchart TD
+    Start(["Open Admin dashboard"]) --> Role{"Admin authorised?"}
+    Role -->|No| Deny(["Return 401 or 403"])
+    Role -->|Yes| Menu["Manage sellers, carriers or orders"]
+    Menu --> Seller["Create, edit, activate or deactivate seller"]
+    Menu --> Carrier["Create, edit, activate or deactivate carrier"]
+    Menu --> Orders["View orders, create or assign an order, or request cancellation"]
+    Seller --> Validate{"Inputs and references valid?"}
+    Carrier --> Validate
+    Orders --> Validate
+    Validate -->|No| Error["Show validation or conflict error"]
+    Error --> Menu
+    Validate -->|Yes| Save[("Save change in PostgreSQL or MongoDB")]
+    Save --> Audit["Log administrative change"]
+    Audit --> Done(["Refresh affected view"])
+    class Start,Menu,Error,Done frontend
+    class Role,Seller,Carrier,Orders,Validate,Audit backend
+    class Save data
+    classDef frontend fill:#dbeafe,stroke:#2563eb,color:#102a56
+    classDef backend fill:#dcfce7,stroke:#15803d,color:#123923
+    classDef data fill:#ede9fe,stroke:#7c3aed,color:#352069
+    classDef aws fill:#fef3c7,stroke:#b45309,color:#522b09
+```
+
+### I.2 Seller creation and carrier assignment
+
+```mermaid
+flowchart TD
+    Start(["Admin opens Sellers"]) --> Pick["Select active carriers or clear the selection"]
+    Pick --> New{"Creating a seller account?"}
+    New -->|Yes| Existing["Use existing registration with temporary password"]
+    New -->|No| Update["Update existing seller and carrier assignments"]
+    Existing --> Valid{"Assignment set valid?"}
+    Update --> Valid
+    Valid -->|No| Error["Return 400 and keep previous assignments"]
+    Error --> Pick
+    Valid -->|Yes| Store[("Apply seller profile and assignment set in one PostgreSQL transaction")]
+    Store --> Account{"New login account required?"}
+    Account -->|Yes| User[("Create MongoDB user requiring password setup")]
+    Account -->|No| Invalidate[("Invalidate Redis quote entries")]
+    User --> Created{"Account created?"}
+    Created -->|No| Rollback["Remove newly created seller and assignments"]
+    Rollback --> Fail(["Report registration error"])
+    Created -->|Yes| Invalidate
+    Invalidate --> Done(["Return saved seller and assignment set"])
+    class Start,Pick,Error,Done frontend
+    class New,Existing,Update,Valid,Account,Created,Rollback backend
+    class Store,User,Invalidate data
+    classDef frontend fill:#dbeafe,stroke:#2563eb,color:#102a56
+    classDef backend fill:#dcfce7,stroke:#15803d,color:#123923
+    classDef data fill:#ede9fe,stroke:#7c3aed,color:#352069
+    classDef aws fill:#fef3c7,stroke:#b45309,color:#522b09
+```
+
+### I.3 Carrier creation and management
+
+```mermaid
+flowchart TD
+    Start(["Admin opens Carriers"]) --> Submit["Create, edit, activate or deactivate a carrier"]
+    Submit --> Valid{"Request authorised and valid?"}
+    Valid -->|No| Error(["Return validation or permission error"])
+    Valid -->|Yes| Save[("Update carrier record and preserve its history")]
+    Save --> Active{"Carrier active?"}
+    Active -->|Yes| CanAssign["Available to Admin for seller assignment"]
+    Active -->|No| Skip["Unavailable for new assignments, rates and labels"]
+    CanAssign --> Clear[("Invalidate Redis quote entries")]
+    Skip --> Clear
+    Clear --> Done(["Refresh Carriers view"])
+    class Start,Submit,Done frontend
+    class Valid,CanAssign,Skip backend
+    class Save,Clear data
+    classDef frontend fill:#dbeafe,stroke:#2563eb,color:#102a56
+    classDef backend fill:#dcfce7,stroke:#15803d,color:#123923
+    classDef data fill:#ede9fe,stroke:#7c3aed,color:#352069
+    classDef aws fill:#fef3c7,stroke:#b45309,color:#522b09
+```
+
+### I.4 Seller carrier permission validation
+
+```mermaid
+flowchart TD
+    Start(["Open Carriers or request fulfilment"]) --> Scope{"Session and order ownership valid?"}
+    Scope -->|No| Deny(["Return 401, 403 or scoped 404"])
+    Scope -->|Yes| Read[("Join active assignments to active carriers in PostgreSQL")]
+    Read --> Allowed{"At least one eligible carrier?"}
+    Allowed -->|No| Empty(["Show empty carrier list or 409 for rates"])
+    Allowed -->|Yes| Specific{"Request refers to a specific carrier?"}
+    Specific -->|No| Return(["List permitted carriers and query configured integrations for rates"])
+    Specific -->|Yes| Match{"Carrier permitted and integration configured?"}
+    Match -->|No| Error(["Reject stale quote or label request"])
+    Match -->|Yes| Proceed(["Continue fulfilment"])
+    class Start,Empty frontend
+    class Scope,Allowed,Specific,Match,Return,Proceed backend
+    class Read data
+    classDef frontend fill:#dbeafe,stroke:#2563eb,color:#102a56
+    classDef backend fill:#dcfce7,stroke:#15803d,color:#123923
+    classDef data fill:#ede9fe,stroke:#7c3aed,color:#352069
+    classDef aws fill:#fef3c7,stroke:#b45309,color:#522b09
+```
+
+### I.5 Seller rate comparison and selection
+
+```mermaid
+flowchart TD
+    Start(["Open an eligible order"]) --> Input["Enter package dimensions"]
+    Input --> Validate{"Order and dimensions eligible?"}
+    Validate -->|No| Fix["Show validation or fulfilment error"]
+    Fix --> Input
+    Validate -->|Yes| Quote["Get permitted quotes through flow I.6 with per-carrier retries and circuit breakers"]
+    Quote --> Available{"Any rates available?"}
+    Available -->|No| TryAgain(["Show no rates or carrier outage message"])
+    Available -->|Yes| Display["Display rates and any partial outage"]
+    Display --> Select["Select a rate"]
+    Select --> Current{"Quote still current and carrier permitted?"}
+    Current -->|No| Retry["Return 409 and request fresh quotes"]
+    Retry --> Input
+    Current -->|Yes| Save[("Save the rate to the unchanged Pending order in MongoDB")]
+    Save --> Done(["Rate selected"])
+    class Start,Input,Fix,Display,Select,Retry frontend
+    class Validate,Quote,Available,Current backend
+    class Save data
+    classDef frontend fill:#dbeafe,stroke:#2563eb,color:#102a56
+    classDef backend fill:#dcfce7,stroke:#15803d,color:#123923
+    classDef data fill:#ede9fe,stroke:#7c3aed,color:#352069
+    classDef aws fill:#fef3c7,stroke:#b45309,color:#522b09
+```
+
+### I.6 Redis caching and carrier permissions
+
+```mermaid
+flowchart TD
+    Start(["Request rates or select a quote"]) --> Postgres[("Load current permissions from PostgreSQL")]
+    Postgres --> Permitted{"Any active carrier assignments?"}
+    Permitted -->|No| Deny(["Return 409 NO_ACTIVE_CARRIERS"])
+    Permitted -->|Yes| Key["Build key from seller, sorted carrier codes and shipment inputs"]
+    Key --> Lookup[("Check Redis for a full result")]
+    Lookup --> Hit{"Cache hit?"}
+    Hit -->|Yes| Check[("Re-read PostgreSQL permissions")]
+    Hit -->|No| Query["Fetch only permitted carriers, including on Redis outage"]
+    Query --> Complete{"All permitted carriers succeeded?"}
+    Complete -->|Yes| Store[("Cache full response for 60 seconds")]
+    Store --> Check
+    Complete -->|No| Partial{"Any quotes returned?"}
+    Partial -->|Yes| Check
+    Partial -->|No| Error(["Return 503 for total outage"])
+    Check --> Return(["Filter and return currently authorised rates"])
+    Edit["Admin changes assignment or carrier"] --> Commit[("Commit new PostgreSQL permissions")]
+    Commit --> Revoke[("Invalidate Redis quote keys")]
+    class Start frontend
+    class Permitted,Key,Hit,Query,Complete,Partial,Return,Edit backend
+    class Postgres,Lookup,Check,Store,Commit,Revoke data
+    classDef frontend fill:#dbeafe,stroke:#2563eb,color:#102a56
+    classDef backend fill:#dcfce7,stroke:#15803d,color:#123923
+    classDef data fill:#ede9fe,stroke:#7c3aed,color:#352069
+    classDef aws fill:#fef3c7,stroke:#b45309,color:#522b09
+```
+
+### I.7 Shipping label generation
+
+```mermaid
+flowchart TD
+    Start(["Request label for selected rate"]) --> Cancelled{"Order cancelled?"}
+    Cancelled -->|Yes| Reject(["Return 409"])
+    Cancelled -->|No| Existing{"Label already saved?"}
+    Existing -->|Yes| Replay["Resume saved shipment or reuse existing shipment"]
+    Existing -->|No| Reserve[("Reserve eligible Pending order in MongoDB")]
+    Reserve --> Valid{"Reservation and active carrier permission valid?"}
+    Valid -->|No| Fail["Release acquired reservation and report conflict"]
+    Valid -->|Yes| Carrier["Request label from approved carrier"]
+    Carrier --> Success{"Carrier returned label?"}
+    Success -->|No| Fail
+    Success -->|Yes| Save[("Persist label and lock edits in MongoDB")]
+    Save --> Replay
+    Replay --> Reply(["Return shipment and display Label Created"])
+    Replay -.->|"When tracking queue is configured"| SQS["Publish label-created event to SQS"]
+    Fail --> Retry(["Correct the order or refresh rates and retry"])
+    class Start,Reply,Retry frontend
+    class Cancelled,Existing,Replay,Valid,Carrier,Success,Fail backend
+    class Reserve,Save data
+    class SQS aws
+    classDef frontend fill:#dbeafe,stroke:#2563eb,color:#102a56
+    classDef backend fill:#dcfce7,stroke:#15803d,color:#123923
+    classDef data fill:#ede9fe,stroke:#7c3aed,color:#352069
+    classDef aws fill:#fef3c7,stroke:#b45309,color:#522b09
+```
+
+### I.8 Admin order cancellation
+
+```mermaid
+flowchart TD
+    Start(["Admin confirms cancellation"]) --> Role{"Admin authorised?"}
+    Role -->|No| Deny(["Return 403"])
+    Role -->|Yes| Read[("Load order and persisted shipment or label")]
+    Read --> Pending{"Order Pending?"}
+    Pending -->|No| Prior{"Already Cancelled?"}
+    Prior -->|Yes| Done(["Return Cancelled order and refresh dashboard"])
+    Prior -->|No| Conflict(["Return order status conflict"])
+    Pending -->|Yes| Label{"Label exists or label request in progress?"}
+    Label -->|Yes| Block(["Return 409. Existing carrier integration has no label void operation."])
+    Label -->|No| Save[("Atomically save Cancelled status, Admin ID, time and previous status")]
+    Save --> Changed{"Write succeeded?"}
+    Changed -->|No| Read
+    Changed -->|Yes| Stop["Block editing, rate selection and new fulfilment"]
+    Stop --> Done
+    class Start,Done frontend
+    class Role,Pending,Prior,Label,Changed,Stop backend
+    class Read,Save data
+    classDef frontend fill:#dbeafe,stroke:#2563eb,color:#102a56
+    classDef backend fill:#dcfce7,stroke:#15803d,color:#123923
+    classDef data fill:#ede9fe,stroke:#7c3aed,color:#352069
+    classDef aws fill:#fef3c7,stroke:#b45309,color:#522b09
+```
+
+### PostgreSQL relationship and migration
+
+```mermaid
+erDiagram
+    SELLERS ||--o{ SELLER_CARRIERS : has
+    CARRIERS ||--o{ SELLER_CARRIERS : permits
+    SELLERS {
+        id id PK "UUID or existing generated integer"
+        string name
+        string email UK
+        id carrier_id FK "Legacy preferred carrier"
+    }
+    CARRIERS {
+        id id PK "UUID or existing generated integer"
+        string name
+        string code UK "Normalized carrier code"
+        string carrier_code UK "Legacy carrier code"
+        string tracking_url_template "HTTPS tracking address"
+        boolean is_active
+    }
+    SELLER_CARRIERS {
+        id seller_id PK,FK
+        id carrier_id PK,FK
+        boolean is_active
+        string assigned_by
+        datetime created_at
+        datetime updated_at
+    }
+```
+
+The composite primary key prevents duplicate assignments. A partial index supports active carrier lookups. The migration matches the existing seller and carrier ID types, backfills legacy preferred-carrier references, preserves existing carrier account details and revoked assignments on reapplication, and registers the three preconfigured carrier integrations. Existing orders, shipment history, and documents remain in their original stores. Sellers without an active configured assignment need an Admin to grant one before their next rate comparison or new label.
+
+### API and cache behavior
+
+| Entry point | Behavior |
+| --- | --- |
+| `POST /api/v1/sellers`, `PATCH /api/v1/sellers/:id` | Admin can submit `carrierIds` as the full permission set. An empty array revokes all assignments. Omitting it leaves the set unchanged. |
+| `GET /api/v1/carriers`, `POST /api/v1/carriers`, `PATCH /api/v1/carriers/:id` | Admin lists, creates, and edits carrier records. `isActive` controls availability. The existing DELETE endpoint deactivates the record and preserves its references. New records require a unique code and an HTTPS tracking URL template containing `{trackingNumber}`. Live rates require a configured carrier integration. |
+| `GET /api/v1/carriers/permitted` | Seller receives active assigned carriers with their rate integration status. |
+| `POST /api/v1/orders/:id/rates`, `POST /api/v1/orders/:id/rate` | Scope to the persisted order seller and recheck permissions before returning quotes or saving the selection. Only assigned carriers with a configured integration are queried for rates. |
+| `POST /api/v1/orders/:id/shipments/labels` | Recheck the selected carrier before requesting a new label. A saved label can still be opened or retried after permissions change. |
+| `PATCH /api/v1/orders/:id/status`, GraphQL `updateOrderStatus` | Admin cancellation requires a Pending unlabelled order with no unresolved label request. Conflict responses identify an in-progress request, a label that cannot be voided, or an ineligible order status. |
+
+Permission checks read PostgreSQL on every operation. Redis keys use the seller ID, sorted permitted rate integration codes, and normalized shipment inputs. Only complete outcomes are cached for 60 seconds. Admin changes trigger best-effort quote invalidation. If Redis is unavailable, PostgreSQL checks and the permission-scoped key still enforce current assignments.
+
+The carrier may already have accepted a request when a label response is lost. The mock's label generation is idempotent for fixed inputs. If a carrier response arrives and local persistence fails, the order retains its label reservation and can retry after two minutes. Admin cancellation rejects outstanding reservations. Carrier webhooks continue to follow the shipment transition table for existing shipments.
 
 ## Implementation references
 

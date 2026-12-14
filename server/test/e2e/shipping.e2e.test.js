@@ -4,6 +4,7 @@ import { createServer } from 'node:http'
 import net from 'node:net'
 import { fileURLToPath } from 'node:url'
 import request from 'supertest'
+import { carrierCodes } from '../../constants/carrierCodes.js'
 import { createApp } from '../../app.js'
 import { createCarrierClient } from '../../services/carrierClient.js'
 import { createRateService } from '../../services/rateService.js'
@@ -11,6 +12,7 @@ import { createShipmentService } from '../../services/shipmentService.js'
 import * as orders from '../../services/orderService.js'
 
 const sellerId = 'a7f74b15-b2e1-4d3b-ae28-78ca9724ef7a'
+const listPermittedCarriers = async () => carrierCodes.map((code) => ({ code }))
 const apiKey = 'e2e-carrier-api-key-01234567890123456789'
 const webhookSecret = 'e2e-carrier-webhook-secret-0123456789'
 const adminKey = 'e2e-carrier-fault-admin-key-0123456789'
@@ -46,11 +48,23 @@ function createMemoryRepositories() {
       }
       return Object.assign(order, changes)
     },
-    async saveGeneratedLabel(snapshot, generatedLabel) {
+    async reserveLabel(snapshot, token, startedAt) {
+      const order = await this.findById(snapshot.id, snapshot.sellerId)
+      if (!order || order.labelRequest || order.status !== 'Pending' || order.generatedLabel) return null
+      order.labelRequest = { token, startedAt }
+      return order
+    },
+    async releaseLabel(id, token) {
+      const order = await this.findById(id)
+      if (order?.labelRequest?.token === token) delete order.labelRequest
+    },
+    async saveGeneratedLabel(snapshot, generatedLabel, token) {
       const order = await this.findById(snapshot.id, snapshot.sellerId)
       if (!order || order.status !== 'Pending' || order.generatedLabel ||
         order.selectedRate?.rateId !== snapshot.selectedRate.rateId ||
         order.customerName !== snapshot.customerName) return null
+      if (token && order.labelRequest?.token !== token) return null
+      delete order.labelRequest
       return Object.assign(order, { generatedLabel })
     },
     async selectRate(id, owner, selectedRate) {
@@ -138,15 +152,17 @@ describe('shipping workflow with the real mock carrier', () => {
       selectOrderRate: (id, selected, owner, _repository, snapshot) =>
         orders.selectOrderRate(id, selected, owner, stores.orderRepository, snapshot),
       getOrderForLabel: (id, owner) => orders.getOrderForLabel(id, owner, stores.orderRepository),
-      saveGeneratedLabel: (order, label) => orders.saveGeneratedLabel(order, label, stores.orderRepository),
+      reserveLabel: (order) => orders.reserveLabel(order, stores.orderRepository),
+      releaseLabel: (id, token) => orders.releaseLabel(id, token, stores.orderRepository),
+      saveGeneratedLabel: (order, label, _repository, token) => orders.saveGeneratedLabel(order, label, stores.orderRepository, token),
       updateOrder: (id, input, _repository, owner) => orders.updateOrder(id, input, stores.orderRepository, owner),
       updateOrderStatus: (id, input, _repository, owner) => orders.updateOrderStatus(id, input, stores.orderRepository, owner),
     }
     const sink = createServer()
     apiServer = sink
     const carrierClient = createCarrierClient({ baseUrl: 'http://127.0.0.1:1', apiKey })
-    const rateService = createRateService({ orderService, carrierClient })
-    shipmentService = createShipmentService({ orderService, carrierClient, repository: stores.shipmentRepository })
+    const rateService = createRateService({ orderService, carrierClient, listPermittedCarriers })
+    shipmentService = createShipmentService({ orderService, carrierClient, repository: stores.shipmentRepository, listPermittedCarriers })
     const authService = {
       async authenticate(header) {
         if (header === 'Bearer admin-token') return { role: 'admin', sellerId: null }
@@ -206,13 +222,13 @@ describe('shipping workflow with the real mock carrier', () => {
     carrierBase = `http://127.0.0.1:${discovered}`
     await waitForHealth(carrierBase, carrier, () => carrierLogs)
     const liveClient = createCarrierClient({ baseUrl: carrierBase, apiKey })
-    shipmentService = createShipmentService({ orderService, carrierClient: liveClient, repository: stores.shipmentRepository })
+    shipmentService = createShipmentService({ orderService, carrierClient: liveClient, repository: stores.shipmentRepository, listPermittedCarriers })
     app = createApp({
       orderService,
       referenceService,
       userService: { getSellerAccount: async () => ({ isActive: true }) },
       authService,
-      rateService: createRateService({ orderService, carrierClient: liveClient }),
+      rateService: createRateService({ orderService, carrierClient: liveClient, listPermittedCarriers }),
       shipmentService,
       carrierWebhookSecret: webhookSecret,
       enqueueCarrierEvent: async (event, carrierCode, correlationId) => {
@@ -330,10 +346,11 @@ describe('shipping workflow with the real mock carrier', () => {
     expect((await addFault({ mode: 'unavailable', endpoint: 'rates', carrierCode: 'swiftship' })).status).toBe(201)
     const partial = await request(app).post(`/api/v1/orders/${order.id}/rates`).set('Authorization', 'Bearer seller-token').send({ dimensions: { lengthCm: 30, widthCm: 20, heightCm: 10 } })
     expect(partial.status).toBe(200)
-    expect(partial.body.data).toHaveLength(2)
+    expect(partial.body.data.map(({ carrierCode }) => carrierCode).sort())
+      .toEqual(carrierCodes.filter((code) => code !== 'swiftship').sort())
     expect(partial.body.unavailableCarriers).toEqual([{ carrierCode: 'swiftship', reason: 'unavailable' }])
     await fetch(`${carrierBase}/admin/faults`, { method: 'DELETE', headers: { 'X-Admin-Key': adminKey } })
-    for (const carrierCode of ['swiftship', 'parcelpost', 'greenfreight']) {
+    for (const carrierCode of carrierCodes) {
       expect((await addFault({ mode: 'unavailable', endpoint: 'rates', carrierCode })).status).toBe(201)
     }
     const dims = { lengthCm: 30, widthCm: 20, heightCm: 10 }
