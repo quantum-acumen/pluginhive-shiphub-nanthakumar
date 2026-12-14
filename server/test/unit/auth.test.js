@@ -1,4 +1,5 @@
 import { createPublicKey, publicEncrypt, randomBytes, scryptSync } from 'node:crypto'
+import { jest } from '@jest/globals'
 import request from 'supertest'
 import { createApp } from '../../app.js'
 import { createAuthService } from '../../services/authService.js'
@@ -202,17 +203,26 @@ test('admin-created sellers can only set a password until they sign in with the 
   })
   await login(email, temporary).expect(401)
   await change(token, 'A third secure passphrase').expect(401)
-  const nextLogin = await login(email, replacement).expect(200)
-  expect(nextLogin.body.passwordChangeToken).toBeUndefined()
-  await currentUser(nextLogin.body.token).expect(200)
 
-  const nextTemporary = 'New temporary oak bench 17'
-  await userService.updateSellerAccount(sellerId, { password: nextTemporary })
-  await currentUser(nextLogin.body.token).expect(401)
-  const resetLogin = await login(email, nextTemporary).expect(200)
-  await change(resetLogin.body.passwordChangeToken, replacement).expect(204)
-  await currentUser(nextLogin.body.token).expect(401)
-  await currentUser(admin.body.token).expect(200)
+  // The login and password-change requests have exhausted the shared window.
+  const throttled = await login(email, replacement).expect('Retry-After', /^\d+$/).expect(429)
+  const retryAt = Date.now() + Number(throttled.headers['retry-after']) * 1000
+  const clock = jest.spyOn(Date, 'now').mockReturnValue(retryAt)
+  try {
+    const nextLogin = await login(email, replacement).expect(200)
+    expect(nextLogin.body.passwordChangeToken).toBeUndefined()
+    await currentUser(nextLogin.body.token).expect(200)
+
+    const nextTemporary = 'New temporary oak bench 17'
+    await userService.updateSellerAccount(sellerId, { password: nextTemporary })
+    await currentUser(nextLogin.body.token).expect(401)
+    const resetLogin = await login(email, nextTemporary).expect(200)
+    await change(resetLogin.body.passwordChangeToken, replacement).expect(204)
+    await currentUser(nextLogin.body.token).expect(401)
+    await currentUser(admin.body.token).expect(200)
+  } finally {
+    clock.mockRestore()
+  }
 }, 15_000)
 
 test('registration rolls back the seller row when user creation fails', async () => {
@@ -324,4 +334,11 @@ test('HTTP login accepts encrypted credentials once and rejects invalid submissi
   expect(success.body.user).toMatchObject({ email, role: 'admin' })
   expect(success.body.user.password).toBeUndefined()
   await api.get('/api/v1/auth/me').set('Authorization', `Bearer ${success.body.token}`).expect(200)
+
+  const throttledLogin = await submit(encrypt()).expect('Retry-After', /^\d+$/).expect(429)
+  expect(throttledLogin.body.error.code).toBe('RATE_LIMITED')
+
+  const changePath = '/api/v1/auth/password/change'
+  const throttledChange = await api.post(changePath).expect('Retry-After', /^\d+$/).expect(429)
+  expect(throttledChange.body.error.code).toBe('RATE_LIMITED')
 })
