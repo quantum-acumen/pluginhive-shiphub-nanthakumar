@@ -3,7 +3,7 @@ import request from 'supertest'
 import { createApp } from '../../app.js'
 import { createAuthService } from '../../services/authService.js'
 import { createUserService } from '../../services/userService.js'
-import { verifyAccessToken, verifySellerToken } from '../../utils/jwt.js'
+import { verifyAccessToken, verifyPasswordChangeToken, verifySellerToken } from '../../utils/jwt.js'
 
 const sellerId = 'c0a80101-0000-4000-8000-000000000001'
 const userId = '65f1a2b3c4d5e6f7890a1234'
@@ -18,6 +18,7 @@ function createRepositories() {
     findCredentialsByEmail: async (email) =>
       [...users.values()].find((user) => user.email === email) ?? null,
     findById: async (id) => users.get(id) ?? null,
+    findCredentialsById: async (id) => users.get(id) ?? null,
     findBySellerId: async (id) =>
       [...users.values()].find((user) => user.sellerId === id) ?? null,
     update: async (id, changes) => {
@@ -26,9 +27,17 @@ function createRepositories() {
       Object.assign(user, changes)
       return user
     },
+    updateCredentials: async (id, expected, changes) => {
+      const user = users.get(id)
+      if (!user?.isActive || Object.entries(expected).some(([key, value]) => user[key] !== value)) {
+        return null
+      }
+      Object.assign(user, changes)
+      return user
+    },
     create: async (data) => {
       const user = {
-        _id: userId,
+        _id: (BigInt(`0x${userId}`) + BigInt(users.size)).toString(16),
         role: 'user',
         isActive: true,
         isEmailVerified: false,
@@ -37,7 +46,7 @@ function createRepositories() {
         updatedAt: new Date('2026-12-05T00:00:00.000Z'),
         ...data,
       }
-      users.set(userId, user)
+      users.set(user._id, user)
       return user
     },
   }
@@ -77,17 +86,15 @@ test('seller registration, login, and JWT authentication use the linked seller a
   })
   expect(registered.user.password).toBeUndefined()
   expect(users.get(userId).password).not.toBe('seller-password-123')
-  expect(verifySellerToken(registered.token, secret)).toMatchObject({
+  expect(verifyPasswordChangeToken(registered.passwordChangeToken, secret)).toMatchObject({
     sub: userId,
     sellerId,
     role: 'seller',
   })
 
-  const authenticated = await authService.authenticate(
-    `Bearer ${registered.token}`,
-  )
-  expect(authenticated).toEqual({ userId, sellerId, role: 'seller' })
-
+  // Simulate a seller created before password setup was required.
+  delete users.get(userId).mustChangePassword
+  delete users.get(userId).passwordVersion
   const legacySalt = randomBytes(16).toString('hex')
   users.get(userId).password =
     `scrypt$${legacySalt}$${scryptSync('seller-password-123', legacySalt, 64).toString('hex')}`
@@ -96,6 +103,10 @@ test('seller registration, login, and JWT authentication use the linked seller a
     password: 'seller-password-123',
   })
   expect(loggedIn.token).toBeTruthy()
+  expect(verifySellerToken(loggedIn.token, secret)).toMatchObject({ sub: userId, sellerId })
+  expect(await authService.authenticate(`Bearer ${loggedIn.token}`)).toEqual({
+    userId, sellerId, role: 'seller',
+  })
   expect(users.get(userId).password).toMatch(/^\$2[ab]\$/)
   await expect(
     authService.login({
@@ -119,16 +130,90 @@ test('seller JWT rejects tampered tokens and disabled or deleted sellers', async
     email: 'seller@example.com',
     password: 'seller-password-123',
   })
+  expect(result.token).toBeUndefined()
+  const newPassword = 'Copper rivers cross cedar hills'
+  await authService.changeSellerPassword(result.passwordChangeToken, {
+    password: newPassword, confirmation: newPassword,
+  })
+  const { token } = await authService.login({ email: 'seller@example.com', password: newPassword })
 
   await expect(
-    authService.authenticate(`Bearer ${result.token.slice(0, -1)}x`),
+    authService.authenticate(`Bearer ${token.slice(0, -1)}x`),
   ).rejects.toMatchObject({ status: 401, code: 'UNAUTHORIZED' })
 
   users.get(userId).isActive = false
   await expect(
-    authService.authenticate(`Bearer ${result.token}`),
+    authService.authenticate(`Bearer ${token}`),
   ).rejects.toMatchObject({ status: 401, code: 'UNAUTHORIZED' })
 })
+
+test('admin-created sellers can only set a password until they sign in with the replacement', async () => {
+  const { users, userRepository, referenceService } = createRepositories()
+  const userService = createUserService(userRepository)
+  const authService = createAuthService({ userService, referenceService, users: userRepository, secret })
+  const adminPassword = 'admin-password-12345'
+  const adminEmail = 'admin@example.com'
+  await userService.ensureAdminAccount({ name: 'Admin', email: adminEmail, password: adminPassword })
+  const api = request(createApp({ authService, referenceService, userService }))
+  const { headers } = await api.head('/').expect(200)
+  const key = createPublicKey({
+    key: Buffer.from(headers['x-shiphub-login-key'], 'base64'), format: 'der', type: 'spki',
+  })
+  const encrypt = (password, label) => publicEncrypt({
+    key, oaepHash: 'sha256', oaepLabel: Buffer.from(JSON.stringify(label)),
+  }, Buffer.from(password, 'utf16le')).toString('base64')
+  const login = (email, password) => {
+    const sentAt = Date.now()
+    return api.post('/api/v1/auth/login').send({
+      email, sentAt, encryptedPassword: encrypt(password, [sentAt, email]),
+    })
+  }
+  const change = (token, password, confirmation = password) => api
+    .post('/api/v1/auth/password/change')
+    .set('Authorization', `Bearer ${token}`)
+    .send({
+      encryptedPassword: encrypt(password, [token, 'new-password']),
+      encryptedConfirmation: encrypt(confirmation, [token, 'confirm-password']),
+    })
+  const currentUser = (token) => api.get('/api/v1/auth/me').set('Authorization', `Bearer ${token}`)
+
+  const admin = await login(adminEmail, adminPassword).expect(200)
+  const email = 'new-seller@example.com'
+  const temporary = 'Temporary cedar bench 29'
+  const replacement = 'Blue skies over the harbour'
+  await api.post('/api/v1/sellers').set('Authorization', `Bearer ${admin.body.token}`)
+    .send({ name: 'New Seller', email, password: temporary }).expect(201)
+
+  const firstLogin = await login(email, temporary).expect(200)
+  const token = firstLogin.body.passwordChangeToken
+  expect(firstLogin.body.token).toBeUndefined()
+  await currentUser(token).expect(401)
+  await api.get('/api/v1/orders').set('Authorization', `Bearer ${token}`).expect(401)
+  await change(admin.body.token, replacement).expect(401)
+  await change(token, 'short').expect(400)
+  await change(token, replacement, 'Different password phrase').expect(400)
+  await change(token, temporary).expect(400)
+
+  const concurrent = await Promise.all([change(token, replacement), change(token, replacement)])
+  expect(concurrent.map(({ status }) => status).sort()).toEqual([204, 401])
+  expect([...users.values()].find((user) => user.email === email)).toMatchObject({
+    password: /^\$2[ab]\$/,
+    mustChangePassword: false,
+  })
+  await login(email, temporary).expect(401)
+  await change(token, 'A third secure passphrase').expect(401)
+  const nextLogin = await login(email, replacement).expect(200)
+  expect(nextLogin.body.passwordChangeToken).toBeUndefined()
+  await currentUser(nextLogin.body.token).expect(200)
+
+  const nextTemporary = 'New temporary oak bench 17'
+  await userService.updateSellerAccount(sellerId, { password: nextTemporary })
+  await currentUser(nextLogin.body.token).expect(401)
+  const resetLogin = await login(email, nextTemporary).expect(200)
+  await change(resetLogin.body.passwordChangeToken, replacement).expect(204)
+  await currentUser(nextLogin.body.token).expect(401)
+  await currentUser(admin.body.token).expect(200)
+}, 15_000)
 
 test('registration rolls back the seller row when user creation fails', async () => {
   const { userRepository, referenceService, sellers } = createRepositories()

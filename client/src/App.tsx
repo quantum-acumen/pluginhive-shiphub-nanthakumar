@@ -11,12 +11,14 @@ import {
 import {
   clearSession,
   getCurrentUser,
+  hasPendingPasswordChange,
 } from './api/auth'
 import type { AuthUser } from './api/auth'
 import { getSellers } from './api/references'
 import type { Seller } from './api/references'
 import FulfilmentPanel from './components/FulfilmentPanel'
 import SellerLogin from './components/SellerLogin'
+import SetSellerPassword from './components/SetSellerPassword'
 import AdminSellersPanel from './components/AdminSellersPanel'
 import AdminOrderEditForm from './components/AdminOrderEditForm'
 import { ORDER_STATUSES } from './types/order'
@@ -1026,8 +1028,19 @@ function SellerDashboard({ user, onLogout }: SellerDashboardProps) {
 
 function App() {
   const [user, setUser] = useState<AuthUser | null>(null)
+  const [passwordChangePending, setPasswordChangePending] = useState(hasPendingPasswordChange)
   const [authLoading, setAuthLoading] = useState(true)
   const [authError, setAuthError] = useState<string | null>(null)
+  const [successMessage, setSuccessMessage] = useState<string | null>(null)
+
+  const returnToSignIn = (message: string | null = null) => {
+    clearSession()
+    setUser(null)
+    setPasswordChangePending(false)
+    setAuthError(null)
+    setSuccessMessage(message)
+    window.location.hash = '/'
+  }
 
   useEffect(() => {
     let active = true
@@ -1035,7 +1048,10 @@ function App() {
       clearSession()
       if (active) {
         setUser(null)
+        setPasswordChangePending(false)
+        setSuccessMessage(null)
         setAuthError('Your session has expired. Please sign in again.')
+        window.location.hash = '/'
       }
     }
 
@@ -1066,13 +1082,28 @@ function App() {
   if (authLoading) {
     return <main className="auth-page"><p role="status">Checking seller session…</p></main>
   }
+  if (passwordChangePending) {
+    return (
+      <SetSellerPassword
+        onComplete={() => returnToSignIn('Password updated. Sign in with your new password.')}
+        onBackToLogin={() => returnToSignIn()}
+      />
+    )
+  }
   if (!user) {
     return (
       <SellerLogin
         initialError={authError}
-        onAuthenticated={(authenticatedUser) => {
+        successMessage={successMessage}
+        onSignIn={(result) => {
           setAuthError(null)
-          setUser(authenticatedUser)
+          setSuccessMessage(null)
+          if (result.status === 'password-change') {
+            setPasswordChangePending(true)
+            window.location.hash = '/set-password'
+          } else {
+            setUser(result.user)
+          }
         }}
       />
     )
@@ -1080,11 +1111,7 @@ function App() {
   return (
     <SellerDashboard
       user={user}
-      onLogout={() => {
-        clearSession()
-        setAuthError(null)
-        setUser(null)
-      }}
+      onLogout={() => returnToSignIn()}
     />
   )
 }

@@ -1,5 +1,6 @@
 import {
   createHash,
+  randomUUID,
   scrypt as scryptCallback,
   timingSafeEqual,
 } from 'node:crypto'
@@ -20,6 +21,10 @@ function isSupportedSellerId(id) {
 }
 const editableFields = new Set(['name', 'email', 'password', 'isActive'])
 const bcryptHashPattern = /^\$2[abxy]\$\d{2}\$[./A-Za-z0-9]{53}$/
+
+function temporaryPasswordState() {
+  return { mustChangePassword: true, passwordVersion: randomUUID() }
+}
 
 function toUserResponse(user) {
   return {
@@ -242,7 +247,10 @@ export function createUserService(repository = userRepository) {
       validateId(id)
       const changes = validateInput(input, true)
       if (changes.password) {
+        const existing = await repository.findById(id)
+        if (!existing) throw notFound('User')
         changes.password = await hashUserPassword(changes.password)
+        if (existing.role === 'seller') Object.assign(changes, temporaryPasswordState())
       }
       let user
       try {
@@ -259,10 +267,10 @@ export function createUserService(repository = userRepository) {
       }
       const data = validateInput(input)
       data.password = await hashUserPassword(data.password)
+      const passwordState = temporaryPasswordState()
       try {
-        return toUserResponse(
-          await repository.create({ ...data, sellerId, role: 'seller' }),
-        )
+        const user = await repository.create({ ...data, sellerId, role: 'seller', ...passwordState })
+        return { ...toUserResponse(user), ...passwordState }
       } catch (error) {
         handleDuplicateEmail(error)
       }
@@ -283,6 +291,7 @@ export function createUserService(repository = userRepository) {
       const changes = validateInput(input, true)
       if (changes.password) {
         changes.password = await hashUserPassword(changes.password)
+        Object.assign(changes, temporaryPasswordState())
       }
       try {
         const updated = await repository.update(

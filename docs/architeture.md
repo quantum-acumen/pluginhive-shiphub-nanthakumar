@@ -70,7 +70,11 @@ flowchart TD
     Auth --> Valid{"Credentials valid?"}
     Valid -->|No| Unauthorized["Return 401 and show sign-in error"]
     Unauthorized --> SignIn
-    Valid -->|Yes| Token["Issue role JWT"]
+    Valid -->|Yes| SetupRequired{"Seller password setup required?"}
+    SetupRequired -->|Yes| SetupToken["Issue password-change token only"]
+    SetupToken --> Setup["Seller sets and confirms a new password"]
+    Setup -->|"Password saved"| SignIn
+    SetupRequired -->|No| Token["Issue access JWT"]
     Token --> Dashboard["Open Admin or Seller dashboard"]
     Dashboard --> Create["Create assigned or seller-owned order"]
     Create --> Save[("MongoDB stores Pending order")]
@@ -97,8 +101,8 @@ flowchart TD
     Retry -.->|"Receive limit reached"| Dead["SQS dead-letter queue"]
     Dead -.-> Alarm["CloudWatch alarm and operator investigation"]
 
-    class SignIn,Unauthorized,Dashboard,Create,Quote,Refresh frontend
-    class Auth,Valid,Token,Ship,Carrier,Ingest,Worker,Document,Update backend
+    class SignIn,Unauthorized,Setup,Dashboard,Create,Quote,Refresh frontend
+    class Auth,Valid,SetupRequired,SetupToken,Token,Ship,Carrier,Ingest,Worker,Document,Update backend
     class Save,ViewDB,Ledger data
     class Queue,Store,Delete,Retry,Dead aws
     class Alarm monitoring
@@ -113,6 +117,8 @@ flowchart TD
 ## A. Authentication
 
 The login page supplies the public key. The browser submits RSA-OAEP ciphertext, the email, and a timestamp in one login request. The Order Service checks freshness and rejects reused ciphertext before verifying the password.
+
+When an Admin creates a seller account or issues a replacement temporary password, the Order Service hashes the password and marks the account as requiring setup. Signing in with that password returns a 15-minute password-change token. Protected APIs require a separate access JWT, which the seller receives after setting a new password and signing in again. Existing sellers keep their current sign-in flow until an Admin issues a temporary password.
 
 ```mermaid
 %%{init: {"flowchart": {"nodeSpacing": 24, "rankSpacing": 30}}}%%
@@ -129,18 +135,36 @@ flowchart TD
     Seller -->|Yes| SellerRef[("Look up linked seller in Order PostgreSQL")]
     SellerRef --> Linked{"Linked seller exists?"}
     Linked -->|No| Denied
-    Linked -->|Yes| Token["Generate role JWT and return user profile"]
+    Linked -->|Yes| SetupRequired{"Password setup required?"}
+    SetupRequired -->|No| Token["Generate access JWT and return user profile"]
     Seller -->|No| Token
-    Token --> Session["Store JWT in session storage"]
+    Token --> Session["Store access JWT in session storage"]
     Session --> Admin{"Admin role?"}
     Admin -->|Yes| AdminHome(["Open Admin dashboard"])
     Admin -->|No| SellerHome(["Open Seller dashboard"])
     Denied --> Error["Show sign-in error"]
     Error --> Form
 
-    class Form,Encrypt,Submit,Session,Admin,AdminHome,SellerHome,Error frontend
-    class Envelope,Denied,Verify,Seller,Linked,Token backend
-    class Read,SellerRef data
+    SetupRequired -->|Yes| SetupToken["Issue password-change token only"]
+    SetupToken --> NewPassword["Open Set New Password"]
+    NewPassword --> Match{"Passwords match and meet length rules?"}
+    Match -->|No| Correct["Show validation error"]
+    Correct --> NewPassword
+    Match -->|Yes| Change["Encrypt both fields and POST /api/v1/auth/password/change"]
+    Change --> Authorized{"Password-change session valid for this seller?"}
+    Authorized -->|No| SignInAgain["Return 401 and ask seller to sign in again"]
+    SignInAgain --> Form
+    Authorized -->|Yes| Strong{"New password passes validation and differs from the temporary password?"}
+    Strong -->|No| Correct
+    Strong -->|Yes| SavePassword[("Atomically replace password hash, clear setup flag, and rotate password version in MongoDB")]
+    SavePassword --> Saved{"Password updated?"}
+    Saved -->|No| SaveError["Show error and require a fresh sign-in if the session is stale"]
+    Saved -->|Yes| Success["Return 204, clear setup session, and show sign-in success message"]
+    Success --> Form
+
+    class Form,Encrypt,Submit,Session,Admin,AdminHome,SellerHome,Error,NewPassword,Match,Correct,Change,SignInAgain,SaveError,Success frontend
+    class Envelope,Denied,Verify,Seller,Linked,SetupRequired,SetupToken,Token,Authorized,Strong,Saved backend
+    class Read,SellerRef,SavePassword data
     classDef frontend fill:#dbeafe,stroke:#2563eb,color:#102a56
     classDef backend fill:#dcfce7,stroke:#15803d,color:#123923
     classDef data fill:#ede9fe,stroke:#7c3aed,color:#352069
@@ -148,6 +172,8 @@ flowchart TD
     classDef monitoring fill:#ccfbf1,stroke:#0f766e,color:#134e4a
     classDef operations fill:#e2e8f0,stroke:#475569,color:#1e293b
 ```
+
+The seller enters **New Password** and **Confirm Password**. The new password must have at least 15 characters, pass the server's strength checks, and differ from the temporary password. After MongoDB commits the replacement, the temporary password and password-change token can no longer be used. The Admin dashboard path continues to use the normal access JWT flow.
 
 ## B. Order management
 
@@ -491,7 +517,8 @@ flowchart TD
 
 ## Implementation references
 
-- Authentication and order creation use [the browser login client](../client/src/api/auth.ts), [the login API](../server/routes/auth.js), and [the order GraphQL resolver](../server/graphql/resolvers.js).
+- Authentication and seller password setup use [the browser auth client](../client/src/api/auth.ts), [the Set New Password screen](../client/src/components/SetSellerPassword.tsx), [the auth routes](../server/routes/auth.js), and [the auth service](../server/services/authService.js).
+- Order creation uses [the order GraphQL resolver](../server/graphql/resolvers.js).
 - Rate shopping and shipment rules are defined in [the rate service](../server/services/rateService.js), [the Redis cache](../server/services/rateCache.js), [the shipment service](../server/services/shipmentService.js), and [the shipment transition table](../server/constants/constant.js).
 - Event delivery and acknowledgement use [the webhook route](../server/routes/webhooks.js), [the private Order Service API](../server/internalEventsApp.js), [the tracking processor](../tracking-service/processor.js), and [the SQS polling loop](../tracking-service/index.js).
 - Deployment and monitoring are configured in [GitHub Actions CI](../.github/workflows/ci.yml), [Docker Compose](../docker-compose.yml), [the CloudFormation template](../infra/aws/tracking-events.yml), and [the Prometheus alert rules](../observability/prometheus-alerts.yml).

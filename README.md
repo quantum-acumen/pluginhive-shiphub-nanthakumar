@@ -167,7 +167,8 @@ Valid order statuses are `Pending`, `In Transit`, `Delivered`, and `Cancelled`; 
 | Method | Path | Description |
 | --- | --- | --- |
 | `POST` | `/api/v1/auth/register` | Create a seller and linked login account |
-| `POST` | `/api/v1/auth/login` | Exchange encrypted Admin or seller credentials for a role JWT |
+| `POST` | `/api/v1/auth/login` | Exchange encrypted credentials for an access token or seller password-change token |
+| `POST` | `/api/v1/auth/password/change` | Replace a temporary seller password |
 | `GET` | `/api/v1/auth/me` | Return the authenticated account and role |
 | `POST` | `/api/v1/orders/:id/rates` | Compare carrier rates for package dimensions |
 | `POST` | `/api/v1/orders/:id/rate` | Select a currently available rate |
@@ -177,9 +178,13 @@ Valid order statuses are `Pending`, `In Transit`, `Delivered`, and `Cancelled`; 
 | `PATCH` | `/api/v1/orders/:id/shipment/status` | Manually record pickup and delivery milestones |
 | `POST` | `/api/v1/webhooks/carriers/:carrierCode` | Receive an HMAC-signed carrier tracking event |
 
-The Admin account is bootstrapped from `ADMIN_EMAIL` and `ADMIN_PASSWORD`. Admins create linked seller accounts from the Admin dashboard. The legacy registration endpoint accepts `name`, `email`, `password` (8–128 characters), and optional `address`; it creates both a PostgreSQL seller and a linked MongoDB seller user. Login returns `{ "user": ..., "token": ... }`; the common UI stores the JWT in session storage and shows the dashboard matching the account role. Sellers can create orders for their own accounts. Orders created before seller ownership was introduced are not automatically assigned to a seller and remain inaccessible through seller-scoped APIs until reconciled by an administrator.
+The Admin account is bootstrapped from `ADMIN_EMAIL` and `ADMIN_PASSWORD`. Admins create linked seller accounts with a temporary password from the Admin dashboard. The legacy registration endpoint accepts `name`, `email`, `password` (8–128 characters), and optional `address`. It creates both a PostgreSQL seller and a linked MongoDB seller user. New sellers must replace the temporary password on first sign-in. Admins can issue a replacement temporary password through the seller update API, which requires the seller to set a new password again. Existing sellers can continue using their current passwords until an Admin issues a temporary one.
+
+An Admin or a seller who has completed setup receives `{ "user": ..., "token": ... }` on login. The UI stores that access token in session storage and opens the role dashboard. A seller with a temporary password receives `{ "user": ..., "passwordChangeToken": ... }` on login or registration. The 15-minute token only authorizes password setup. Sellers enter and confirm a new passphrase of at least 15 characters and sign in again after saving. Sellers can create orders for their own accounts. Orders without seller ownership remain inaccessible through seller-scoped APIs until assigned by an administrator.
 
 The web page includes the login public key, so submitting the form makes a single request to `POST /api/v1/auth/login`. API clients can obtain the Base64-encoded SPKI public key from the `X-ShipHub-Login-Key` header on `HEAD /` and reuse it until the API instance restarts. Generate `sentAt` as the current Unix timestamp in milliseconds and encrypt the UTF-16LE password with RSA-OAEP using SHA-256 and the UTF-8 encoding of `JSON.stringify([sentAt, email])` as the label. Send `{ "email": "...", "sentAt": 0, "encryptedPassword": "..." }` with the actual timestamp and the ciphertext in standard Base64. Encrypt again on each attempt. The API rejects timestamps more than two minutes old or more than 30 seconds ahead and rejects reused ciphertext. Serve the UI and API over HTTPS outside localhost. Reload the page after an API restart to pick up its new key.
+
+For password setup, send the password-change token as the bearer token to `POST /api/v1/auth/password/change`. Use the same RSA-OAEP password encoding with labels `JSON.stringify([token, "new-password"])` and `JSON.stringify([token, "confirm-password"])` for the `encryptedPassword` and `encryptedConfirmation` fields respectively. HTTP 204 means the new password is saved and the temporary credentials have been invalidated.
 
 Rate and rate-selection requests take dimensions in centimeters, each greater than `0` and at most `300`:
 
@@ -195,7 +200,7 @@ Rate and rate-selection requests take dimensions in centimeters, each greater th
 
 Rate selection includes the returned `rateId` and the same dimensions. Labels are idempotent per order: repeating a label request returns the existing shipment. The mock carrier is reachable locally at `http://localhost:4010`; it requires `X-Api-Key: <CARRIER_MOCK_API_KEY>` for its API. To simulate a tracking event after label creation, POST to `/events` with `carrierCode`, the returned `trackingNumber`, and an `eventType` such as `PICKED_UP`, `IN_TRANSIT`, `OUT_FOR_DELIVERY`, or `DELIVERED`. Delivery is asynchronous and retries temporary failures with backoff. The ShipHub webhook verifies `X-Carrier-Signature` over the exact request body, rejects invalid transitions, and ignores duplicate event IDs.
 
-For the manual seller and carrier check, sign in as Admin in the web app. Read the token from the browser's Session Storage entry `shiphub.accessToken`. After creating the seller, sign in as that seller in the web app and read its token from the same entry.
+For the manual seller and carrier check, sign in as Admin in the web app. Read the token from the browser's Session Storage entry `shiphub.accessToken`. After creating the seller, sign in with the temporary password, set a new password, and sign in again to read the seller's access token from the same entry.
 
 ```sh
 export API=http://localhost:4000

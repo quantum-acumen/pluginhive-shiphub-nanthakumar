@@ -10,6 +10,11 @@ const modulusLength = 3072
 const ciphertextLength = modulusLength / 6
 const invalidCiphertextCharacter = /[^A-Za-z0-9+/]/
 
+function isCiphertext(value) {
+  return typeof value === 'string' && value.length === ciphertextLength &&
+    !invalidCiphertextCharacter.test(value)
+}
+
 export function createLoginCredentials() {
   const usedCiphertexts = new Map()
   let keys
@@ -34,6 +39,22 @@ export function createLoginCredentials() {
     return keys
   }
 
+  async function decryptPassword(encrypted, label) {
+    const { privateKey } = await getKeys()
+    let passwordBytes
+    try {
+      passwordBytes = await subtle.decrypt(
+        { name: 'RSA-OAEP', label: Buffer.from(JSON.stringify(label)) },
+        privateKey,
+        Buffer.from(encrypted, 'base64'),
+      )
+    } catch {
+      return null
+    }
+    if (passwordBytes.byteLength > 256 || passwordBytes.byteLength % 2 !== 0) return null
+    return Buffer.from(passwordBytes).toString('utf16le')
+  }
+
   return {
     async publicKey() {
       return (await getKeys()).publicKey
@@ -45,9 +66,7 @@ export function createLoginCredentials() {
         Object.keys(input).length !== 3 ||
         typeof input.email !== 'string' || input.email.length > 254 ||
         !Number.isSafeInteger(input.sentAt) ||
-        typeof input.encryptedPassword !== 'string' ||
-        input.encryptedPassword.length !== ciphertextLength ||
-        invalidCiphertextCharacter.test(input.encryptedPassword)
+        !isCiphertext(input.encryptedPassword)
       ) {
         throw invalidCredentials()
       }
@@ -58,22 +77,9 @@ export function createLoginCredentials() {
         throw invalidCredentials()
       }
 
-      const { privateKey } = await getKeys()
-      let passwordBytes
-      try {
-        passwordBytes = await subtle.decrypt(
-          { name: 'RSA-OAEP', label: Buffer.from(JSON.stringify([sentAt, email])) },
-          privateKey,
-          Buffer.from(encryptedPassword, 'base64'),
-        )
-      } catch {
-        throw invalidCredentials()
-      }
+      const password = await decryptPassword(encryptedPassword, [sentAt, email])
       const now = Date.now()
-      if (
-        passwordBytes.byteLength < 16 || passwordBytes.byteLength > 256 ||
-        passwordBytes.byteLength % 2 !== 0 || sentAt <= now - loginLifetimeMs
-      ) {
+      if (password === null || password.length < 8 || sentAt <= now - loginLifetimeMs) {
         throw invalidCredentials()
       }
       for (const [ciphertext, expiresAt] of usedCiphertexts) {
@@ -86,7 +92,26 @@ export function createLoginCredentials() {
         throw new HttpError(503, 'LOGIN_UNAVAILABLE', 'Sign-in is busy. Please try again later.')
       }
       usedCiphertexts.set(encryptedPassword, now + loginLifetimeMs + clockSkewMs)
-      return { email, password: Buffer.from(passwordBytes).toString('utf16le') }
+      return { email, password }
+    },
+
+    async decryptPasswordChange(input, token) {
+      const invalid = () => new HttpError(
+        400, 'INVALID_PASSWORD_CHANGE', 'Reload the page and re-enter both passwords.',
+      )
+      if (
+        !input || typeof input !== 'object' || Array.isArray(input) ||
+        Object.keys(input).length !== 2 ||
+        !isCiphertext(input.encryptedPassword) || !isCiphertext(input.encryptedConfirmation)
+      ) {
+        throw invalid()
+      }
+      const [password, confirmation] = await Promise.all([
+        decryptPassword(input.encryptedPassword, [token, 'new-password']),
+        decryptPassword(input.encryptedConfirmation, [token, 'confirm-password']),
+      ])
+      if (password === null || confirmation === null) throw invalid()
+      return { password, confirmation }
     },
   }
 }
