@@ -175,6 +175,8 @@ export function createRateService({ orderService, carrierClient, cache }) {
           selectedAt: new Date().toISOString(),
         },
         sellerId,
+        undefined,
+        order,
       )
     },
   }

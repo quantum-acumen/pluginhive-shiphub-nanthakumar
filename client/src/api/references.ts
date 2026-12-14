@@ -1,4 +1,4 @@
-import { request } from './request'
+import { read, request } from './request'
 import { graphqlQuery } from './graphql'
 
 export interface Seller {
@@ -88,7 +88,7 @@ export function deleteSeller(id: string): Promise<void> {
 }
 
 export async function getCarriers(): Promise<Carrier[]> {
-  const result = await request<ListResponse<Carrier>>('/api/v1/carriers')
+  const result = await read<ListResponse<Carrier>>('/api/v1/carriers')
   return result.data
 }
 

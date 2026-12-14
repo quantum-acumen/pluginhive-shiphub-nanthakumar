@@ -245,7 +245,7 @@ describe('versioned order API', () => {
       .set(authorization)
 
     expect(updated.status).toBe(200)
-    expect(updateOrder).toHaveBeenCalledWith(order.id, { customerName: 'Acme Goods' })
+    expect(updateOrder).toHaveBeenCalledWith(order.id, { customerName: 'Acme Goods' }, undefined, null)
     expect(reassigned.status).toBe(200)
     expect(assignOrder).toHaveBeenCalledWith(order.id, sellerId)
     expect(removed.status).toBe(204)
@@ -643,7 +643,7 @@ describe('order service', () => {
     expect(repository.orders).toHaveLength(0)
   })
 
-  test('does not allow admin edits to progressed or rated orders', async () => {
+  test('rejects edits, reassignment, and deletion after an order progresses', async () => {
     const repository = fakeRepository()
     const created = await orderService.createOrder(input, undefined, repository)
     repository.orders[0].status = 'In Transit'

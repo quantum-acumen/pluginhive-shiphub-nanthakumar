@@ -30,9 +30,28 @@ function createMemoryRepositories() {
       data.orders.set(id, order)
       return order
     },
-    async findById(id, owner) {
+    async findById(id, owner, { includeLabel = false } = {}) {
       const order = data.orders.get(String(id))
-      return order && (!owner || order.sellerId === owner) ? order : null
+      if (!order || (owner && order.sellerId !== owner)) return null
+      return includeLabel ? {
+        ...order,
+        shippingLabelGenerated: [...data.shipments.values()].some((shipment) => shipment.orderId === id),
+      } : order
+    },
+    async updateDetails(id, changes, owner) {
+      const order = await this.findById(id, owner)
+      if (!order || order.status !== 'Pending' || order.generatedLabel) return null
+      if (['origin', 'destination', 'packageCount', 'weightKg'].some((key) => order[key] !== changes[key])) {
+        delete order.selectedRate
+      }
+      return Object.assign(order, changes)
+    },
+    async saveGeneratedLabel(snapshot, generatedLabel) {
+      const order = await this.findById(snapshot.id, snapshot.sellerId)
+      if (!order || order.status !== 'Pending' || order.generatedLabel ||
+        order.selectedRate?.rateId !== snapshot.selectedRate.rateId ||
+        order.customerName !== snapshot.customerName) return null
+      return Object.assign(order, { generatedLabel })
     },
     async selectRate(id, owner, selectedRate) {
       const order = await this.findById(id, owner)
@@ -110,7 +129,11 @@ describe('shipping workflow with the real mock carrier', () => {
       ...orders,
       createOrder: (input, key, _repository, owner) => orders.createOrder(input, key, stores.orderRepository, owner),
       getOrder: (id, _repository, owner) => orders.getOrder(id, stores.orderRepository, owner),
-      selectOrderRate: (id, selected, owner) => orders.selectOrderRate(id, selected, owner, stores.orderRepository),
+      selectOrderRate: (id, selected, owner, _repository, snapshot) =>
+        orders.selectOrderRate(id, selected, owner, stores.orderRepository, snapshot),
+      getOrderForLabel: (id, owner) => orders.getOrderForLabel(id, owner, stores.orderRepository),
+      saveGeneratedLabel: (order, label) => orders.saveGeneratedLabel(order, label, stores.orderRepository),
+      updateOrder: (id, input, _repository, owner) => orders.updateOrder(id, input, stores.orderRepository, owner),
       updateOrderStatus: (id, input, _repository, owner) => orders.updateOrderStatus(id, input, stores.orderRepository, owner),
     }
     const sink = createServer()
@@ -122,6 +145,9 @@ describe('shipping workflow with the real mock carrier', () => {
       async authenticate(header) {
         if (header === 'Bearer admin-token') return { role: 'admin', sellerId: null }
         if (header === 'Bearer seller-token') return { role: 'seller', sellerId }
+        if (header === 'Bearer other-seller-token') {
+          return { role: 'seller', sellerId: 'c0a80101-0000-4000-8000-000000000001' }
+        }
         const error = new Error('Unauthorized')
         error.status = 401
         error.code = 'UNAUTHORIZED'
@@ -300,9 +326,44 @@ describe('shipping workflow with the real mock carrier', () => {
     expect((await addFault({ mode: 'unavailable', endpoint: 'labels' })).status).toBe(201)
     const labelFailure = await request(app).post(`/api/v1/orders/${order.id}/shipments/labels`).set('Authorization', 'Bearer seller-token').send({})
     expect(labelFailure.status).toBe(503)
+    const editInput = {
+      customerName: 'Updated after carrier failure',
+      origin: order.origin,
+      destination: order.destination,
+      shipmentDate: order.shipmentDate,
+      estimatedDelivery: order.estimatedDelivery,
+      packageCount: order.packageCount,
+      weightKg: order.weightKg,
+    }
+    const edit = (token, input = editInput) => request(app)
+      .put(`/api/v1/orders/${order.id}`).set('Authorization', `Bearer ${token}`).send(input)
+    await edit('other-seller-token').expect(404)
+    const editAfterFailure = await edit('seller-token').expect(200)
+    expect(editAfterFailure.body).toMatchObject({
+      customerName: editInput.customerName,
+      shippingLabelGenerated: false,
+      selectedRate: { rateId: selected.body.selectedRate.rateId },
+    })
+    const editGraphql = (token) => request(app).post('/graphql').set('Authorization', `Bearer ${token}`).send({
+      query: 'mutation Update($id: ID!, $input: CreateOrderInput!) { updateOrder(id: $id, input: $input) { id shippingLabelGenerated } }',
+      variables: { id: order.id, input: editInput },
+    })
+    expect((await editGraphql('seller-token')).body.data.updateOrder.shippingLabelGenerated).toBe(false)
     await fetch(`${carrierBase}/admin/faults`, { method: 'DELETE', headers: { 'X-Admin-Key': adminKey } })
     const recoveredLabel = await request(app).post(`/api/v1/orders/${order.id}/shipments/labels`).set('Authorization', 'Bearer seller-token').send({})
     expect(recoveredLabel.status).toBe(201)
+    for (const token of ['seller-token', 'admin-token']) {
+      const locked = await edit(token).expect(409)
+      expect(locked.body.error).toEqual({
+        code: 'ORDER_LABEL_ALREADY_GENERATED',
+        message: 'This order cannot be edited because the shipping label has already been generated.',
+      })
+      expect((await editGraphql(token)).body.errors[0].extensions.code).toBe('ORDER_LABEL_ALREADY_GENERATED')
+    }
+    const refreshed = await request(app).get(`/api/v1/orders/${order.id}`).set('Authorization', 'Bearer seller-token').expect(200)
+    expect(refreshed.body.shippingLabelGenerated).toBe(true)
+    const shipment = await request(app).get(`/api/v1/orders/${order.id}/shipment`).set('Authorization', 'Bearer seller-token').expect(200)
+    expect(shipment.body.labelReference).toBe(recoveredLabel.body.labelReference)
 
     const rule = await addFault({ mode: 'unavailable', endpoint: 'rates' })
     expect(rule.status).toBe(201)

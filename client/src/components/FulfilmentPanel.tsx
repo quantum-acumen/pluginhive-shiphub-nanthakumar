@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { memo, useEffect, useMemo, useState } from 'react'
 import type { FormEvent } from 'react'
 import {
   createShippingLabel,
@@ -27,6 +27,7 @@ import type {
 interface FulfilmentPanelProps {
   order: ShippingOrder
   onOrderUpdated: (order: ShippingOrder) => void
+  onLabelGenerated: (orderId: string) => void
 }
 
 const initialDimensions: PackageDimensions = {
@@ -34,6 +35,29 @@ const initialDimensions: PackageDimensions = {
   widthCm: 20,
   heightCm: 10,
 }
+
+type ManualShipmentStatus = 'PickedUp' | 'InTransit' | 'OutForDelivery' | 'Delivered'
+
+const statusActions: Partial<Record<ShippingShipment['status'], [ManualShipmentStatus, string][]>> = {
+  Manifested: [['PickedUp', 'Mark picked up']],
+  PickedUp: [['InTransit', 'Mark in transit']],
+  InTransit: [
+    ['OutForDelivery', 'Mark out for delivery'],
+    ['Delivered', 'Mark delivered'],
+  ],
+  OutForDelivery: [['Delivered', 'Mark delivered']],
+  Exception: [['InTransit', 'Resume transit']],
+}
+const dimensionFields = [
+  ['lengthCm', 'Length (cm)'],
+  ['widthCm', 'Width (cm)'],
+  ['heightCm', 'Height (cm)'],
+] as const
+const trackingTimeFormatter = new Intl.DateTimeFormat('en', {
+  dateStyle: 'medium',
+  timeStyle: 'short',
+})
+const trackingPollIntervalMs = 8000
 
 function errorMessage(error: unknown, fallback: string): string {
   if (!(error instanceof Error)) return fallback
@@ -43,7 +67,7 @@ function errorMessage(error: unknown, fallback: string): string {
   return error.message
 }
 
-function FulfilmentPanel({ order, onOrderUpdated }: FulfilmentPanelProps) {
+function FulfilmentPanel({ order, onOrderUpdated, onLabelGenerated }: FulfilmentPanelProps) {
   const [dimensions, setDimensions] =
     useState<PackageDimensions>(initialDimensions)
   const [rates, setRates] = useState<CarrierRate[]>([])
@@ -59,6 +83,18 @@ function FulfilmentPanel({ order, onOrderUpdated }: FulfilmentPanelProps) {
   const [statusLoading, setStatusLoading] = useState(false)
   const [documentLoading, setDocumentLoading] = useState<'label' | 'manifest' | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const events = shipment?.events
+  const trackingActivity = useMemo(() => (
+    events?.toReversed().map((event) => ({
+      ...event,
+      statusLabel: event.status.replace(/([a-z])([A-Z])/g, '$1 $2'),
+      timeLabel: trackingTimeFormatter.format(new Date(event.occurredAt)),
+    })) ?? []
+  ), [events])
+  const shipmentStatus = shipment?.status
+  const shouldPoll = shipmentStatus !== undefined &&
+    shipmentStatus !== 'Delivered' && shipmentStatus !== 'Cancelled' &&
+    !shipmentLoading && !manifestLoading && !statusLoading
 
   const refreshShipment = async () => {
     setShipmentLoading(true)
@@ -99,17 +135,33 @@ function FulfilmentPanel({ order, onOrderUpdated }: FulfilmentPanelProps) {
   }, [order.id])
 
   useEffect(() => {
-    if (!shipment || ['Delivered', 'Cancelled'].includes(shipment.status)) return
-    const timer = window.setInterval(() => {
-      void Promise.all([getShipment(order.id), getOrder(order.id)])
-        .then(([currentShipment, currentOrder]) => {
+    if (!shouldPoll) return
+    let active = true
+    let timer: number
+
+    async function poll() {
+      try {
+        const [currentShipment, currentOrder] = await Promise.all([
+          getShipment(order.id),
+          getOrder(order.id),
+        ])
+        if (active) {
           setShipment(currentShipment)
           onOrderUpdated(currentOrder)
-        })
-        .catch(() => {})
-    }, 8000)
-    return () => window.clearInterval(timer)
-  }, [onOrderUpdated, order.id, shipment?.status])
+        }
+      } catch {
+        // Automatic refresh failures are retried on the next poll.
+      } finally {
+        if (active) timer = window.setTimeout(poll, trackingPollIntervalMs)
+      }
+    }
+
+    timer = window.setTimeout(poll, trackingPollIntervalMs)
+    return () => {
+      active = false
+      window.clearTimeout(timer)
+    }
+  }, [onOrderUpdated, order.id, shouldPoll])
 
   const requestRates = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
@@ -150,6 +202,7 @@ function FulfilmentPanel({ order, onOrderUpdated }: FulfilmentPanelProps) {
     try {
       const created = await createShippingLabel(order.id, order.sellerId)
       setShipment(created)
+      onLabelGenerated(order.id)
       if (labelTab) {
         renderShippingLabel(labelTab, order, created)
       } else {
@@ -158,6 +211,12 @@ function FulfilmentPanel({ order, onOrderUpdated }: FulfilmentPanelProps) {
     } catch (cause) {
       labelTab?.close()
       setError(errorMessage(cause, 'Unable to generate a shipping label.'))
+      if (cause instanceof ApiError && cause.code === 'TRACKING_QUEUE_UNAVAILABLE') {
+        onLabelGenerated(order.id)
+        void refreshShipment()
+      } else if (cause instanceof ApiError && cause.code === 'ORDER_CHANGED_DURING_LABEL') {
+        void refreshShipment()
+      }
     } finally {
       setLabelLoading(false)
     }
@@ -175,9 +234,7 @@ function FulfilmentPanel({ order, onOrderUpdated }: FulfilmentPanelProps) {
     }
   }
 
-  const markStatus = async (
-    status: 'PickedUp' | 'InTransit' | 'OutForDelivery' | 'Delivered',
-  ) => {
+  const markStatus = async (status: ManualShipmentStatus) => {
     setStatusLoading(true)
     setError(null)
     try {
@@ -224,19 +281,6 @@ function FulfilmentPanel({ order, onOrderUpdated }: FulfilmentPanelProps) {
       return
     }
     renderShippingLabel(labelTab, order, shipment)
-  }
-
-  const statusActions: Partial<
-    Record<ShippingShipment['status'], Array<['PickedUp' | 'InTransit' | 'OutForDelivery' | 'Delivered', string]>>
-  > = {
-    Manifested: [['PickedUp', 'Mark picked up']],
-    PickedUp: [['InTransit', 'Mark in transit']],
-    InTransit: [
-      ['OutForDelivery', 'Mark out for delivery'],
-      ['Delivered', 'Mark delivered'],
-    ],
-    OutForDelivery: [['Delivered', 'Mark delivered']],
-    Exception: [['InTransit', 'Resume transit']],
   }
 
   return (
@@ -296,17 +340,14 @@ function FulfilmentPanel({ order, onOrderUpdated }: FulfilmentPanelProps) {
             </div>
           </dl>
           <h3>Tracking activity</h3>
-          {shipment.events.length ? (
+          {trackingActivity.length ? (
             <ol className="tracking-events">
-              {[...shipment.events].reverse().map((event) => (
+              {trackingActivity.map((event) => (
                 <li key={event.eventId}>
-                  <strong>{event.status.replace(/([a-z])([A-Z])/g, '$1 $2')}</strong>
+                  <strong>{event.statusLabel}</strong>
                   {event.message && <span>{event.message}</span>}
                   <time dateTime={event.occurredAt}>
-                    {new Intl.DateTimeFormat('en', {
-                      dateStyle: 'medium',
-                      timeStyle: 'short',
-                    }).format(new Date(event.occurredAt))}
+                    {event.timeLabel}
                   </time>
                 </li>
               ))}
@@ -392,34 +433,10 @@ function FulfilmentPanel({ order, onOrderUpdated }: FulfilmentPanelProps) {
             </div>
           ) : (
             <form className="dimensions-form" onSubmit={requestRates}>
-              {/* <p className="muted-copy">
-                Enter package dimensions to compare live carrier quotes.
-              </p> */}
               <div className="dimension-fields">
-                {(
-                  [
-                    ['lengthCm', 'Length (cm)'],
-                    ['widthCm', 'Width (cm)'],
-                    ['heightCm', 'Height (cm)'],
-                  ] as const
-                ).map(([field, label]) => (
+                {dimensionFields.map(([field, label]) => (
                   <label key={field} htmlFor={`${field}-${order.id}`}>
                     {label}
-                    {/* <input
-                      id={`${field}-${order.id}`}
-                      type="number"
-                      min="0.01"
-                      max="300"
-                      step="0.1"
-                      required
-                      value={dimensions[field]}
-                      onChange={(event) =>
-                        setDimensions((current) => ({
-                          ...current,
-                          [field]: Number(event.target.value),
-                        }))
-                      }
-                    /> */}
                     <input
                       id={`${field}-${order.id}`}
                       type="number"
@@ -493,4 +510,4 @@ function FulfilmentPanel({ order, onOrderUpdated }: FulfilmentPanelProps) {
   )
 }
 
-export default FulfilmentPanel
+export default memo(FulfilmentPanel)

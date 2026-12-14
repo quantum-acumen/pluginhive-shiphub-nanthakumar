@@ -1,0 +1,1043 @@
+import { lazy, Suspense, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
+import type { FormEvent } from 'react'
+import { ToastContainer, toast } from 'react-toastify'
+import { io } from 'socket.io-client'
+import {
+  assignOrder,
+  createOrder as createOrderRequest,
+  deleteOrder,
+  getOrder,
+  getOrders,
+  updateOrderStatus as updateOrderStatusRequest,
+} from '../api/orders'
+import type { AuthUser } from '../api/auth'
+import { getSellers } from '../api/references'
+import type { Seller } from '../api/references'
+import { ApiError, getAccessToken } from '../api/request'
+import { ORDER_STATUSES } from '../types/order'
+import type { CreateOrderInput, OrderStatus, ShippingOrder } from '../types/order'
+import internetIcon from '../assets/internet.png'
+import noInternetIcon from '../assets/no-internet.png'
+import settingsIcon from '../assets/setting.png'
+import userIcon from '../assets/user.png'
+import OrderTable from './OrderTable'
+import { formatOrderDate } from '../utils/formatOrderDate'
+
+const AdminSellersPanel = lazy(() => import('./AdminSellersPanel'))
+const AdminOrderEditForm = lazy(() => import('./AdminOrderEditForm'))
+const FulfilmentPanel = lazy(() => import('./FulfilmentPanel'))
+
+type OrderFieldErrors = Partial<Record<keyof CreateOrderInput, string>>
+
+function validateOrderForm(form: CreateOrderInput): OrderFieldErrors {
+  const errors: OrderFieldErrors = {}
+  for (const field of ['customerName', 'origin', 'destination'] as const) {
+    if (!form[field].trim()) errors[field] = 'This field is required.'
+  }
+  if (form.estimatedDelivery < form.shipmentDate) {
+    errors.estimatedDelivery = 'Delivery cannot be before the shipment date.'
+  }
+  if (!Number.isSafeInteger(form.packageCount) || form.packageCount < 1) {
+    errors.packageCount = 'Enter at least one package.'
+  }
+  if (!Number.isFinite(form.weightKg) || form.weightKg < 0.01) {
+    errors.weightKg = 'Enter a weight of at least 0.01 kg.'
+  }
+  return errors
+}
+
+function fieldErrorsFrom(details: string[] = []): OrderFieldErrors {
+  const fields: (keyof CreateOrderInput)[] = [
+    'customerName',
+    'origin',
+    'destination',
+    'shipmentDate',
+    'estimatedDelivery',
+    'packageCount',
+    'weightKg',
+  ]
+  return Object.fromEntries(
+    details.flatMap((detail) => {
+      const field = fields.find((name) => detail.startsWith(name))
+      return field ? [[field, detail]] : []
+    }),
+  )
+}
+
+function dateOffset(days: number): string {
+  const date = new Date()
+  date.setUTCDate(date.getUTCDate() + days)
+  return date.toISOString().slice(0, 10)
+}
+
+function emptyOrderForm(): CreateOrderInput {
+  return {
+    customerName: '',
+    origin: '',
+    destination: '',
+    shipmentDate: dateOffset(0),
+    estimatedDelivery: dateOffset(2),
+    packageCount: 1,
+    weightKg: 1,
+  }
+}
+
+function orderIdFromHash(): string | null {
+  const match = window.location.hash.match(/^#\/orders\/([^/]+)$/)
+  return match ? decodeURIComponent(match[1]) : null
+}
+
+interface SellerDashboardProps {
+  user: AuthUser
+  onLogout: () => void
+}
+
+const liveConnectionWaitMs = 500
+const searchDebounceMs = 150
+const shipmentRefreshDebounceMs = 120
+const shipmentRefreshMaxWaitMs = 400
+const labelEditMessage = 'This order cannot be edited because the shipping label has already been generated.'
+
+function keepKnownLabel(current: ShippingOrder | null, updated: ShippingOrder): ShippingOrder {
+  return current?.id === updated.id && current.shippingLabelGenerated && !updated.shippingLabelGenerated
+    ? { ...updated, shippingLabelGenerated: true }
+    : updated
+}
+
+export default function SellerDashboard({ user, onLogout }: SellerDashboardProps) {
+  const isAdmin = user.role === 'admin'
+  const [orders, setOrders] = useState<ShippingOrder[]>([])
+  const [sellers, setSellers] = useState<Seller[]>([])
+  const [sellersLoading, setSellersLoading] = useState(isAdmin)
+  const [sellersReload, setSellersReload] = useState(0)
+  const [activeSection, setActiveSection] = useState<'orders' | 'sellers'>('orders')
+  const [assignedSellerId, setAssignedSellerId] = useState('')
+  const [page, setPage] = useState(1)
+  const [pagination, setPagination] = useState({
+    page: 1,
+    pageSize: 10,
+    totalRecords: 0,
+    totalPages: 0,
+  })
+  const [selectedId, setSelectedId] = useState(orderIdFromHash)
+  const [selectedOrder, setSelectedOrder] = useState<ShippingOrder | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [ordersReload, setOrdersReload] = useState(0)
+  const [detailLoading, setDetailLoading] = useState(Boolean(selectedId))
+  const [detailReload, setDetailReload] = useState(0)
+  const [error, setError] = useState<string | null>(null)
+  const [detailError, setDetailError] = useState<string | null>(null)
+  const [createOpen, setCreateOpen] = useState(false)
+  const [createLoading, setCreateLoading] = useState(false)
+  const [createError, setCreateError] = useState<string | null>(null)
+  const [formErrors, setFormErrors] = useState<OrderFieldErrors>({})
+  const [sellerLoadError, setSellerLoadError] = useState<string | null>(null)
+  const [liveStatus, setLiveStatus] = useState<'connecting' | 'connected' | 'disconnected'>(
+    () => getAccessToken() ? 'connecting' : 'disconnected',
+  )
+  const [orderReadsReady, setOrderReadsReady] = useState(() => !getAccessToken())
+  const [adminActionLoading, setAdminActionLoading] = useState(false)
+  const [editOrderOpen, setEditOrderOpen] = useState(false)
+  const [searchText, setSearchText] = useState('')
+  const [customerSearch, setCustomerSearch] = useState('')
+  const [form, setForm] = useState<CreateOrderInput>(emptyOrderForm)
+  const searchTimer = useRef<number | undefined>(undefined)
+  const pendingCreatedOrders = useRef(new Map<string, ShippingOrder>())
+  const submissionKey = useRef<string | null>(null)
+  const activeSellers = useMemo(() => sellers.filter((seller) => seller.isActive === true), [sellers])
+
+  const refreshLiveOrders = useEffectEvent((changedOrderIds?: ReadonlySet<string>) => {
+    setOrdersReload((value) => value + 1)
+    if (selectedId && (!changedOrderIds || changedOrderIds.has(selectedId))) {
+      setDetailReload((value) => value + 1)
+    }
+  })
+
+  useEffect(() => {
+    if (!isAdmin) return
+    let active = true
+    getSellers(sellersReload)
+      .then((result) => {
+        if (active) {
+          setSellers(result)
+          setAssignedSellerId((current) =>
+            current || result.find((seller) => seller.isActive === true)?.id || '',
+          )
+          setSellerLoadError(null)
+        }
+      })
+      .catch((cause: unknown) => {
+        if (active) {
+          setSellerLoadError(
+            cause instanceof Error ? cause.message : 'Unable to load seller accounts.',
+          )
+        }
+      })
+      .finally(() => {
+        if (active) setSellersLoading(false)
+      })
+    return () => {
+      active = false
+    }
+  }, [isAdmin, sellersReload])
+
+  useEffect(() => {
+    const syncRoute = () => {
+      const id = orderIdFromHash()
+      setSelectedId(id)
+      setSelectedOrder(null)
+      setEditOrderOpen(false)
+      setDetailError(null)
+      setDetailLoading(Boolean(id))
+    }
+    window.addEventListener('hashchange', syncRoute)
+    return () => window.removeEventListener('hashchange', syncRoute)
+  }, [])
+
+  useEffect(() => () => window.clearTimeout(searchTimer.current), [])
+
+  useEffect(() => {
+    if (!orderReadsReady) return
+    let active = true
+    getOrders(page, 10, customerSearch, ordersReload)
+      .then((result) => {
+        if (active) {
+          const resultIds = new Set(result.data.map((order) => order.id))
+          const normalizedSearch = customerSearch.toLowerCase()
+          const newOrders =
+            page === 1
+              ? [...pendingCreatedOrders.current.values()].filter(
+                  (order) =>
+                    !resultIds.has(order.id) &&
+                    (!normalizedSearch || order.customerName.toLowerCase().includes(normalizedSearch)),
+                )
+              : []
+          for (const order of result.data) {
+            pendingCreatedOrders.current.delete(order.id)
+          }
+          const totalRecords = result.pagination.totalRecords + newOrders.length
+          setOrders(page === 1 ? [...newOrders, ...result.data] : result.data)
+          setPagination({
+            ...result.pagination,
+            totalRecords,
+            totalPages: Math.ceil(totalRecords / result.pagination.pageSize),
+          })
+          setError(null)
+        }
+      })
+      .catch((cause: unknown) => {
+        if (active) {
+          setError(
+            cause instanceof Error ? cause.message : 'Unable to load orders.',
+          )
+        }
+      })
+      .finally(() => {
+        if (active) setLoading(false)
+      })
+
+    return () => {
+      active = false
+    }
+  }, [customerSearch, orderReadsReady, ordersReload, page])
+
+  useEffect(() => {
+    if (!orderReadsReady || !selectedId) return
+
+    let active = true
+    getOrder(selectedId, detailReload)
+      .then((order) => {
+        if (active) {
+          setSelectedOrder((current) => keepKnownLabel(current, order))
+          setDetailError(null)
+        }
+      })
+      .catch((cause: unknown) => {
+        if (active) {
+          setSelectedOrder(null)
+          setDetailError(
+            cause instanceof Error
+              ? cause.message
+              : 'Unable to load this order.',
+          )
+        }
+      })
+      .finally(() => {
+        if (active) setDetailLoading(false)
+      })
+
+    return () => {
+      active = false
+    }
+  }, [detailReload, orderReadsReady, selectedId])
+
+  useEffect(() => {
+    const token = getAccessToken()
+    if (!token) return
+    const socketBaseUrl = (import.meta.env.VITE_API_BASE_URL || window.location.origin).replace(/\/api\/v1\/?$/, '')
+    const socket = io(socketBaseUrl, {
+      auth: { token },
+      reconnection: true,
+    })
+    let needsCatchUp = false
+    let shipmentRefreshTimer: number | undefined
+    let shipmentBurstStartedAt: number | undefined
+    const changedOrderIds = new Set<string>()
+    // Subscribe before taking the first snapshot when possible. HTTP can load without the socket.
+    const fallback = window.setTimeout(() => {
+      needsCatchUp = true
+      setOrderReadsReady(true)
+    }, liveConnectionWaitMs)
+    const handleOffline = () => {
+      window.clearTimeout(fallback)
+      needsCatchUp = true
+      setOrderReadsReady(true)
+      setLiveStatus('disconnected')
+    }
+    socket.on('connect', () => {
+      window.clearTimeout(fallback)
+      setLiveStatus('connected')
+      setOrderReadsReady(true)
+      if (needsCatchUp) {
+        needsCatchUp = false
+        window.clearTimeout(shipmentRefreshTimer)
+        shipmentBurstStartedAt = undefined
+        changedOrderIds.clear()
+        refreshLiveOrders()
+      }
+    })
+    socket.on('disconnect', handleOffline)
+    socket.on('connect_error', handleOffline)
+    socket.on('shipment:status', (event: { orderId?: string }) => {
+      if (event.orderId) changedOrderIds.add(event.orderId)
+      const now = performance.now()
+      shipmentBurstStartedAt ??= now
+      const remaining = shipmentRefreshMaxWaitMs - (now - shipmentBurstStartedAt)
+      window.clearTimeout(shipmentRefreshTimer)
+      shipmentRefreshTimer = window.setTimeout(() => {
+        refreshLiveOrders(changedOrderIds)
+        changedOrderIds.clear()
+        shipmentBurstStartedAt = undefined
+      }, Math.min(shipmentRefreshDebounceMs, Math.max(0, remaining)))
+    })
+    return () => {
+      window.clearTimeout(fallback)
+      window.clearTimeout(shipmentRefreshTimer)
+      socket.removeAllListeners()
+      socket.disconnect()
+    }
+  }, [user.id])
+
+  const openOrder = useCallback((id: string) => {
+    window.location.hash = `/orders/${encodeURIComponent(id)}`
+  }, [])
+
+  const showOrders = () => {
+    window.location.hash = '/'
+  }
+
+  const refreshSellers = useCallback(() => {
+    setSellersLoading(true)
+    setSellerLoadError(null)
+    setSellersReload((revision) => revision + 1)
+  }, [])
+
+  const applyOrderUpdate = useCallback((updated: ShippingOrder) => {
+    setSelectedOrder((current) => current?.id === updated.id ? keepKnownLabel(current, updated) : current)
+    setOrders((current) => {
+      const index = current.findIndex((order) => order.id === updated.id)
+      return index < 0 ? current : current.with(index, keepKnownLabel(current[index], updated))
+    })
+  }, [])
+
+  const markLabelGenerated = useCallback((orderId: string) => {
+    setSelectedOrder((current) => current?.id === orderId && !current.shippingLabelGenerated
+      ? { ...current, shippingLabelGenerated: true } : current)
+  }, [])
+
+  const canEditOrder = selectedOrder?.status === 'Pending' && !selectedOrder.shippingLabelGenerated
+
+  const finishOrderEdit = useCallback((updated: ShippingOrder) => {
+    applyOrderUpdate(updated)
+    setEditOrderOpen(false)
+    toast.success('Order updated.')
+  }, [applyOrderUpdate])
+
+  const cancelOrderEdit = useCallback(() => setEditOrderOpen(false), [])
+
+  const assignSelectedOrder = async () => {
+    if (!selectedOrder || !assignedSellerId) return
+    setAdminActionLoading(true)
+    setDetailError(null)
+    try {
+      const updated = await assignOrder(selectedOrder.id, assignedSellerId)
+      applyOrderUpdate(updated)
+      toast.success('Order assignment updated.')
+    } catch (cause) {
+      setDetailError(cause instanceof Error ? cause.message : 'Unable to assign this order.')
+    } finally {
+      setAdminActionLoading(false)
+    }
+  }
+
+  const removeSelectedOrder = async () => {
+    if (!selectedOrder || !window.confirm(`Delete ${selectedOrder.orderNumber}?`)) return
+    setAdminActionLoading(true)
+    setDetailError(null)
+    try {
+      await deleteOrder(selectedOrder.id)
+      setOrders((current) => current.filter((item) => item.id !== selectedOrder.id))
+      setPagination((current) => ({
+        ...current,
+        totalRecords: Math.max(0, current.totalRecords - 1),
+      }))
+      setSelectedOrder(null)
+      showOrders()
+      toast.success('Order deleted.')
+    } catch (cause) {
+      setDetailError(cause instanceof Error ? cause.message : 'Unable to delete this order.')
+    } finally {
+      setAdminActionLoading(false)
+    }
+  }
+
+  const changeOrderStatus = async (status: OrderStatus) => {
+    if (!selectedOrder || status === selectedOrder.status) return
+    setAdminActionLoading(true)
+    setDetailError(null)
+    try {
+      const updated = await updateOrderStatusRequest(selectedOrder.id, status)
+      applyOrderUpdate(updated)
+    } catch (cause) {
+      setDetailError(cause instanceof Error ? cause.message : 'Unable to update order status.')
+    } finally {
+      setAdminActionLoading(false)
+    }
+  }
+
+  const updateForm = (changes: Partial<CreateOrderInput>) => {
+    setForm((current) => ({ ...current, ...changes }))
+    setFormErrors((current) => {
+      const changedFields = Object.keys(changes) as (keyof CreateOrderInput)[]
+      if (!changedFields.some((field) => Object.hasOwn(current, field))) return current
+      const next = { ...current }
+      for (const field of changedFields) {
+        delete next[field]
+      }
+      return next
+    })
+    submissionKey.current = null
+  }
+
+  const searchOrders = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    const nextSearch = searchText.trim()
+    window.clearTimeout(searchTimer.current)
+    if (nextSearch === customerSearch && page === 1) return
+    searchTimer.current = window.setTimeout(() => {
+      setError(null)
+      setLoading(true)
+      setCustomerSearch(nextSearch)
+      setPage(1)
+    }, searchDebounceMs)
+  }
+
+  const clearCustomerSearch = () => {
+    window.clearTimeout(searchTimer.current)
+    if (!customerSearch && page === 1) {
+      setSearchText('')
+      return
+    }
+    setSearchText('')
+    setError(null)
+    setLoading(true)
+    setCustomerSearch('')
+    setPage(1)
+  }
+
+  const submitOrder = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    const validationErrors = validateOrderForm(form)
+    setFormErrors(validationErrors)
+    if (isAdmin && !assignedSellerId) {
+      setCreateError('Please select an active seller before creating the order.')
+      return
+    }
+    if (Object.keys(validationErrors).length > 0) return
+
+    setCreateLoading(true)
+    setCreateError(null)
+
+    try {
+      submissionKey.current ??= crypto.randomUUID()
+      const order = await createOrderRequest(
+        form,
+        submissionKey.current,
+        isAdmin ? assignedSellerId : undefined,
+      )
+      const matchesSearch =
+        !customerSearch ||
+        order.customerName.toLowerCase().includes(customerSearch.toLowerCase())
+      if (matchesSearch) {
+        pendingCreatedOrders.current.set(order.id, order)
+        setOrders((current) =>
+          [order, ...current.filter((item) => item.id !== order.id)].slice(0, 10),
+        )
+        setPagination((current) => {
+          const totalRecords = current.totalRecords + 1
+          return {
+            ...current,
+            page: 1,
+            totalRecords,
+            totalPages: Math.ceil(totalRecords / current.pageSize),
+          }
+        })
+      }
+      if (page !== 1) {
+        setPage(1)
+        setLoading(true)
+        setError(null)
+      }
+      setCreateOpen(false)
+      setForm(emptyOrderForm())
+      submissionKey.current = null
+
+      toast.success(`Order ${order.orderNumber} created successfully.`);
+
+    } catch (cause: unknown) {
+      if (cause instanceof ApiError && cause.details) {
+        setFormErrors(fieldErrorsFrom(cause.details))
+      }
+      if (cause instanceof ApiError && cause.code === 'SELLER_ACCOUNT_INACTIVE') {
+        setCreateError(
+          'Unable to create order: the selected seller account is inactive. Reactivate the seller in the Sellers tab, then try again.',
+        )
+      } else {
+        setCreateError(
+          cause instanceof Error ? cause.message : 'Unable to create order.',
+        )
+      }
+    } finally {
+      setCreateLoading(false)
+    }
+  }
+
+  return (
+    <div className="app-shell">
+      <header className="topbar">
+        <a className="brand" href="#/" onClick={showOrders}>
+          <span className="brand-mark" aria-hidden="true">S</span>
+          <span>ShipHub</span>
+        </a>
+        <nav className="primary-nav" aria-label="Main navigation">
+          <button
+            className={activeSection === 'orders' ? 'active' : ''}
+            aria-current={activeSection === 'orders' ? 'page' : undefined}
+            onClick={() => {
+              setActiveSection('orders')
+              showOrders()
+            }}
+            type="button"
+          >
+            Orders
+          </button>
+          {isAdmin && (
+            <button
+              className={activeSection === 'sellers' ? 'active' : ''}
+              aria-current={activeSection === 'sellers' ? 'page' : undefined}
+              onClick={() => setActiveSection('sellers')}
+              type="button"
+            >
+              Sellers
+            </button>
+          )}
+        </nav>
+        <div className="account-controls">
+          <span className="live-status" role="status" aria-live="polite">
+            <img
+              className="live-status-icon"
+              src={liveStatus === 'connected' ? internetIcon : noInternetIcon}
+              alt={`Live updates ${liveStatus}`}
+              title={`Live updates ${liveStatus}`}
+            />
+          </span>
+          <span className="account-name">
+            <img
+              className="account-role-icon"
+              src={user.role === 'admin' ? settingsIcon : userIcon}
+              alt={user.role === 'admin' ? 'Admin settings' : 'Seller account'}
+              title={user.role === 'admin' ? 'Admin' : 'Seller'}
+            />
+            <span className="account-label">{user.name}</span>
+          </span>
+          <button className="secondary-button" type="button" onClick={onLogout}>
+            Sign out
+          </button>
+        </div>
+      </header>
+
+      <main className="page-content">
+        {activeSection === 'sellers' && isAdmin ? (
+          <Suspense fallback={<p className="message" role="status">Loading seller accounts…</p>}>
+            <AdminSellersPanel
+              sellers={sellers}
+              loading={sellersLoading}
+              loadError={sellerLoadError}
+              onRefresh={refreshSellers}
+              onSellerChange={setSellers}
+            />
+          </Suspense>
+        ) : selectedId ? (
+          <section aria-labelledby="detail-heading">
+            <button className="back-button" onClick={showOrders} type="button">
+              <span aria-hidden="true">←</span> All orders
+            </button>
+            {detailLoading && <p className="message">Loading order details…</p>}
+            {detailError && (
+              <div className="message error" role="alert">
+                <p>{detailError}</p>
+                <button
+                  className="secondary-button"
+                  type="button"
+                  onClick={() => {
+                    setDetailLoading(true)
+                    setDetailError(null)
+                    setDetailReload((attempt) => attempt + 1)
+                  }}
+                >
+                  Retry
+                </button>
+              </div>
+            )}
+            {selectedOrder && (
+              <>
+                <div className="detail-heading">
+                  <div>
+                    <p className="eyebrow">{selectedOrder.orderNumber}</p>
+                    <h1 id="detail-heading">Order details</h1>
+                  </div>
+                  <span className={`status status-${selectedOrder.status.toLowerCase().replace(' ', '-')}`}>
+                    {selectedOrder.status}
+                  </span>
+                </div>
+                <div className="detail-card">
+                  <div className="route-panel">
+                    <div>
+                      <span className="field-label">From</span>
+                      <strong>{selectedOrder.origin}</strong>
+                    </div>
+                    <span className="route-arrow" aria-hidden="true">→</span>
+                    <div>
+                      <span className="field-label">To</span>
+                      <strong>{selectedOrder.destination}</strong>
+                    </div>
+                  </div>
+                  <dl className="detail-grid">
+                    <div><dt>Customer</dt><dd>{selectedOrder.customerName}</dd></div>
+                    <div><dt>Shipment date</dt><dd>{formatOrderDate(selectedOrder.shipmentDate)}</dd></div>
+                    <div><dt>Estimated delivery</dt><dd>{formatOrderDate(selectedOrder.estimatedDelivery)}</dd></div>
+                    <div><dt>Packages</dt><dd>{selectedOrder.packageCount}</dd></div>
+                    <div><dt>Total weight</dt><dd>{selectedOrder.weightKg} kg</dd></div>
+                    <div><dt>Created</dt><dd>{formatOrderDate(selectedOrder.createdAt.slice(0, 10))}</dd></div>
+                  </dl>
+                </div>
+                <div className="admin-order-actions">
+                  {isAdmin && (
+                    <label>
+                      Order status
+                      <select
+                        value={selectedOrder.status}
+                        disabled={adminActionLoading}
+                        onChange={(event) => {
+                          const status = ORDER_STATUSES.find(
+                            (candidate) => candidate === event.target.value,
+                          )
+                          if (status) void changeOrderStatus(status)
+                        }}
+                      >
+                        {ORDER_STATUSES.map((status) => (
+                          <option key={status} value={status}>{status}</option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
+                  <button
+                    className="secondary-button"
+                    type="button"
+                    disabled={!canEditOrder}
+                    aria-describedby={selectedOrder.shippingLabelGenerated ? 'order-edit-lock' : undefined}
+                    onClick={() => setEditOrderOpen((open) => !open)}
+                  >
+                    {editOrderOpen && canEditOrder ? 'Cancel edit' : 'Edit order'}
+                  </button>
+                  {isAdmin && (
+                    <>
+                      <label>
+                        Assigned seller
+                        <select
+                          value={assignedSellerId}
+                          disabled={adminActionLoading || sellers.length === 0}
+                          onChange={(event) => setAssignedSellerId(event.target.value)}
+                        >
+                          {sellers.map((seller) => (
+                            <option key={seller.id} value={seller.id}>
+                              {seller.name} ({seller.email})
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <button
+                        className="secondary-button"
+                        type="button"
+                        disabled={
+                          adminActionLoading ||
+                          !assignedSellerId ||
+                          assignedSellerId === selectedOrder.sellerId
+                        }
+                        onClick={() => void assignSelectedOrder()}
+                      >
+                        {adminActionLoading ? 'Saving…' : 'Reassign order'}
+                      </button>
+                      <button
+                        className="secondary-button danger-button"
+                        type="button"
+                        disabled={adminActionLoading}
+                        onClick={() => void removeSelectedOrder()}
+                      >
+                        Delete order
+                      </button>
+                    </>
+                  )}
+                </div>
+                {selectedOrder.shippingLabelGenerated && (
+                  <p id="order-edit-lock" className="message" role="status">{labelEditMessage}</p>
+                )}
+                {canEditOrder && editOrderOpen && (
+                  <Suspense fallback={<p className="message" role="status">Loading order editor…</p>}>
+                    <AdminOrderEditForm
+                      key={selectedOrder.id}
+                      order={selectedOrder}
+                      onCancel={cancelOrderEdit}
+                      onUpdated={finishOrderEdit}
+                      onLabelGenerated={markLabelGenerated}
+                    />
+                  </Suspense>
+                )}
+                <Suspense fallback={<p className="message" role="status">Loading shipment fulfilment…</p>}>
+                  <FulfilmentPanel
+                    key={selectedOrder.id}
+                    order={selectedOrder}
+                    onOrderUpdated={applyOrderUpdate}
+                    onLabelGenerated={markLabelGenerated}
+                  />
+                </Suspense>
+              </>
+            )}
+          </section>
+        ) : (
+          <section aria-labelledby="orders-heading">
+            <div className="page-heading">
+              <div>
+                <h1 id="orders-heading">Shipping orders</h1>
+              </div>
+              <div className="order-count">
+                <strong>{pagination.totalRecords}</strong>
+                <span>{customerSearch ? 'matching orders' : 'total orders'}</span>
+              </div>
+            </div>
+            <div className="orders-toolbar">
+              <form className="order-search" role="search" onSubmit={searchOrders}>
+                <label htmlFor="customer-search">Search by customer</label>
+                <div className="search-controls">
+                  <input
+                    id="customer-search"
+                    type="search"
+                    maxLength={120}
+                    placeholder="Enter customer name"
+                    value={searchText}
+                    onChange={(event) => setSearchText(event.target.value)}
+                  />
+                  <button className="secondary-button" type="submit">
+                    Search
+                  </button>
+                  {customerSearch && (
+                    <button
+                      className="secondary-button"
+                      type="button"
+                      onClick={clearCustomerSearch}
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
+              </form>
+              <div className="create-order-container">
+                <button
+                  className="create-button"
+                  type="button"
+                  disabled={
+                    createLoading ||
+                    (isAdmin && activeSellers.length === 0)
+                  }
+                  onClick={() => {
+                    setCreateOpen((open) => !open)
+                    setCreateError(null)
+                  }}
+                >
+                  {createOpen ? 'Cancel' : 'Create order'}
+                </button>
+              </div>
+            </div>
+
+            {isAdmin && sellerLoadError && (
+              <div className="message error" role="alert">
+                <p>{sellerLoadError}</p>
+                <button
+                  className="secondary-button"
+                  type="button"
+                  onClick={refreshSellers}
+                >
+                  Retry seller accounts
+                </button>
+              </div>
+            )}
+            {isAdmin &&
+              !sellersLoading &&
+              !sellerLoadError &&
+              activeSellers.length === 0 && (
+                <div className="message">
+                  <p>
+                    Create or activate a seller account in the Sellers tab
+                    before creating or assigning orders.
+                  </p>
+                  <button
+                    className="secondary-button"
+                    type="button"
+                    onClick={() => {
+                      setActiveSection('sellers')
+                      setCreateError(null)
+                    }}
+                  >
+                    Go to Sellers tab
+                  </button>
+                </div>
+              )}
+
+            {createOpen && (
+              <form className="create-form" onSubmit={submitOrder}>
+                <h2>Create a shipping order</h2>
+                <div className="form-grid">
+                  {isAdmin && (
+                    <label htmlFor="order-seller">
+                      Assign seller
+                      <select
+                        id="order-seller"
+                        required
+                        value={assignedSellerId}
+                        onChange={(event) => setAssignedSellerId(event.target.value)}
+                      >
+                        <option value="" disabled>Select an active seller</option>
+                        {activeSellers.map((seller) => (
+                          <option key={seller.id} value={seller.id}>
+                            {seller.name} ({seller.email})
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
+                  <label htmlFor="order-customer-name">
+                    Customer name
+                    <input
+                      id="order-customer-name"
+                      required
+                      maxLength={120}
+                      aria-invalid={Boolean(formErrors.customerName)}
+                      aria-describedby={formErrors.customerName ? 'customer-name-error' : undefined}
+                      value={form.customerName}
+                      onChange={(event) =>
+                        updateForm({ customerName: event.target.value })
+                      }
+                    />
+                    {formErrors.customerName && <span className="field-error" id="customer-name-error">{formErrors.customerName}</span>}
+                  </label>
+                  <label htmlFor="order-origin">
+                    Origin
+                    <input
+                      id="order-origin"
+                      required
+                      maxLength={120}
+                      aria-invalid={Boolean(formErrors.origin)}
+                      aria-describedby={formErrors.origin ? 'origin-error' : undefined}
+                      value={form.origin}
+                      onChange={(event) =>
+                        updateForm({ origin: event.target.value })
+                      }
+                    />
+                    {formErrors.origin && <span className="field-error" id="origin-error">{formErrors.origin}</span>}
+                  </label>
+                  <label htmlFor="order-destination">
+                    Destination
+                    <input
+                      id="order-destination"
+                      required
+                      maxLength={120}
+                      aria-invalid={Boolean(formErrors.destination)}
+                      aria-describedby={formErrors.destination ? 'destination-error' : undefined}
+                      value={form.destination}
+                      onChange={(event) =>
+                        updateForm({ destination: event.target.value })
+                      }
+                    />
+                    {formErrors.destination && <span className="field-error" id="destination-error">{formErrors.destination}</span>}
+                  </label>
+                  <label htmlFor="order-shipment-date">
+                    Shipment date
+                    <input
+                      id="order-shipment-date"
+                      required
+                      type="date"
+                      aria-invalid={Boolean(formErrors.shipmentDate)}
+                      aria-describedby={formErrors.shipmentDate ? 'shipment-date-error' : undefined}
+                      value={form.shipmentDate}
+                      onChange={(event) =>
+                        updateForm({ shipmentDate: event.target.value })
+                      }
+                    />
+                    {formErrors.shipmentDate && <span className="field-error" id="shipment-date-error">{formErrors.shipmentDate}</span>}
+                  </label>
+                  <label htmlFor="order-estimated-delivery">
+                    Estimated delivery
+                    <input
+                      id="order-estimated-delivery"
+                      required
+                      type="date"
+                      min={form.shipmentDate}
+                      aria-invalid={Boolean(formErrors.estimatedDelivery)}
+                      aria-describedby={formErrors.estimatedDelivery ? 'estimated-delivery-error' : undefined}
+                      value={form.estimatedDelivery}
+                      onChange={(event) =>
+                        updateForm({ estimatedDelivery: event.target.value })
+                      }
+                    />
+                    {formErrors.estimatedDelivery && <span className="field-error" id="estimated-delivery-error">{formErrors.estimatedDelivery}</span>}
+                  </label>
+                  <label htmlFor="order-package-count">
+                    Packages
+                    <input
+                      id="order-package-count"
+                      required
+                      type="number"
+                      min="1"
+                      step="1"
+                      aria-invalid={Boolean(formErrors.packageCount)}
+                      aria-describedby={formErrors.packageCount ? 'package-count-error' : undefined}
+                      value={form.packageCount}
+                      onChange={(event) =>
+                        updateForm({ packageCount: Number(event.target.value) })
+                      }
+                    />
+                    {formErrors.packageCount && <span className="field-error" id="package-count-error">{formErrors.packageCount}</span>}
+                  </label>
+                  <label htmlFor="order-weight">
+                    Total weight (kg)
+                    <input
+                      id="order-weight"
+                      required
+                      type="number"
+                      min="0.01"
+                      step="0.01"
+                      aria-invalid={Boolean(formErrors.weightKg)}
+                      aria-describedby={formErrors.weightKg ? 'weight-error' : undefined}
+                      value={form.weightKg}
+                      onChange={(event) =>
+                        updateForm({ weightKg: Number(event.target.value) })
+                      }
+                    />
+                    {formErrors.weightKg && <span className="field-error" id="weight-error">{formErrors.weightKg}</span>}
+                  </label>
+                </div>
+                {createError && (
+                  <p className="message error" role="alert">{createError}</p>
+                )}
+                <div className="form-actions">
+                  <button
+                    className="create-button"
+                    type="submit"
+                    disabled={createLoading}
+                  >
+                    {createLoading ? 'Creating…' : 'Create order'}
+                  </button>
+                </div>
+              </form>
+            )}
+
+            {loading && <p className="message" role="status">Loading orders…</p>}
+            {error && (
+              <div className="message error" role="alert">
+                <p>{error}</p>
+                <button
+                  className="secondary-button"
+                  type="button"
+                  onClick={() => {
+                    setLoading(true)
+                    setError(null)
+                    setOrdersReload((attempt) => attempt + 1)
+                  }}
+                >
+                  Retry
+                </button>
+              </div>
+            )}
+            {!loading && !error && orders.length === 0 && (
+              <div className="message">
+                {customerSearch
+                  ? `No orders found for "${customerSearch}".`
+                  : 'No shipping orders yet.'}
+                {!customerSearch &&
+                  isAdmin &&
+                  activeSellers.length > 0 && (
+                  <button
+                    className="secondary-button"
+                    type="button"
+                    onClick={() => setCreateOpen(true)}
+                  >
+                    Create your first order
+                  </button>
+                )}
+              </div>
+            )}
+            {!loading && !error && orders.length > 0 && (
+              <OrderTable orders={orders} onOpen={openOrder} />
+            )}
+            {!loading && pagination.totalPages > 1 && (
+              <div className="pagination">
+                <button
+                  type="button"
+                  disabled={page <= 1}
+                  onClick={() => {
+                    setLoading(true)
+                    setPage((current) => current - 1)
+                  }}
+                >
+                  Previous
+                </button>
+                <span>Page {pagination.page} of {pagination.totalPages}</span>
+                <button
+                  type="button"
+                  disabled={page >= pagination.totalPages}
+                  onClick={() => {
+                    setLoading(true)
+                    setPage((current) => current + 1)
+                  }}
+                >
+                  Next
+                </button>
+              </div>
+            )}
+          </section>
+        )}
+      </main>
+      <ToastContainer />
+    </div>
+  )
+}

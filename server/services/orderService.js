@@ -6,6 +6,13 @@ import { validateIdempotencyKey, validateOrderInput, validateOrderStatusInput } 
 import { legacyNumericSellerIdPattern, sellerIdPattern } from '../utils/regex.js';
 import { replayResult, requestHash, toOrderResponse } from '../utils/commons.js';
 
+function labelEditConflict() {
+  return new HttpError(
+    409,
+    'ORDER_LABEL_ALREADY_GENERATED',
+    'This order cannot be edited because the shipping label has already been generated.',
+  )
+}
 
 
 export async function listOrders(query, repository = orderRepository, sellerId) {
@@ -54,12 +61,29 @@ export async function getOrder(id, repository = orderRepository, sellerId) {
   if (!mongoose.isObjectIdOrHexString(id)) {
     throw new HttpError(400, 'INVALID_ORDER_ID', 'Order ID must be a valid identifier.')
   }
-  const order = await repository.findById(id, sellerId)
+  const order = await repository.findById(id, sellerId, { includeLabel: true })
   if (!order) throw notFound('Order')
   return toOrderResponse(order)
 }
 
+export async function getOrderForLabel(id, sellerId, repository = orderRepository) {
+  const order = await repository.findById(id, sellerId)
+  if (!order) throw notFound('Order')
+  return { order: toOrderResponse(order), generatedLabel: order.generatedLabel }
+}
 
+export async function saveGeneratedLabel(order, generatedLabel, repository = orderRepository) {
+  const saved = await repository.saveGeneratedLabel(order, generatedLabel)
+  if (saved) return saved.generatedLabel
+  const latest = await repository.findById(order.id, order.sellerId)
+  if (!latest) throw notFound('Order')
+  if (latest.generatedLabel) return latest.generatedLabel
+  throw new HttpError(409, 'ORDER_CHANGED_DURING_LABEL', 'The order changed during label generation. Refresh the order and try again.')
+}
+
+export function discardGeneratedLabel(orderId, shipmentId, repository = orderRepository) {
+  return repository.discardGeneratedLabel(orderId, shipmentId)
+}
 
 export async function updateOrderStatus(
   id,
@@ -113,18 +137,19 @@ export async function selectOrderRate(
   selectedRate,
   sellerId,
   repository = orderRepository,
+  expectedOrder,
 ) {
   if (!mongoose.isObjectIdOrHexString(id)) {
     throw new HttpError(400, 'INVALID_ORDER_ID', 'Order ID must be a valid identifier.')
   }
-  const order = await repository.selectRate(id, sellerId, selectedRate)
+  const order = await repository.selectRate(id, sellerId, selectedRate, expectedOrder)
   if (!order) {
     const existing = await repository.findById(id, sellerId)
     if (!existing) throw notFound('Order')
     throw new HttpError(
       409,
       'ORDER_NOT_RATEABLE',
-      'Carrier rates can only be selected for pending orders.',
+      'Carrier rates can only be selected for pending orders with unchanged shipment details.',
     )
   }
   return toOrderResponse(order)
@@ -163,24 +188,25 @@ export async function createOrder(
   }
 }
 
-export async function updateOrder(id, input, repository = orderRepository) {
+export async function updateOrder(id, input, repository = orderRepository, sellerId) {
   if (!mongoose.isObjectIdOrHexString(id)) {
     throw new HttpError(400, 'INVALID_ORDER_ID', 'Order ID must be a valid identifier.')
   }
-  const changes = validateOrderInput(input)
-  const current = await repository.findById(id)
+  const current = await repository.findById(id, sellerId, { includeLabel: true })
   if (!current) throw notFound('Order')
-  if (current.status !== 'Pending' || current.selectedRate) {
+  if (current.generatedLabel || current.shippingLabelGenerated) throw labelEditConflict()
+  if (current.status !== 'Pending') {
     throw new HttpError(
       409,
       'ORDER_NOT_EDITABLE',
-      'Only pending orders without a selected carrier rate can be edited.',
+      'Only pending orders can be edited.',
     )
   }
-  const updated = await repository.updateDetails(id, changes)
+  const updated = await repository.updateDetails(id, validateOrderInput(input), sellerId, current)
   if (!updated) {
-    const latest = await repository.findById(id)
+    const latest = await repository.findById(id, sellerId, { includeLabel: true })
     if (!latest) throw notFound('Order')
+    if (latest.generatedLabel || latest.shippingLabelGenerated) throw labelEditConflict()
     throw new HttpError(409, 'ORDER_NOT_EDITABLE', 'The order changed before it could be edited.')
   }
   return toOrderResponse(updated)

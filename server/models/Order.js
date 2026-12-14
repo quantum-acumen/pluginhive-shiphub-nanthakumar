@@ -38,6 +38,7 @@ const orderSchema = new mongoose.Schema(
       },
       selectedAt: { type: Date },
     },
+    generatedLabel: mongoose.Schema.Types.Mixed,
     idempotencyKey: { type: String, select: false },
     requestHash: { type: String, select: false },
   },

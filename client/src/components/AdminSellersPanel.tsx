@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { memo, useState } from 'react'
 import type { Dispatch, FormEvent, SetStateAction } from 'react'
 import {
   createSellerAccount,
@@ -290,4 +290,4 @@ function AdminSellersPanel({
   )
 }
 
-export default AdminSellersPanel
+export default memo(AdminSellersPanel)

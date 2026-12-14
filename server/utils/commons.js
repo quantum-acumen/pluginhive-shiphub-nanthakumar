@@ -47,6 +47,7 @@ export function toOrderResponse(order) {
     packageCount: order.packageCount,
     weightKg: order.weightKg,
     sellerId: order.sellerId,
+    shippingLabelGenerated: Boolean(order.generatedLabel || order.shippingLabelGenerated),
     selectedRate: selectedRate
       ? {
         ...selectedRate,

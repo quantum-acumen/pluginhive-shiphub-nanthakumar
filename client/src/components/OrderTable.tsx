@@ -1,0 +1,60 @@
+import { memo } from 'react'
+import type { ShippingOrder } from '../types/order'
+import { formatOrderDate } from '../utils/formatOrderDate'
+
+interface OrderTableProps {
+  orders: ShippingOrder[]
+  onOpen: (id: string) => void
+}
+
+export default memo(function OrderTable({ orders, onOpen }: OrderTableProps) {
+  return (
+    <div className="table-card">
+      <div className="table-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>Order</th>
+              <th>Customer</th>
+              <th>Route</th>
+              <th>Ship date</th>
+              <th>Delivery</th>
+              <th>Status</th>
+            </tr>
+          </thead>
+          <tbody>
+            {orders.map((order) => (
+              <tr
+                key={order.id}
+                className="order-row"
+                onClick={() => onOpen(order.id)}
+              >
+                <td>
+                  <a
+                    className="order-link"
+                    href={`#/orders/${encodeURIComponent(order.id)}`}
+                    onClick={(event) => {
+                      event.preventDefault()
+                      onOpen(order.id)
+                    }}
+                  >
+                    {order.orderNumber}
+                  </a>
+                </td>
+                <td>{order.customerName}</td>
+                <td>{order.origin} <span className="inline-arrow">→</span> {order.destination}</td>
+                <td>{formatOrderDate(order.shipmentDate)}</td>
+                <td>{formatOrderDate(order.estimatedDelivery)}</td>
+                <td>
+                  <span className={`status status-${order.status.toLowerCase().replace(' ', '-')}`}>
+                    {order.status}
+                  </span>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  )
+})

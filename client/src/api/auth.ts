@@ -1,4 +1,4 @@
-import { ApiError, request } from './request'
+import { ApiError, getAccessToken, read, request } from './request'
 
 export interface AuthUser {
   id: string
@@ -113,9 +113,9 @@ export async function changeSellerPassword(password: string, confirmation: strin
 }
 
 export async function getCurrentUser(): Promise<AuthUser | null> {
-  if (!sessionStorage.getItem('shiphub.accessToken')) return null
+  if (!getAccessToken()) return null
   try {
-    return await request<AuthUser>('/api/v1/auth/me')
+    return await read<AuthUser>('/api/v1/auth/me')
   } catch (error) {
     if (error instanceof ApiError && error.status === 401) {
       clearSession()
@@ -129,6 +129,3 @@ export function clearSession(): void {
   sessionStorage.removeItem('shiphub.accessToken')
   sessionStorage.removeItem(passwordChangeTokenKey)
 }
-
-export const getCurrentSeller = getCurrentUser
-export const clearSellerSession = clearSession

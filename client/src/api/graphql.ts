@@ -1,4 +1,4 @@
-import { ApiError, request } from './request'
+import { ApiError, getAccessToken, request } from './request'
 
 interface GraphQLErrorPayload {
   message: string
@@ -20,8 +20,7 @@ export function graphqlQuery<TData, TVariables extends object>(
   variables: TVariables,
   revision = 0,
 ): Promise<TData> {
-  const token = sessionStorage.getItem('shiphub.accessToken')
-  const key = JSON.stringify([token, query, variables, revision])
+  const key = JSON.stringify([getAccessToken(), query, variables, revision])
   const pending = pendingQueries.get(key)
   if (pending) return pending as Promise<TData>
 

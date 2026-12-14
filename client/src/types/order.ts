@@ -74,6 +74,7 @@ export interface ShippingOrder {
   weightKg: number
   sellerId: string
   selectedRate: CarrierRate | null
+  shippingLabelGenerated?: boolean
   createdAt: string
 }
 

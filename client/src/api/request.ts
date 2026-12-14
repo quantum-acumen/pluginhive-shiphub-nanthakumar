@@ -9,14 +9,27 @@ export class ApiError extends Error {
   status?: number
 }
 
+export function getAccessToken(): string | null {
+  return typeof sessionStorage === 'undefined' ? null : sessionStorage.getItem('shiphub.accessToken')
+}
+
+const pendingReads = new Map<string, Promise<unknown>>()
+
+export function read<T>(path: string): Promise<T> {
+  const key = JSON.stringify([getAccessToken(), path])
+  const pending = pendingReads.get(key)
+  if (pending) return pending as Promise<T>
+
+  const result = request<T>(path).finally(() => pendingReads.delete(key))
+  pendingReads.set(key, result)
+  return result
+}
+
 export async function request<T>(
   path: string,
   init?: RequestInit,
 ): Promise<T> {
-  const token =
-    typeof sessionStorage === 'undefined'
-      ? null
-      : sessionStorage.getItem('shiphub.accessToken')
+  const token = getAccessToken()
   const response = await fetch(`${apiBaseUrl}${path}`, {
     ...init,
     headers: {

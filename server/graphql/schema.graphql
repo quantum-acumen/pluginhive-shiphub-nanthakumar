@@ -12,6 +12,7 @@ type Order {
   packageCount: Int!
   weightKg: Float!
   selectedRate: CarrierRate
+  shippingLabelGenerated: Boolean!
   createdAt: String!
 }
 

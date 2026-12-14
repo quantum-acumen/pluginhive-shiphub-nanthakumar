@@ -72,46 +72,54 @@ export function createShipmentService({
     },
     async createLabel(orderId, sellerId, correlationId) {
       validateOrderId(orderId)
-      const order = await orderService.getOrder(orderId, undefined, sellerId)
+      const { order, generatedLabel } = await orderService.getOrderForLabel(orderId, sellerId)
       const owningSellerId = sellerId ?? order.sellerId
       const existing = await repository.findByOrder(order.id, owningSellerId)
       if (existing) {
-        await publishLabelEvent(existing, null, correlationId)
+        await publishLabelEvent(existing, generatedLabel?.document ?? null, correlationId)
         return { shipment: toResponse(existing), replayed: true }
       }
-      if (order.status !== 'Pending' || !order.selectedRate) {
-        throw new HttpError(
-          409,
-          'RATE_SELECTION_REQUIRED',
-          'Select a carrier rate before generating a shipping label.',
-        )
-      }
 
-      const label = await carrierClient.createLabel({
-        orderNumber: order.orderNumber,
-        clientOrderId: order.id,
-        rateId: order.selectedRate.rateId,
-        origin: order.origin,
-        destination: order.destination,
-        packageCount: order.packageCount,
-        weightKg: order.weightKg,
-        dimensions: order.selectedRate.dimensions,
-      })
-      try {
-        const shipmentData = {
-          id: randomUUID(),
-          orderId: order.id,
-          sellerId: owningSellerId,
-          ...order.selectedRate,
-          carrierCode: label.carrierCode,
-          carrierName: label.carrierName,
-          serviceName: label.serviceName,
-          rateId: label.rateId,
-          trackingNumber: label.trackingNumber,
-          labelReference: label.labelReference,
-          status: 'LabelCreated',
-          events: [],
+      let savedLabel = generatedLabel
+      if (!savedLabel) {
+        if (order.status !== 'Pending' || !order.selectedRate) {
+          throw new HttpError(
+            409,
+            'RATE_SELECTION_REQUIRED',
+            'Select a carrier rate before generating a shipping label.',
+          )
         }
+        const label = await carrierClient.createLabel({
+          orderNumber: order.orderNumber,
+          clientOrderId: order.id,
+          rateId: order.selectedRate.rateId,
+          origin: order.origin,
+          destination: order.destination,
+          packageCount: order.packageCount,
+          weightKg: order.weightKg,
+          dimensions: order.selectedRate.dimensions,
+        })
+        // Save the carrier result and edit lock together against the order used for the label.
+        savedLabel = await orderService.saveGeneratedLabel(order, {
+          document: label,
+          shipment: {
+            id: randomUUID(),
+            orderId: order.id,
+            sellerId: owningSellerId,
+            ...order.selectedRate,
+            carrierCode: label.carrierCode,
+            carrierName: label.carrierName,
+            serviceName: label.serviceName,
+            rateId: label.rateId,
+            trackingNumber: label.trackingNumber,
+            labelReference: label.labelReference,
+            status: 'LabelCreated',
+            events: [],
+          },
+        })
+      }
+      const { shipment: shipmentData, document: label } = savedLabel
+      try {
         if (typeof repository.createIfMissingForOrder === 'function') {
           const result = await repository.createIfMissingForOrder(shipmentData)
           await publishLabelEvent(result.shipment, label, correlationId)
@@ -128,20 +136,12 @@ export function createShipmentService({
           const created = await repository.findByOrder(order.id, owningSellerId)
           if (created) return { shipment: toResponse(created), replayed: true }
 
-          const trackingConflict = await repository.findByTrackingNumber?.(
-            label.trackingNumber,
-          )
-          if (
-            trackingConflict &&
-            String(trackingConflict.orderId) === String(order.id)
-          ) {
-            return {
-              shipment: toResponse(trackingConflict),
-              replayed: true,
-            }
+          const trackingConflict = await repository.findByTrackingNumber?.(label.trackingNumber)
+          if (trackingConflict && String(trackingConflict.orderId) === String(order.id)) {
+            return { shipment: toResponse(trackingConflict), replayed: true }
           }
-
           if (trackingConflict) {
+            await orderService.discardGeneratedLabel(order.id, shipmentData.id)
             throw new HttpError(
               409,
               'CARRIER_TRACKING_CONFLICT',

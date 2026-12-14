@@ -89,8 +89,9 @@ export function createOrderController(service, referenceService, userService) {
         .json(result.order)
     }),
     update: asyncHandler(async (request, response) => {
-      requireAdmin(request)
-      response.json(await service.updateOrder(request.params.id, request.body))
+      response.json(await service.updateOrder(
+        request.params.id, request.body, undefined, request.auth.sellerId,
+      ))
     }),
     assign: asyncHandler(async (request, response) => {
       requireAdmin(request)

@@ -150,8 +150,8 @@ export function createResolvers({
           return result.order
         }),
       updateOrder: (_source, { id, input }, context) => resolveSafely(async () => {
-        await admin(context)
-        return orderService.updateOrder(id, input)
+        const user = await requireUser(context)
+        return orderService.updateOrder(id, input, undefined, user.sellerId)
       }),
       updateOrderStatus: (_source, { id, status }, context) =>
         resolveSafely(async () => {

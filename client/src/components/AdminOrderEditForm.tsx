@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { memo, useState } from 'react'
 import type { FormEvent } from 'react'
 import { updateOrder } from '../api/orders'
 import { ApiError } from '../api/request'
@@ -8,12 +8,14 @@ interface AdminOrderEditFormProps {
   order: ShippingOrder
   onCancel: () => void
   onUpdated: (order: ShippingOrder) => void
+  onLabelGenerated: (orderId: string) => void
 }
 
 function AdminOrderEditForm({
   order,
   onCancel,
   onUpdated,
+  onLabelGenerated,
 }: AdminOrderEditFormProps) {
   const [form, setForm] = useState<CreateOrderInput>({
     customerName: order.customerName,
@@ -30,6 +32,7 @@ function AdminOrderEditForm({
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
+    if (order.shippingLabelGenerated || saving) return
     const nextErrors: Partial<Record<keyof CreateOrderInput, string>> = {}
     for (const field of ['customerName', 'origin', 'destination'] as const) {
       if (!form[field].trim()) nextErrors[field] = 'This field is required.'
@@ -51,6 +54,10 @@ function AdminOrderEditForm({
     try {
       onUpdated(await updateOrder(order.id, form))
     } catch (cause) {
+      if (cause instanceof ApiError && cause.code === 'ORDER_LABEL_ALREADY_GENERATED') {
+        onLabelGenerated(order.id)
+        return
+      }
       const details =
         cause instanceof ApiError
           ? cause.details?.map((detail) => {
@@ -126,4 +133,4 @@ function AdminOrderEditForm({
   )
 }
 
-export default AdminOrderEditForm
+export default memo(AdminOrderEditForm)

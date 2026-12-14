@@ -64,7 +64,7 @@ PORT=4010 SHIPHUB_WEBHOOK_URL=http://localhost:4000/api/v1/webhooks/carriers \
   node --env-file-if-exists=.env carrier-mock/server.js
 ```
 
-The client uses a common email/password login. Admins see all orders and can create, edit, reassign, and delete eligible orders, manage sellers, and update order statuses. Sellers see only assigned orders and can access their shipment and tracking details. Order forms validate required fields and dates and show loading, retry, and empty states.
+The client uses a common email/password login. Admins see all orders and can create, edit, reassign, and delete eligible orders, manage sellers, and update order statuses. Sellers see only assigned orders and can edit their pending orders until a shipping label is generated. Order forms validate required fields and dates and show loading, retry, and empty states.
 
 Then update the password in `DATABASE_URL` in `.env` to the same value and restart the API.
 
@@ -133,11 +133,11 @@ All API routes use the `/api/v1` prefix. JSON errors have a consistent shape:
 | `POST` | `/api/v1/orders` | Create an order; Admins provide `sellerId`, Sellers are assigned automatically |
 | `GET` | `/api/v1/orders/:id` | Get one order |
 | `PATCH` | `/api/v1/orders/:id/status` | Apply a valid order-status transition (`Pending`, `In Transit`, `Delivered`, `Cancelled`) |
-| `PUT` | `/api/v1/orders/:id` | Admin-only edit of an eligible pending order |
+| `PUT` | `/api/v1/orders/:id` | Edit a pending order before label generation as an Admin or the assigned seller |
 | `PATCH` | `/api/v1/orders/:id/seller` | Admin-only assignment to an active seller |
 | `DELETE` | `/api/v1/orders/:id` | Admin-only deletion of an eligible pending order |
 
-Every order route requires a valid role JWT. Sellers receive only their own orders and can create orders assigned automatically to their account; Admins can view all orders and create orders for active sellers. Sellers cannot edit, reassign, or delete orders. Sellers can generate a label and manifest for an owned order, then record pickup and delivery milestones; carrier webhooks can also update tracking. Admins can manage order status. Order details, assignment, and deletion are limited to pending orders without a selected carrier rate. `page` defaults to `1`; `pageSize` defaults to `10` and is limited to `100`. The list response includes order records and page totals:
+Every order route requires a valid role JWT. Sellers receive only their own orders and can create orders assigned automatically to their account; Admins can view all orders and create orders for active sellers. Admins and assigned sellers can edit pending order details until the carrier label is saved. Changes to origin, destination, package count, or weight clear the selected quote so it can be recalculated. A saved label blocks further details edits and remains available in shipment fulfilment. Sellers can generate a label and manifest for an owned order, then record pickup and delivery milestones; carrier webhooks can also update tracking. Admins can manage order status. Reassignment and deletion remain Admin actions and require a pending order without a selected carrier rate. `page` defaults to `1`; `pageSize` defaults to `10` and is limited to `100`. The list response includes order records and page totals:
 
 ```json
 {

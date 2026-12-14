@@ -129,6 +129,8 @@ test('carrier rate service selects only a current quote for the seller order', a
     order.id,
     expect.objectContaining({ rateId: rate.rateId }),
     sellerId,
+    undefined,
+    order,
   )
 })
 
@@ -199,10 +201,13 @@ test('rate service rejects invalid dimensions and stale quotes', async () => {
 test('label generation is idempotent and shipment events enforce transitions', async () => {
   const rate = calculateRates(input)[0]
   let savedShipment = null
+  let generatedLabel
+  let failShipmentWrite = true
   const repository = {
     findByOrder: async () => savedShipment,
     findByTrackingNumber: async () => savedShipment,
     create: async (data) => {
+      if (failShipmentWrite) throw new Error('Temporary shipment storage failure')
       savedShipment = {
         _id: '65f1a2b3c4d5e6f7890a9999',
         ...data,
@@ -221,11 +226,11 @@ test('label generation is idempotent and shipment events enforce transitions', a
       return { shipment: savedShipment, duplicate: false }
     },
   }
+  const ratedOrder = { ...order, selectedRate: { ...rate, dimensions } }
   const orderService = {
-    getOrder: async () => ({
-      ...order,
-      selectedRate: { ...rate, dimensions },
-    }),
+    getOrder: async () => ratedOrder,
+    getOrderForLabel: async () => ({ order: ratedOrder, generatedLabel }),
+    saveGeneratedLabel: async (_order, label) => (generatedLabel = label),
     updateOrderStatus: jest.fn(async (_id, input) => ({
       ...order,
       status: input.status,
@@ -242,6 +247,8 @@ test('label generation is idempotent and shipment events enforce transitions', a
     repository,
   })
 
+  await expect(service.createLabel(order.id, sellerId)).rejects.toThrow('Temporary shipment storage failure')
+  failShipmentWrite = false
   const firstLabel = await service.createLabel(order.id, sellerId)
   const replayedLabel = await service.createLabel(order.id, sellerId)
   expect(firstLabel.replayed).toBe(false)

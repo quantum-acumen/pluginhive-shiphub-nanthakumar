@@ -6,7 +6,7 @@ import type {
   ShippingShipment,
   ShippingOrder,
 } from '../types/order'
-import { request } from './request'
+import { read, request } from './request'
 import { graphqlQuery, graphqlRequest } from './graphql'
 
 const ORDER_FIELDS = `
@@ -58,7 +58,7 @@ export function getOrders(
 
 export function getOrder(id: string, revision = 0): Promise<ShippingOrder> {
   return graphqlQuery<{ order: ShippingOrder | null }, { id: string }>(
-    `query Order($id: ID!) { order(id: $id) { ${ORDER_FIELDS} } }`,
+    `query Order($id: ID!) { order(id: $id) { ${ORDER_FIELDS} shippingLabelGenerated } }`,
     { id },
     revision,
   ).then(({ order }) => {
@@ -95,7 +95,7 @@ export function updateOrder(
     input: CreateOrderInput
   }>(
     `mutation UpdateOrder($id: ID!, $input: CreateOrderInput!) {
-      updateOrder(id: $id, input: $input) { ${ORDER_FIELDS} }
+      updateOrder(id: $id, input: $input) { ${ORDER_FIELDS} shippingLabelGenerated }
     }`,
     { id, input },
   ).then(({ updateOrder }) => updateOrder)
@@ -150,13 +150,13 @@ export function selectCarrierRate(
     `/api/v1/orders/${encodeURIComponent(orderId)}/rate`,
     {
       method: 'POST',
-      body: JSON.stringify({ rateId, dimensions ,sellerId}),
+      body: JSON.stringify({ rateId, dimensions, sellerId }),
     },
   )
 }
 
 export function getShipment(orderId: string): Promise<ShippingShipment | null> {
-  return request<ShippingShipment | null>(
+  return read<ShippingShipment | null>(
     `/api/v1/orders/${encodeURIComponent(orderId)}/shipment`,
   )
 }
