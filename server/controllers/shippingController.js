@@ -1,6 +1,7 @@
 import { asyncHandler } from './asyncHandler.js'
 import { randomUUID } from 'node:crypto'
 import { HttpError } from '../errors.js'
+import { toManifestDocument } from '../utils/commons.js'
 
 function correlationId(request) {
   if (request.correlationId) return request.correlationId
@@ -45,13 +46,20 @@ export function createShippingController(rateService, shipmentService, trackingC
       if (!['label', 'manifest'].includes(type)) {
         throw new HttpError(400, 'INVALID_DOCUMENT_TYPE', 'Document type must be label or manifest.')
       }
-      await shipmentService.getShipment(id, request.auth.sellerId)
+      const shipment = await shipmentService.getShipment(id, request.auth.sellerId)
+      const preview = request.query.format === 'preview'
+      if (preview) response.set('Cache-Control', 'private, no-store')
+      if (preview && type === 'manifest') {
+        if (!shipment?.manifestReference) {
+          throw new HttpError(404, 'DOCUMENT_NOT_FOUND', 'Shipment document was not found.')
+        }
+        return response.json(toManifestDocument(shipment))
+      }
       if (!trackingClient) {
         response.status(503).json({ error: { code: 'TRACKING_SERVICE_UNAVAILABLE', message: 'Shipment documents are temporarily unavailable.' } })
         return
       }
-      if (request.query.format === 'preview') {
-        response.set('Cache-Control', 'private, no-store')
+      if (preview) {
         return response.json(await trackingClient.getDocument(id, type))
       }
       response.json(await trackingClient.getDocumentUrl(id, type))

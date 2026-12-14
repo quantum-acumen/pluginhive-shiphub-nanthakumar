@@ -78,6 +78,12 @@ function createMemoryRepositories() {
       data.shipments.set(shipment._id, shipment)
       return shipment
     },
+    async markManifested(id, manifestReference, manifestCreatedAt, event) {
+      const shipment = data.shipments.get(String(id))
+      if (!shipment || shipment.status !== 'LabelCreated' || shipment.manifestReference) return null
+      shipment.events.push(event)
+      return Object.assign(shipment, { manifestReference, manifestCreatedAt, status: 'Manifested' })
+    },
     async applyEvent(id, allowed, event) {
       const shipment = data.shipments.get(String(id))
       if (!shipment) return null
@@ -225,7 +231,7 @@ describe('shipping workflow with the real mock carrier', () => {
     if (apiServer?.listening) await new Promise((resolve) => apiServer.close(resolve))
   })
 
-  test('creates, rates, selects, labels, and applies signed carrier tracking', async () => {
+  test('creates, rates, labels, previews a manifest, and applies signed carrier tracking', async () => {
     const created = await request(app)
       .post('/api/v1/orders')
       .set('Authorization', 'Bearer admin-token')
@@ -249,6 +255,21 @@ describe('shipping workflow with the real mock carrier', () => {
     expect(repeatedLabel.status).toBe(200)
     expect(repeatedLabel.body.trackingNumber).toBe(label.body.trackingNumber)
 
+    const previewPath = `/api/v1/orders/${created.body.id}/shipment/documents/manifest?format=preview`
+    const missing = await request(app).get(previewPath).set('Authorization', 'Bearer seller-token').expect(404)
+    expect(missing.body.error.code).toBe('DOCUMENT_NOT_FOUND')
+    const manifest = await request(app).post(`/api/v1/orders/${created.body.id}/shipments/manifest`)
+      .set('Authorization', 'Bearer seller-token').expect(201)
+    const preview = await request(app).get(previewPath).set('Authorization', 'Bearer seller-token')
+      .expect('Cache-Control', 'private, no-store').expect(200)
+    expect(preview.body).toEqual({
+      manifestReference: manifest.body.manifestReference,
+      createdAt: manifest.body.manifestCreatedAt,
+      trackingNumber: label.body.trackingNumber,
+      carrierCode: label.body.carrierCode,
+    })
+    await request(app).get(previewPath).set('Authorization', 'Bearer other-seller-token').expect(404)
+
     const delivered = await fetch(`${carrierBase}/events`, {
       method: 'POST',
       headers: { 'X-Api-Key': apiKey, 'Content-Type': 'application/json' },
@@ -267,11 +288,12 @@ describe('shipping workflow with the real mock carrier', () => {
     }
     expect(tracked.body.status).toBe('PickedUp')
     expect(stores.data.orders.get(created.body.id).status).toBe('In Transit')
+    const pickup = tracked.body.events.find(({ eventType }) => eventType === 'PICKED_UP')
     const event = {
-      eventId: tracked.body.events[0].eventId,
+      eventId: pickup.eventId,
       trackingNumber: tracked.body.trackingNumber,
-      eventType: tracked.body.events[0].eventType,
-      occurredAt: tracked.body.events[0].occurredAt,
+      eventType: pickup.eventType,
+      occurredAt: pickup.occurredAt,
     }
     const signature = createHmac('sha256', webhookSecret).update(JSON.stringify(event)).digest('hex')
     const duplicate = await request(app)

@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { HttpError, notFound } from '../errors.js'
 import { shipmentRepository } from '../repositories/shipmentRepository.js'
 import { eventStatuses, manualEventTypes, transitions } from '../constants/constant.js'
-import { orderStatusForShipment, toResponse, validateOrderId } from '../utils/commons.js'
+import { orderStatusForShipment, toManifestDocument, toResponse, validateOrderId } from '../utils/commons.js'
 import { logger } from '../logger.js'
 
 
@@ -55,12 +55,7 @@ export function createShipmentService({
       shipmentId: String(shipment.id),
       manifestReference: shipment.manifestReference,
       manifestCreatedAt: shipment.manifestCreatedAt,
-      manifest: {
-        manifestReference: shipment.manifestReference,
-        createdAt: shipment.manifestCreatedAt,
-        trackingNumber: shipment.trackingNumber,
-        carrierCode: shipment.carrierCode,
-      },
+      manifest: toManifestDocument(shipment),
     },
   })
   return {

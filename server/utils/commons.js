@@ -97,6 +97,14 @@ export function orderStatusForShipment(shipmentStatus) {
   return null
 }
 
+export function toManifestDocument(shipment) {
+  return {
+    manifestReference: shipment.manifestReference,
+    createdAt: shipment.manifestCreatedAt,
+    trackingNumber: shipment.trackingNumber,
+    carrierCode: shipment.carrierCode,
+  }
+}
 
 export function toResponse(shipment) {
   if (!shipment) return null

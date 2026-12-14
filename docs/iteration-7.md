@@ -20,6 +20,8 @@ The Tracking Service consumes versioned events from SQS, owns its PostgreSQL eve
 
 The Order Service publishes messages to the tracking SQS queue. The Tracking Service long-polls that queue, stores a message as processing, performs the event-specific action, records completion, and only then deletes the message. Carrier tracking events are applied through the Order Service's private authenticated callback. Label/manifest events are written to S3 and indexed in the Tracking Service database. A seller asks the Order Service for a document link; after checking ownership, the Order Service asks the Tracking Service to create a short-lived presigned URL.
 
+For an in-app manifest preview, the Order Service checks ownership and reads the saved manifest metadata from the shipment. The preview is available as soon as the manifest has been created. Signed download links become available after the Tracking Service archives and indexes the document.
+
 Every message has `type`, `version`, `eventId`, `occurredAt`, `correlationId`, and `payload`. Current message types are `carrier.tracking-received` v1, `shipment.label-created` v1, and `shipment.manifest-created` v1. See [the contract](#tracking-message-contract).
 
 The Order Service takes an incoming `X-Correlation-ID` when valid or generates a UUID. It includes that ID in the SQS envelope and logs. The Tracking Service logs it on receipt and processing, and forwards it to the Order Service callback.
