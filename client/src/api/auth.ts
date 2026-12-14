@@ -40,10 +40,38 @@ export async function loginSeller(
   email: string,
   password: string,
 ): Promise<AuthUser> {
+  const subtle = globalThis.crypto?.subtle
+  if (!subtle) {
+    throw new Error('Sign-in requires HTTPS or localhost.')
+  }
+  const publicKey = document.querySelector<HTMLMetaElement>('meta[name="shiphub-login-key"]')?.content
+  if (!publicKey) {
+    throw new Error('Sign-in is unavailable. Reload the page and try again.')
+  }
+  const key = await subtle.importKey(
+    'spki',
+    Uint8Array.from(atob(publicKey), (character) => character.charCodeAt(0)),
+    { name: 'RSA-OAEP', hash: 'SHA-256' },
+    false,
+    ['encrypt'],
+  )
+  // UTF-16LE preserves each code unit and fits the existing 128-character limit in RSA-OAEP.
+  const passwordBytes = new DataView(new ArrayBuffer(password.length * 2))
+  for (let index = 0; index < password.length; index += 1) {
+    passwordBytes.setUint16(index * 2, password.charCodeAt(index), true)
+  }
+  const sentAt = Date.now()
+  const ciphertext = await subtle.encrypt(
+    { name: 'RSA-OAEP', label: new TextEncoder().encode(JSON.stringify([sentAt, email])) },
+    key,
+    passwordBytes,
+  )
+  const encryptedPassword = btoa(String.fromCharCode(...new Uint8Array(ciphertext)))
   return saveSession(
     await request<AuthSession>('/api/v1/auth/login', {
       method: 'POST',
-      body: JSON.stringify({ email, password }),
+      redirect: 'error',
+      body: JSON.stringify({ email, sentAt, encryptedPassword }),
     }),
   )
 }

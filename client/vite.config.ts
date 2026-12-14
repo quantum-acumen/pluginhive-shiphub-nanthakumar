@@ -10,7 +10,24 @@ export default defineConfig(({ mode }) => {
     env.API_PROXY_TARGET || `http://localhost:${env.PORT || '4000'}`
 
   return {
-    plugins: [react()],
+    plugins: [
+      react(),
+      {
+        name: 'shiphub-login-key',
+        apply: 'serve',
+        async transformIndexHtml() {
+          // Vite serves the HTML in development, so forward the API's public key in that response.
+          const response = await fetch(new URL('/', apiProxyTarget), {
+            method: 'HEAD',
+            redirect: 'error',
+            signal: AbortSignal.timeout(5000),
+          }).catch(() => null)
+          const key = response?.ok && response.headers.get('X-ShipHub-Login-Key')
+          if (!key) return []
+          return [{ tag: 'meta', attrs: { name: 'shiphub-login-key', content: key } }]
+        },
+      },
+    ],
     server: {
       proxy: {
         '/api/v1': apiProxyTarget,

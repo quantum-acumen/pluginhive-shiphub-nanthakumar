@@ -1,4 +1,6 @@
-import { randomBytes, scryptSync } from 'node:crypto'
+import { createPublicKey, publicEncrypt, randomBytes, scryptSync } from 'node:crypto'
+import request from 'supertest'
+import { createApp } from '../../app.js'
 import { createAuthService } from '../../services/authService.js'
 import { createUserService } from '../../services/userService.js'
 import { verifyAccessToken, verifySellerToken } from '../../utils/jwt.js'
@@ -189,4 +191,52 @@ test('bootstraps and authenticates an Admin account with a role-specific JWT', a
     sellerId: null,
     role: 'admin',
   })
+})
+
+test('HTTP login accepts encrypted credentials once and rejects invalid submissions', async () => {
+  const { userRepository, referenceService } = createRepositories()
+  const userService = createUserService(userRepository)
+  const authService = createAuthService({
+    userService, referenceService, users: userRepository, secret,
+  })
+  const email = 'admin@example.com'
+  const password = ' 密碼🚢'.repeat(25) + 'a\u0000 '
+  await userService.ensureAdminAccount({ name: 'Admin', email, password })
+
+  const api = request(createApp({ authService }))
+  const loginPath = '/api/v1/auth/login'
+  const submit = (payload) => api.post(loginPath).send(payload)
+  const { headers } = await api.head('/').expect('Cache-Control', 'no-store').expect(200)
+  const key = createPublicKey({
+    key: Buffer.from(headers['x-shiphub-login-key'], 'base64'),
+    format: 'der',
+    type: 'spki',
+  })
+  const encrypt = (value = password, sentAt = Date.now()) => {
+    const encryptedPassword = publicEncrypt({
+      key,
+      oaepHash: 'sha256',
+      oaepLabel: Buffer.from(JSON.stringify([sentAt, email])),
+    }, Buffer.from(value, 'utf16le')).toString('base64')
+    return { email, sentAt, encryptedPassword }
+  }
+
+  await api.post(`${loginPath}/challenge`).expect(404)
+  await submit({ email, password }).expect(401)
+  await submit({ ...encrypt(), password }).expect(401)
+  await submit({ ...encrypt(), encryptedPassword: 'invalid' }).expect(401)
+  await submit(encrypt('wrong-password')).expect(401)
+  await submit({ ...encrypt(), email: 'another@example.com' }).expect(401)
+  await submit(encrypt(password, Date.now() - 120_000)).expect(401)
+  await submit(encrypt(password, Date.now() + 60_000)).expect(401)
+  await submit({ ...encrypt(), sentAt: Date.now() - 1000 }).expect(401)
+
+  const payload = encrypt()
+  const responses = await Promise.all([submit(payload), submit(payload)])
+  expect(responses.map(({ status }) => status).sort()).toEqual([200, 401])
+  const success = responses.find(({ status }) => status === 200)
+  expect(success.headers['cache-control']).toBe('no-store')
+  expect(success.body.user).toMatchObject({ email, role: 'admin' })
+  expect(success.body.user.password).toBeUndefined()
+  await api.get('/api/v1/auth/me').set('Authorization', `Bearer ${success.body.token}`).expect(200)
 })

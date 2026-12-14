@@ -8,7 +8,7 @@ The Compose stack includes Redis, Prometheus, Grafana, and Jaeger. To start it, 
 docker compose up --build -d
 ```
 
-- Prometheus: <http://localhost:9090>; scrape targets are `api:4000/metrics` and `tracking-service:4008/metrics` inside Compose.
+- Prometheus: <http://localhost:9090/targets> lists Prometheus itself (`localhost:9090/metrics`) and the ShipHub services (`api:4000/metrics` and `tracking-service:4008/metrics`).
 - Grafana: <http://localhost:3000/d/shiphub-overview/shiphub-overview>. Sign in with Grafana's initial local credentials (`admin` / `admin`) and set a new password when prompted. The Prometheus data source and **ShipHub Overview** dashboard are provisioned automatically.
 - Jaeger: <http://localhost:16686>. Search for `order-service` or `tracking-service`; use a correlation ID from JSON logs to locate related service logs.
 - Liveness endpoints: `/health/live`. Readiness endpoints: `/health/ready`; these return 503 when a required database or configured SQS queue is unavailable. `/health` remains a liveness-compatible endpoint.

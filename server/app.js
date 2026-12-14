@@ -1,4 +1,5 @@
 import express from 'express'
+import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { errorHandler } from './middleware/errorHandler.js'
@@ -17,6 +18,7 @@ import { renderMetrics, recordHttpError, recordHttpRequest } from '../observabil
 import { randomUUID } from 'node:crypto'
 import { httpTracingMiddleware } from '../observability/tracing.js'
 import { logger } from './logger.js'
+import { createLoginCredentials } from './services/loginCredentials.js'
 
 const projectDirectory = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -39,6 +41,7 @@ export function createApp({
   readinessChecks = {},
 }) {
   const app = express()
+  const loginCredentials = createLoginCredentials()
   app.use((request, response, next) => {
     const incoming = request.get('X-Correlation-ID')
     request.correlationId = typeof incoming === 'string' && /^[a-zA-Z0-9._:-]{1,128}$/.test(incoming) ? incoming : randomUUID()
@@ -111,7 +114,7 @@ export function createApp({
   )
 
   const authenticate = createSellerAuth(authService)
-  app.use('/api/v1/auth', createAuthRouter(authService))
+  app.use('/api/v1/auth', createAuthRouter(authService, loginCredentials))
   app.use(
     '/api/v1/orders',
     createOrdersRouter({
@@ -136,13 +139,24 @@ export function createApp({
   })
 
   const clientBuildDirectory = path.join(projectDirectory, 'client', 'dist')
-  app.use(express.static(clientBuildDirectory))
+  app.head('/', async (_request, response) => {
+    response.set('Cache-Control', 'no-store')
+    response.set('X-ShipHub-Login-Key', await loginCredentials.publicKey())
+    response.status(200).end()
+  })
+  async function serveClient(_request, response) {
+    const html = await readFile(path.join(clientBuildDirectory, 'index.html'), 'utf8')
+    const key = await loginCredentials.publicKey()
+    response.set('Cache-Control', 'no-store')
+    response.type('html').send(html.replace('</head>', () =>
+      `<meta name="shiphub-login-key" content="${key}"></head>`,
+    ))
+  }
+  app.get(['/', '/index.html'], serveClient)
+  app.use(express.static(clientBuildDirectory, { index: false }))
   app.use((request, response, next) => {
     if (request.method === 'GET' && request.accepts('html')) {
-      response.sendFile(path.join(clientBuildDirectory, 'index.html'), (error) => {
-        if (error) next(error)
-      })
-      return
+      return serveClient(request, response)
     }
     next(new HttpError(404, 'NOT_FOUND', 'Resource not found.'))
   })
