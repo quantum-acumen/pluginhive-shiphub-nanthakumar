@@ -1,6 +1,8 @@
 import { Router } from 'express'
 import { asyncHandler } from '../controllers/asyncHandler.js'
 import { createAdminAuth } from '../middleware/adminAuth.js'
+import { adminActor } from '../middleware/adminAuth.js'
+import { logger } from '../logger.js'
 import { legacyNumericSellerIdPattern, sellerUuidPattern } from '../utils/regex.js'
 
 
@@ -36,12 +38,13 @@ export function createSellersRouter(
     '/',
     asyncHandler(async (request, response) => {
       if (typeof request.body?.password === 'string' && authService) {
-        const { user } = await authService.registerSeller(request.body)
+        const { carrierIds, ...registration } = request.body
+        const { user } = await authService.registerSeller(registration, { carrierIds, actor: adminActor(request.auth) })
         const seller = await referenceService.getSeller(user.sellerId)
         response.status(201).json({ ...seller, isActive: true })
         return
       }
-      response.status(201).json(await referenceService.createSeller(request.body))
+      response.status(201).json(await referenceService.createSeller(request.body, adminActor(request.auth)))
     }),
   )
 
@@ -60,7 +63,7 @@ export function createSellersRouter(
       const { isActive, password, ...sellerChanges } = request.body ?? {}
       let seller
       if (Object.keys(sellerChanges).length) {
-        seller = await referenceService.updateSeller(request.params.id, sellerChanges)
+        seller = await referenceService.updateSeller(request.params.id, sellerChanges, adminActor(request.auth))
       } else {
         seller = await referenceService.getSeller(request.params.id)
       }
@@ -79,12 +82,16 @@ export function createSellersRouter(
         typeof userService?.updateSellerAccount === 'function'
       ) {
         await userService.updateSellerAccount(seller.id, accountChanges)
+        if (password !== undefined) {
+          logger.info('Admin set seller temporary password', { sellerId: seller.id, actor: adminActor(request.auth) })
+        }
       }
       if (
         isActive !== undefined &&
         typeof userService?.setSellerActive === 'function'
       ) {
         await userService.setSellerActive(seller.id, isActive)
+        logger.info('Admin seller account status changed', { sellerId: seller.id, actor: adminActor(request.auth), isActive })
       }
 
       const account = await userService?.getSellerAccount?.(seller.id)
@@ -99,9 +106,11 @@ export function createSellersRouter(
       if (account && typeof userService?.setSellerActive === 'function') {
         if (account.isActive) {
           await userService.setSellerActive(request.params.id, false)
+          logger.info('Admin seller account status changed', { sellerId: request.params.id, actor: adminActor(request.auth), isActive: false })
         }
       } else {
         await referenceService.deleteSeller(request.params.id)
+        logger.info('Admin removed seller reference', { sellerId: request.params.id, actor: adminActor(request.auth) })
       }
       response.status(204).end()
     }),

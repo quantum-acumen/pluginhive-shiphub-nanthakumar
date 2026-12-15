@@ -1,11 +1,12 @@
-import { request } from './request'
-import { graphqlRequest } from './graphql'
+import { read, request } from './request'
+import { graphqlQuery } from './graphql'
 
 export interface Seller {
   id: string
   name: string
   email: string
   address: string | null
+  carrierIds: string[]
   carrierId: string | null
   carrierName: string | null
   isActive: boolean | null
@@ -13,9 +14,21 @@ export interface Seller {
   updatedAt: string
 }
 
+export interface PermittedCarrier {
+  id: string
+  name: string
+  code: string
+  hasRateIntegration: boolean
+}
+
 export interface Carrier {
   id: string
   name: string
+  code: string
+  carrierCode: string
+  trackingUrlTemplate: string | null
+  hasRateIntegration: boolean
+  isActive: boolean
   contactEmail: string | null
   phone: string | null
   sellerCount: number
@@ -27,6 +40,7 @@ export interface SellerInput {
   name: string
   email: string
   address?: string | null
+  carrierIds?: string[]
   carrierId?: string | null
 }
 
@@ -35,7 +49,10 @@ export interface SellerAccountInput extends SellerInput {
 }
 
 export interface CarrierInput {
+  isActive?: boolean
   name: string
+  code: string
+  trackingUrlTemplate: string
   contactEmail?: string | null
   phone?: string | null
 }
@@ -44,14 +61,15 @@ interface ListResponse<T> {
   data: T[]
 }
 
-export async function getSellers(): Promise<Seller[]> {
-  const result = await graphqlRequest<{ sellers: Seller[] }, Record<string, never>>(
+export async function getSellers(revision = 0): Promise<Seller[]> {
+  const result = await graphqlQuery<{ sellers: Seller[] }, Record<string, never>>(
     `query Sellers {
       sellers {
-        id name email address carrierId carrierName isActive createdAt updatedAt
+        id name email address carrierIds carrierId carrierName isActive createdAt updatedAt
       }
     }`,
     {},
+    revision,
   )
   return result.sellers
 }
@@ -87,7 +105,12 @@ export function deleteSeller(id: string): Promise<void> {
 }
 
 export async function getCarriers(): Promise<Carrier[]> {
-  const result = await request<ListResponse<Carrier>>('/api/v1/carriers')
+  const result = await read<ListResponse<Carrier>>('/api/v1/carriers')
+  return result.data
+}
+
+export async function getPermittedCarriers(): Promise<PermittedCarrier[]> {
+  const result = await read<ListResponse<PermittedCarrier>>('/api/v1/carriers/permitted')
   return result.data
 }
 

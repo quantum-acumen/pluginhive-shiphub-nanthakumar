@@ -1,4 +1,5 @@
 import mongoose from 'mongoose'
+import { carrierCodes } from '../constants/carrierCodes.js'
 import { HttpError } from '../errors.js'
 import { createCircuitBreaker } from './circuitBreaker.js'
 import { logger } from '../logger.js'
@@ -41,16 +42,27 @@ function validateDimensions(input) {
   }
 }
 
-export function createRateService({ orderService, carrierClient, cache }) {
-  const carriers = ['swiftship', 'parcelpost', 'greenfreight']
-  const breakers = new Map(carriers.map((code) => [code, createCircuitBreaker({
+export function createRateService({ orderService, carrierClient, cache, listPermittedCarriers }) {
+  const breakers = new Map(carrierCodes.map((code) => [code, createCircuitBreaker({
     threshold: 3,
     resetAfterMs: 15000,
     onStateChange: (state) => logger.warn('Carrier rate circuit state changed', { carrierCode: code, outcome: 'circuit_state', state }),
   })]))
 
-  async function rateShopping(shipment) {
-    const key = rateCacheKey(shipment)
+  async function permittedCodes(sellerId) {
+    const permitted = await listPermittedCarriers(sellerId)
+    if (!permitted.length) {
+      throw new HttpError(409, 'NO_ACTIVE_CARRIERS', 'No active carriers are assigned to this seller. Contact an administrator to request access.')
+    }
+    const carriers = permitted.map(({ code }) => code).filter((code) => breakers.has(code))
+    if (!carriers.length) {
+      throw new HttpError(409, 'NO_CARRIER_RATE_INTEGRATIONS', 'The carriers assigned to this seller do not have a rate integration configured.')
+    }
+    return carriers
+  }
+
+  async function rateShopping(shipment, sellerId, carriers) {
+    const key = rateCacheKey(shipment, sellerId, carriers)
     if (cache?.available) {
       try {
         const cached = await startSpan('rate-cache.lookup', async (span) => {
@@ -61,7 +73,10 @@ export function createRateService({ orderService, carrierClient, cache }) {
         if (cached) {
           recordCacheResult('hit')
           logger.info('Rate shopping cache hit', { outcome: 'rate_cache_hit' })
-          return cached
+          return {
+            rates: cached.rates.filter(({ carrierCode }) => carriers.includes(carrierCode)),
+            unavailableCarriers: [],
+          }
         }
       } catch (error) {
         logger.warn('Rate cache lookup failed; querying carriers', { outcome: 'rate_cache_error', code: error.code ?? error.name })
@@ -69,13 +84,6 @@ export function createRateService({ orderService, carrierClient, cache }) {
     }
     recordCacheResult('miss')
     logger.info('Rate shopping cache miss', { outcome: 'rate_cache_miss' })
-    if (typeof carrierClient.getRateForCarrier !== 'function') {
-      const complete = { rates: await carrierClient.getRates(shipment), unavailableCarriers: [] }
-      try { if (cache?.available) await cache.set(key, complete) } catch (error) {
-        logger.warn('Could not populate rate cache', { outcome: 'rate_cache_error', code: error.code ?? error.name })
-      }
-      return complete
-    }
     const results = await Promise.all(carriers.map(async (carrierCode) => {
       try {
         const rate = await breakers.get(carrierCode).execute(async () => {
@@ -88,7 +96,7 @@ export function createRateService({ orderService, carrierClient, cache }) {
             }
           }
         })
-        return { carrierCode, rate }
+        return { carrierCode, rate: rate?.carrierCode === carrierCode ? rate : null }
       } catch (error) {
         logger.warn('Carrier rate request failed', { carrierCode, outcome: 'carrier_rate_failure', code: error.code ?? null, status: error.status ?? null, error })
         return { carrierCode, error }
@@ -119,7 +127,7 @@ export function createRateService({ orderService, carrierClient, cache }) {
     }
     const dimensions = validateDimensions(dimensionsInput)
     const order = await orderService.getOrder(id, undefined, sellerId)
-    if (['In Transit', 'Delivered', 'Cancelled'].includes(order.status)) {
+    if (order.status !== 'Pending') {
       throw new HttpError(
         409,
         'ORDER_NOT_RATEABLE',
@@ -138,11 +146,20 @@ export function createRateService({ orderService, carrierClient, cache }) {
     }
   }
 
+  async function authorizedRates(order, shipment) {
+    const carriers = await permittedCodes(order.sellerId)
+    const result = await rateShopping(shipment, order.sellerId, carriers)
+    const current = await permittedCodes(order.sellerId)
+    return {
+      rates: result.rates.filter(({ carrierCode }) => current.includes(carrierCode)),
+      unavailableCarriers: result.unavailableCarriers.filter(({ carrierCode }) => current.includes(carrierCode)),
+    }
+  }
+
   return {
     async getRates(orderId, dimensions, sellerId) {
-      const { shipment } = await getOrderShipment(orderId, dimensions, sellerId)
-      const result = await rateShopping(shipment)
-      return typeof carrierClient.getRateForCarrier === 'function' ? result : result.rates
+      const { order, shipment } = await getOrderShipment(orderId, dimensions, sellerId)
+      return authorizedRates(order, shipment)
     },
     async selectRate(orderId, input, sellerId) {
       if (
@@ -158,7 +175,7 @@ export function createRateService({ orderService, carrierClient, cache }) {
         input.dimensions,
         sellerId,
       )
-      const rates = (await rateShopping(shipment)).rates
+      const rates = (await authorizedRates(order, shipment)).rates
       const selectedRate = rates.find((rate) => rate.rateId === input.rateId)
       if (!selectedRate) {
         throw new HttpError(
@@ -174,7 +191,9 @@ export function createRateService({ orderService, carrierClient, cache }) {
           dimensions: shipment.dimensions,
           selectedAt: new Date().toISOString(),
         },
-        sellerId,
+        sellerId ?? order.sellerId,
+        undefined,
+        order,
       )
     },
   }

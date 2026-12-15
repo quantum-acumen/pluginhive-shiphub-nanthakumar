@@ -1,10 +1,13 @@
 import { randomUUID } from 'node:crypto'
+import { HttpError } from '../errors.js'
+import { carrierCodes } from '../constants/carrierCodes.js'
+import { legacyNumericIdPattern, referenceIdPattern } from '../utils/regex.js'
 
 export function createReferenceRepository(pool) {
-  let sellerColumnInfoPromise
+  const columnInfo = new Map()
 
-  function getSellerColumnInfo() {
-    sellerColumnInfoPromise ??= pool
+  function getColumnInfo(table) {
+    if (!columnInfo.has(table)) columnInfo.set(table, pool
       .query(`
         SELECT column_name AS "columnName",
                data_type AS "dataType",
@@ -14,18 +17,78 @@ export function createReferenceRepository(pool) {
                character_maximum_length AS "maxLength"
         FROM information_schema.columns
         WHERE table_schema = current_schema()
-          AND table_name = 'sellers'
-      `)
+          AND table_name = $1
+      `, [table])
       .then(({ rows }) =>
         Object.fromEntries(rows.map((column) => [column.columnName, column])),
-      )
-    return sellerColumnInfoPromise
+      ))
+    return columnInfo.get(table)
   }
 
   function generateSellerCode(maxLength) {
     const code = `SH${randomUUID().replaceAll('-', '').toUpperCase()}`
     return Number.isInteger(maxLength) ? code.slice(0, maxLength) : code
   }
+
+  async function withAssignments(assignment, writeSeller) {
+    if (!assignment) return writeSeller(pool)
+    const client = await pool.connect()
+    try {
+      await client.query('BEGIN')
+      const sellerId = await writeSeller(client)
+      if (sellerId && assignment.legacyCarrierId) {
+        await client.query(`
+          INSERT INTO seller_carriers (seller_id, carrier_id) VALUES ($1, $2)
+          ON CONFLICT (seller_id, carrier_id) DO NOTHING
+        `, [sellerId, assignment.legacyCarrierId])
+      } else if (sellerId) {
+        const { ids, assignedBy } = assignment
+        await client.query('SELECT id FROM sellers WHERE id = $1 FOR UPDATE', [sellerId])
+        const { rows } = await client.query(`
+          SELECT c.id FROM carriers c
+          WHERE c.id::text = ANY($1::text[]) AND (
+            c.is_active OR EXISTS (
+              SELECT 1 FROM seller_carriers sc
+              WHERE sc.seller_id = $2 AND sc.carrier_id = c.id AND sc.is_active
+            )
+          )
+          FOR SHARE OF c
+        `, [ids, sellerId])
+        if (rows.length !== ids.length) {
+          throw new HttpError(400, 'INVALID_CARRIER_ASSIGNMENT', 'Select active carriers.')
+        }
+        await client.query(`
+          UPDATE seller_carriers SET is_active = FALSE, updated_at = NOW()
+          WHERE seller_id = $1 AND is_active AND NOT (carrier_id::text = ANY($2::text[]))
+        `, [sellerId, ids])
+        await client.query(`
+          INSERT INTO seller_carriers (seller_id, carrier_id, assigned_by)
+          SELECT $1, id, $3 FROM carriers WHERE id::text = ANY($2::text[])
+          ON CONFLICT (seller_id, carrier_id) DO UPDATE
+            SET is_active = TRUE, assigned_by = EXCLUDED.assigned_by, updated_at = NOW()
+            WHERE NOT seller_carriers.is_active
+        `, [sellerId, ids, assignedBy])
+      }
+      await client.query('COMMIT')
+      return sellerId
+    } catch (error) {
+      await client.query('ROLLBACK')
+      throw error
+    } finally {
+      client.release()
+    }
+  }
+
+  function legacyAssignment(input, assignment) {
+    const id = input.carrierId ?? ''
+    if (assignment || !(referenceIdPattern.test(id) || legacyNumericIdPattern.test(id))) return assignment
+    return { legacyCarrierId: input.carrierId }
+  }
+
+  const assignedCarrierIds = `ARRAY(
+    SELECT sc.carrier_id::text FROM seller_carriers sc
+    WHERE sc.seller_id = s.id AND sc.is_active ORDER BY sc.carrier_id
+  ) AS "carrierIds"`
 
   return {
     async listSellers() {
@@ -38,6 +101,7 @@ export function createReferenceRepository(pool) {
             s.is_active AS "isActive",
             s.carrier_id::text AS "carrierId",
             c.name AS "carrierName",
+            ${assignedCarrierIds},
             s.created_at AS "createdAt",
             s.updated_at AS "updatedAt"
           FROM sellers s
@@ -57,6 +121,7 @@ export function createReferenceRepository(pool) {
       s.is_active AS "isActive",
       s.carrier_id::text AS "carrierId",
       c.name AS "carrierName",
+            ${assignedCarrierIds},
       s.created_at AS "createdAt",
       s.updated_at AS "updatedAt"
     FROM sellers s
@@ -77,6 +142,7 @@ export function createReferenceRepository(pool) {
           s.is_active AS "isActive",
           s.carrier_id::text AS "carrierId",
           c.name AS "carrierName",
+            ${assignedCarrierIds},
           s.created_at AS "createdAt",
           s.updated_at AS "updatedAt"
         FROM sellers s
@@ -85,8 +151,8 @@ export function createReferenceRepository(pool) {
       `, [ids.map(String)])
       return rows
     },
-    async createSeller(seller) {
-      const columns = await getSellerColumnInfo()
+    async createSeller(seller, assignment) {
+      const columns = await getColumnInfo('sellers')
       const idColumn = columns.id
       const numericTypes = new Set(['smallint', 'integer', 'bigint'])
       const hasGeneratedNumericId =
@@ -118,15 +184,18 @@ export function createReferenceRepository(pool) {
       }
 
       const placeholders = values.map((_, index) => `$${index + 1}`)
-      const { rows } = await pool.query(
-        `INSERT INTO sellers (${fields.join(', ')})
-         VALUES (${placeholders.join(', ')})
-         RETURNING id`,
-        values,
-      )
-      return this.getSeller(String(rows[0].id))
+      const id = await withAssignments(legacyAssignment(seller, assignment), async (client) => {
+        const { rows } = await client.query(
+          `INSERT INTO sellers (${fields.join(', ')})
+           VALUES (${placeholders.join(', ')})
+           RETURNING id`,
+          values,
+        )
+        return rows[0].id
+      })
+      return this.getSeller(String(id))
     },
-    async updateSeller(id, changes) {
+    async updateSeller(id, changes, assignment) {
       const fields = {
         name: 'name',
         email: 'email',
@@ -138,12 +207,26 @@ export function createReferenceRepository(pool) {
         ([field], index) => `${fields[field]} = $${index + 2}`,
       )
       const values = entries.map(([, value]) => value)
-      await pool.query(
-        `UPDATE sellers SET ${assignments.join(', ')}, updated_at = NOW()
-         WHERE id = $1`,
-        [id, ...values],
-      )
-      return this.getSeller(id)
+      const savedId = await withAssignments(legacyAssignment(changes, assignment), async (client) => {
+        const { rows } = entries.length
+          ? await client.query(
+            `UPDATE sellers SET ${assignments.join(', ')}, updated_at = NOW()
+             WHERE id = $1 RETURNING id`,
+            [id, ...values],
+          )
+          : await client.query('SELECT id FROM sellers WHERE id = $1 FOR UPDATE', [id])
+        return rows[0]?.id
+      })
+      return savedId ? this.getSeller(id) : null
+    },
+    async listPermittedCarriers(id) {
+      const { rows } = await pool.query(`
+        SELECT c.id::text AS id, c.name, c.code FROM carriers c
+        JOIN seller_carriers sc ON sc.carrier_id = c.id
+        WHERE sc.seller_id = $1 AND sc.is_active AND c.is_active
+        ORDER BY c.code
+      `, [id])
+      return rows
     },
     async deleteSeller(id) {
       const result = await pool.query('DELETE FROM sellers WHERE id = $1', [id])
@@ -151,11 +234,13 @@ export function createReferenceRepository(pool) {
     },
     async listCarriers() {
       const { rows } = await pool.query(`
-        SELECT c.id, c.name, c.contact_email AS "contactEmail", c.phone,
+        SELECT c.id::text AS id, c.name, c.code, c.carrier_code AS "carrierCode",
+               c.tracking_url_template AS "trackingUrlTemplate",
+               c.is_active AS "isActive", c.contact_email AS "contactEmail", c.phone,
                c.created_at AS "createdAt", c.updated_at AS "updatedAt",
-               COUNT(s.id)::int AS "sellerCount"
+               COUNT(sc.seller_id)::int AS "sellerCount"
         FROM carriers c
-        LEFT JOIN sellers s ON s.carrier_id = c.id
+        LEFT JOIN seller_carriers sc ON sc.carrier_id = c.id AND sc.is_active
         GROUP BY c.id
         ORDER BY c.name
       `)
@@ -163,45 +248,73 @@ export function createReferenceRepository(pool) {
     },
     async getCarrier(id) {
       const { rows } = await pool.query(`
-        SELECT c.id, c.name, c.contact_email AS "contactEmail", c.phone,
+        SELECT c.id::text AS id, c.name, c.code, c.carrier_code AS "carrierCode",
+               c.tracking_url_template AS "trackingUrlTemplate",
+               c.is_active AS "isActive", c.contact_email AS "contactEmail", c.phone,
                c.created_at AS "createdAt", c.updated_at AS "updatedAt",
-               COUNT(s.id)::int AS "sellerCount"
+               COUNT(sc.seller_id)::int AS "sellerCount"
         FROM carriers c
-        LEFT JOIN sellers s ON s.carrier_id = c.id
+        LEFT JOIN seller_carriers sc ON sc.carrier_id = c.id AND sc.is_active
         WHERE c.id = $1
         GROUP BY c.id
       `, [id])
       return rows[0] ?? null
     },
     async createCarrier(carrier) {
-      const id = randomUUID()
-      await pool.query(
-        `INSERT INTO carriers (id, name, contact_email, phone)
-         VALUES ($1, $2, $3, $4)`,
-        [id, carrier.name, carrier.contactEmail, carrier.phone],
+      const { id } = await getColumnInfo('carriers')
+      const fields = ['name', 'contact_email', 'phone', 'code', 'carrier_code', 'tracking_url_template', 'is_active']
+      const values = [
+        carrier.name, carrier.contactEmail, carrier.phone, carrier.code,
+        carrier.code.toUpperCase(), carrier.trackingUrlTemplate, carrier.isActive ?? true,
+      ]
+      if (id.dataType === 'uuid') {
+        fields.unshift('id')
+        values.unshift(randomUUID())
+      }
+      const placeholders = values.map((_, index) => `$${index + 1}`)
+      const { rows } = await pool.query(
+        `INSERT INTO carriers (${fields.join(', ')})
+         VALUES (${placeholders.join(', ')}) RETURNING id::text AS id`,
+        values,
       )
-      return this.getCarrier(id)
+      return this.getCarrier(rows[0].id)
     },
     async updateCarrier(id, changes) {
       const fields = {
         name: 'name',
         contactEmail: 'contact_email',
         phone: 'phone',
+        code: 'code',
+        trackingUrlTemplate: 'tracking_url_template',
+        isActive: 'is_active',
       }
       const entries = Object.entries(changes)
       const assignments = entries.map(
         ([field], index) => `${fields[field]} = $${index + 2}`,
       )
       const values = entries.map(([, value]) => value)
-      await pool.query(
+      const codeParameter = entries.findIndex(([field]) => field === 'code') + 2
+      const updatesCode = codeParameter > 1
+      if (updatesCode) {
+        assignments.push(
+          `carrier_code = CASE WHEN code <> $${codeParameter} THEN upper($${codeParameter}) ELSE carrier_code END`,
+        )
+        values.push(carrierCodes)
+      }
+      const codeCheck = updatesCode ? `AND (code = $${codeParameter} OR NOT (code = ANY($${values.length + 1}::text[])))` : ''
+      const result = await pool.query(
         `UPDATE carriers SET ${assignments.join(', ')}, updated_at = NOW()
-         WHERE id = $1`,
+         WHERE id = $1 ${codeCheck}`,
         [id, ...values],
       )
-      return this.getCarrier(id)
+      const carrier = await this.getCarrier(id)
+      if (carrier && codeCheck && !result.rowCount) {
+        throw new HttpError(409, 'CARRIER_CODE_IMMUTABLE', 'The integration code of a configured carrier cannot be changed.')
+      }
+      return carrier
     },
     async deleteCarrier(id) {
-      const result = await pool.query('DELETE FROM carriers WHERE id = $1', [id])
+      const result = await pool.query('UPDATE carriers SET is_active = FALSE, updated_at = NOW() WHERE id = $1', [id])
       return result.rowCount > 0
     },
   }

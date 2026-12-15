@@ -23,6 +23,7 @@ function toSellerResponse(seller, isActive = seller?.isActive ?? null) {
   if (!seller) return seller
   return {
     ...seller,
+    carrierIds: seller.carrierIds ?? [],
     isActive,
     createdAt:
       seller.createdAt instanceof Date
@@ -147,15 +148,22 @@ export function createResolvers({
             undefined,
             assignedSellerId,
           )
+          if (user.role === 'admin' && !result.replayed) {
+            logger.info('Admin created order', { actor: user.userId, orderId: result.order.id, sellerId: assignedSellerId })
+          }
           return result.order
         }),
       updateOrder: (_source, { id, input }, context) => resolveSafely(async () => {
-        await admin(context)
-        return orderService.updateOrder(id, input)
+        const user = await requireUser(context)
+        return orderService.updateOrder(id, input, undefined, user.sellerId)
       }),
       updateOrderStatus: (_source, { id, status }, context) =>
         resolveSafely(async () => {
           const user = await requireUser(context)
+          if (status === 'Cancelled') {
+            if (user.role !== 'admin') throw new HttpError(403, 'FORBIDDEN', 'Admin access is required.')
+            return orderService.cancelOrder(id, user)
+          }
           return orderService.updateOrderStatus(
             id,
             { status },

@@ -4,6 +4,7 @@ import { createServer } from 'node:http'
 import net from 'node:net'
 import { fileURLToPath } from 'node:url'
 import request from 'supertest'
+import { carrierCodes } from '../../constants/carrierCodes.js'
 import { createApp } from '../../app.js'
 import { createCarrierClient } from '../../services/carrierClient.js'
 import { createRateService } from '../../services/rateService.js'
@@ -11,6 +12,7 @@ import { createShipmentService } from '../../services/shipmentService.js'
 import * as orders from '../../services/orderService.js'
 
 const sellerId = 'a7f74b15-b2e1-4d3b-ae28-78ca9724ef7a'
+const listPermittedCarriers = async () => carrierCodes.map((code) => ({ code }))
 const apiKey = 'e2e-carrier-api-key-01234567890123456789'
 const webhookSecret = 'e2e-carrier-webhook-secret-0123456789'
 const adminKey = 'e2e-carrier-fault-admin-key-0123456789'
@@ -30,9 +32,40 @@ function createMemoryRepositories() {
       data.orders.set(id, order)
       return order
     },
-    async findById(id, owner) {
+    async findById(id, owner, { includeLabel = false } = {}) {
       const order = data.orders.get(String(id))
-      return order && (!owner || order.sellerId === owner) ? order : null
+      if (!order || (owner && order.sellerId !== owner)) return null
+      return includeLabel ? {
+        ...order,
+        shippingLabelGenerated: [...data.shipments.values()].some((shipment) => shipment.orderId === id),
+      } : order
+    },
+    async updateDetails(id, changes, owner) {
+      const order = await this.findById(id, owner)
+      if (!order || order.status !== 'Pending' || order.generatedLabel) return null
+      if (['origin', 'destination', 'packageCount', 'weightKg'].some((key) => order[key] !== changes[key])) {
+        delete order.selectedRate
+      }
+      return Object.assign(order, changes)
+    },
+    async reserveLabel(snapshot, token, startedAt) {
+      const order = await this.findById(snapshot.id, snapshot.sellerId)
+      if (!order || order.labelRequest || order.status !== 'Pending' || order.generatedLabel) return null
+      order.labelRequest = { token, startedAt }
+      return order
+    },
+    async releaseLabel(id, token) {
+      const order = await this.findById(id)
+      if (order?.labelRequest?.token === token) delete order.labelRequest
+    },
+    async saveGeneratedLabel(snapshot, generatedLabel, token) {
+      const order = await this.findById(snapshot.id, snapshot.sellerId)
+      if (!order || order.status !== 'Pending' || order.generatedLabel ||
+        order.selectedRate?.rateId !== snapshot.selectedRate.rateId ||
+        order.customerName !== snapshot.customerName) return null
+      if (token && order.labelRequest?.token !== token) return null
+      delete order.labelRequest
+      return Object.assign(order, { generatedLabel })
     },
     async selectRate(id, owner, selectedRate) {
       const order = await this.findById(id, owner)
@@ -58,6 +91,12 @@ function createMemoryRepositories() {
       const shipment = { _id: `65f1a2b3c4d5e6f7890b${String(++nextShipment).padStart(4, '0')}`, createdAt: new Date(), updatedAt: new Date(), ...input }
       data.shipments.set(shipment._id, shipment)
       return shipment
+    },
+    async markManifested(id, manifestReference, manifestCreatedAt, event) {
+      const shipment = data.shipments.get(String(id))
+      if (!shipment || shipment.status !== 'LabelCreated' || shipment.manifestReference) return null
+      shipment.events.push(event)
+      return Object.assign(shipment, { manifestReference, manifestCreatedAt, status: 'Manifested' })
     },
     async applyEvent(id, allowed, event) {
       const shipment = data.shipments.get(String(id))
@@ -110,18 +149,27 @@ describe('shipping workflow with the real mock carrier', () => {
       ...orders,
       createOrder: (input, key, _repository, owner) => orders.createOrder(input, key, stores.orderRepository, owner),
       getOrder: (id, _repository, owner) => orders.getOrder(id, stores.orderRepository, owner),
-      selectOrderRate: (id, selected, owner) => orders.selectOrderRate(id, selected, owner, stores.orderRepository),
+      selectOrderRate: (id, selected, owner, _repository, snapshot) =>
+        orders.selectOrderRate(id, selected, owner, stores.orderRepository, snapshot),
+      getOrderForLabel: (id, owner) => orders.getOrderForLabel(id, owner, stores.orderRepository),
+      reserveLabel: (order) => orders.reserveLabel(order, stores.orderRepository),
+      releaseLabel: (id, token) => orders.releaseLabel(id, token, stores.orderRepository),
+      saveGeneratedLabel: (order, label, _repository, token) => orders.saveGeneratedLabel(order, label, stores.orderRepository, token),
+      updateOrder: (id, input, _repository, owner) => orders.updateOrder(id, input, stores.orderRepository, owner),
       updateOrderStatus: (id, input, _repository, owner) => orders.updateOrderStatus(id, input, stores.orderRepository, owner),
     }
     const sink = createServer()
     apiServer = sink
     const carrierClient = createCarrierClient({ baseUrl: 'http://127.0.0.1:1', apiKey })
-    const rateService = createRateService({ orderService, carrierClient })
-    shipmentService = createShipmentService({ orderService, carrierClient, repository: stores.shipmentRepository })
+    const rateService = createRateService({ orderService, carrierClient, listPermittedCarriers })
+    shipmentService = createShipmentService({ orderService, carrierClient, repository: stores.shipmentRepository, listPermittedCarriers })
     const authService = {
       async authenticate(header) {
         if (header === 'Bearer admin-token') return { role: 'admin', sellerId: null }
         if (header === 'Bearer seller-token') return { role: 'seller', sellerId }
+        if (header === 'Bearer other-seller-token') {
+          return { role: 'seller', sellerId: 'c0a80101-0000-4000-8000-000000000001' }
+        }
         const error = new Error('Unauthorized')
         error.status = 401
         error.code = 'UNAUTHORIZED'
@@ -174,13 +222,13 @@ describe('shipping workflow with the real mock carrier', () => {
     carrierBase = `http://127.0.0.1:${discovered}`
     await waitForHealth(carrierBase, carrier, () => carrierLogs)
     const liveClient = createCarrierClient({ baseUrl: carrierBase, apiKey })
-    shipmentService = createShipmentService({ orderService, carrierClient: liveClient, repository: stores.shipmentRepository })
+    shipmentService = createShipmentService({ orderService, carrierClient: liveClient, repository: stores.shipmentRepository, listPermittedCarriers })
     app = createApp({
       orderService,
       referenceService,
       userService: { getSellerAccount: async () => ({ isActive: true }) },
       authService,
-      rateService: createRateService({ orderService, carrierClient: liveClient }),
+      rateService: createRateService({ orderService, carrierClient: liveClient, listPermittedCarriers }),
       shipmentService,
       carrierWebhookSecret: webhookSecret,
       enqueueCarrierEvent: async (event, carrierCode, correlationId) => {
@@ -199,7 +247,7 @@ describe('shipping workflow with the real mock carrier', () => {
     if (apiServer?.listening) await new Promise((resolve) => apiServer.close(resolve))
   })
 
-  test('creates, rates, selects, labels, and applies signed carrier tracking', async () => {
+  test('creates, rates, labels, previews a manifest, and applies signed carrier tracking', async () => {
     const created = await request(app)
       .post('/api/v1/orders')
       .set('Authorization', 'Bearer admin-token')
@@ -223,6 +271,21 @@ describe('shipping workflow with the real mock carrier', () => {
     expect(repeatedLabel.status).toBe(200)
     expect(repeatedLabel.body.trackingNumber).toBe(label.body.trackingNumber)
 
+    const previewPath = `/api/v1/orders/${created.body.id}/shipment/documents/manifest?format=preview`
+    const missing = await request(app).get(previewPath).set('Authorization', 'Bearer seller-token').expect(404)
+    expect(missing.body.error.code).toBe('DOCUMENT_NOT_FOUND')
+    const manifest = await request(app).post(`/api/v1/orders/${created.body.id}/shipments/manifest`)
+      .set('Authorization', 'Bearer seller-token').expect(201)
+    const preview = await request(app).get(previewPath).set('Authorization', 'Bearer seller-token')
+      .expect('Cache-Control', 'private, no-store').expect(200)
+    expect(preview.body).toEqual({
+      manifestReference: manifest.body.manifestReference,
+      createdAt: manifest.body.manifestCreatedAt,
+      trackingNumber: label.body.trackingNumber,
+      carrierCode: label.body.carrierCode,
+    })
+    await request(app).get(previewPath).set('Authorization', 'Bearer other-seller-token').expect(404)
+
     const delivered = await fetch(`${carrierBase}/events`, {
       method: 'POST',
       headers: { 'X-Api-Key': apiKey, 'Content-Type': 'application/json' },
@@ -241,11 +304,12 @@ describe('shipping workflow with the real mock carrier', () => {
     }
     expect(tracked.body.status).toBe('PickedUp')
     expect(stores.data.orders.get(created.body.id).status).toBe('In Transit')
+    const pickup = tracked.body.events.find(({ eventType }) => eventType === 'PICKED_UP')
     const event = {
-      eventId: tracked.body.events[0].eventId,
+      eventId: pickup.eventId,
       trackingNumber: tracked.body.trackingNumber,
-      eventType: tracked.body.events[0].eventType,
-      occurredAt: tracked.body.events[0].occurredAt,
+      eventType: pickup.eventType,
+      occurredAt: pickup.occurredAt,
     }
     const signature = createHmac('sha256', webhookSecret).update(JSON.stringify(event)).digest('hex')
     const duplicate = await request(app)
@@ -282,10 +346,11 @@ describe('shipping workflow with the real mock carrier', () => {
     expect((await addFault({ mode: 'unavailable', endpoint: 'rates', carrierCode: 'swiftship' })).status).toBe(201)
     const partial = await request(app).post(`/api/v1/orders/${order.id}/rates`).set('Authorization', 'Bearer seller-token').send({ dimensions: { lengthCm: 30, widthCm: 20, heightCm: 10 } })
     expect(partial.status).toBe(200)
-    expect(partial.body.data).toHaveLength(2)
+    expect(partial.body.data.map(({ carrierCode }) => carrierCode).sort())
+      .toEqual(carrierCodes.filter((code) => code !== 'swiftship').sort())
     expect(partial.body.unavailableCarriers).toEqual([{ carrierCode: 'swiftship', reason: 'unavailable' }])
     await fetch(`${carrierBase}/admin/faults`, { method: 'DELETE', headers: { 'X-Admin-Key': adminKey } })
-    for (const carrierCode of ['swiftship', 'parcelpost', 'greenfreight']) {
+    for (const carrierCode of carrierCodes) {
       expect((await addFault({ mode: 'unavailable', endpoint: 'rates', carrierCode })).status).toBe(201)
     }
     const dims = { lengthCm: 30, widthCm: 20, heightCm: 10 }
@@ -300,9 +365,44 @@ describe('shipping workflow with the real mock carrier', () => {
     expect((await addFault({ mode: 'unavailable', endpoint: 'labels' })).status).toBe(201)
     const labelFailure = await request(app).post(`/api/v1/orders/${order.id}/shipments/labels`).set('Authorization', 'Bearer seller-token').send({})
     expect(labelFailure.status).toBe(503)
+    const editInput = {
+      customerName: 'Updated after carrier failure',
+      origin: order.origin,
+      destination: order.destination,
+      shipmentDate: order.shipmentDate,
+      estimatedDelivery: order.estimatedDelivery,
+      packageCount: order.packageCount,
+      weightKg: order.weightKg,
+    }
+    const edit = (token, input = editInput) => request(app)
+      .put(`/api/v1/orders/${order.id}`).set('Authorization', `Bearer ${token}`).send(input)
+    await edit('other-seller-token').expect(404)
+    const editAfterFailure = await edit('seller-token').expect(200)
+    expect(editAfterFailure.body).toMatchObject({
+      customerName: editInput.customerName,
+      shippingLabelGenerated: false,
+      selectedRate: { rateId: selected.body.selectedRate.rateId },
+    })
+    const editGraphql = (token) => request(app).post('/graphql').set('Authorization', `Bearer ${token}`).send({
+      query: 'mutation Update($id: ID!, $input: CreateOrderInput!) { updateOrder(id: $id, input: $input) { id shippingLabelGenerated } }',
+      variables: { id: order.id, input: editInput },
+    })
+    expect((await editGraphql('seller-token')).body.data.updateOrder.shippingLabelGenerated).toBe(false)
     await fetch(`${carrierBase}/admin/faults`, { method: 'DELETE', headers: { 'X-Admin-Key': adminKey } })
     const recoveredLabel = await request(app).post(`/api/v1/orders/${order.id}/shipments/labels`).set('Authorization', 'Bearer seller-token').send({})
     expect(recoveredLabel.status).toBe(201)
+    for (const token of ['seller-token', 'admin-token']) {
+      const locked = await edit(token).expect(409)
+      expect(locked.body.error).toEqual({
+        code: 'ORDER_LABEL_ALREADY_GENERATED',
+        message: 'This order cannot be edited because the shipping label has already been generated.',
+      })
+      expect((await editGraphql(token)).body.errors[0].extensions.code).toBe('ORDER_LABEL_ALREADY_GENERATED')
+    }
+    const refreshed = await request(app).get(`/api/v1/orders/${order.id}`).set('Authorization', 'Bearer seller-token').expect(200)
+    expect(refreshed.body.shippingLabelGenerated).toBe(true)
+    const shipment = await request(app).get(`/api/v1/orders/${order.id}/shipment`).set('Authorization', 'Bearer seller-token').expect(200)
+    expect(shipment.body.labelReference).toBe(recoveredLabel.body.labelReference)
 
     const rule = await addFault({ mode: 'unavailable', endpoint: 'rates' })
     expect(rule.status).toBe(201)

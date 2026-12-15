@@ -1,5 +1,6 @@
 import mongoose from 'mongoose'
 import { randomUUID } from 'node:crypto'
+import { dashboardEventFields } from '../db/dashboardEvents.js'
 
 const shipmentEventSchema = new mongoose.Schema(
   {
@@ -14,6 +15,7 @@ const shipmentEventSchema = new mongoose.Schema(
 
 const shipmentSchema = new mongoose.Schema(
   {
+    ...dashboardEventFields,
     id: {
       type: String,
       required: true,
@@ -54,5 +56,7 @@ const shipmentSchema = new mongoose.Schema(
 shipmentSchema.index({ orderId: 1 }, { unique: true })
 shipmentSchema.index({ trackingNumber: 1 }, { unique: true })
 shipmentSchema.index({ 'events.eventId': 1 }, { unique: true, sparse: true })
+
+shipmentSchema.index({ dashboardPending: 1, dashboardChangedAt: 1, _id: 1 })
 
 export const Shipment = mongoose.model('Shipment', shipmentSchema)

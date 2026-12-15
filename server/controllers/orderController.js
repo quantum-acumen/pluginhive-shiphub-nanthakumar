@@ -1,5 +1,7 @@
 import { asyncHandler } from './asyncHandler.js'
 import { HttpError } from '../errors.js'
+import { logger } from '../logger.js'
+import { validateOrderStatusInput } from '../utils/validations.js'
 
 function requireAdmin(request) {
   if (request.auth.role !== 'admin') {
@@ -28,6 +30,11 @@ export function createOrderController(service, referenceService, userService) {
       )
     }),
     updateStatus: asyncHandler(async (request, response) => {
+      if (request.body?.status === 'Cancelled') {
+        requireAdmin(request)
+        validateOrderStatusInput(request.body)
+        return response.json(await service.cancelOrder(request.params.id, request.auth))
+      }
       response.json(
         await service.updateOrderStatus(
           request.params.id,
@@ -83,14 +90,18 @@ export function createOrderController(service, referenceService, userService) {
         undefined,
         orderSellerId,
       )
+      if (request.auth.role === 'admin' && !result.replayed) {
+        logger.info('Admin created order', { actor: request.auth.userId, orderId: result.order.id, sellerId: orderSellerId })
+      }
       response
         .status(result.replayed ? 200 : 201)
         .set('Idempotency-Replayed', String(result.replayed))
         .json(result.order)
     }),
     update: asyncHandler(async (request, response) => {
-      requireAdmin(request)
-      response.json(await service.updateOrder(request.params.id, request.body))
+      response.json(await service.updateOrder(
+        request.params.id, request.body, undefined, request.auth.sellerId,
+      ))
     }),
     assign: asyncHandler(async (request, response) => {
       requireAdmin(request)
@@ -106,11 +117,14 @@ export function createOrderController(service, referenceService, userService) {
           )
         }
       }
-      response.json(await service.assignOrder(request.params.id, sellerId))
+      const order = await service.assignOrder(request.params.id, sellerId)
+      logger.info('Admin reassigned order', { actor: request.auth.userId, orderId: request.params.id, sellerId })
+      response.json(order)
     }),
     remove: asyncHandler(async (request, response) => {
       requireAdmin(request)
       await service.deleteOrder(request.params.id)
+      logger.info('Admin deleted order', { actor: request.auth.userId, orderId: request.params.id })
       response.status(204).end()
     }),
   }

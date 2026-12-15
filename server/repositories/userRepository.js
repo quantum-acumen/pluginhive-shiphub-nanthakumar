@@ -7,6 +7,13 @@ export const userRepository = {
   findBySellerId: (sellerId) => User.findOne({ sellerId }).lean(),
   findCredentialsByEmail: (email) =>
     User.findOne({ email }).select('+password').lean(),
+  findCredentialsById: (id) => User.findById(id).select('+password').lean(),
+  updateCredentials: (id, expected, changes) =>
+    User.findOneAndUpdate(
+      { _id: id, isActive: true, ...expected },
+      { $set: changes },
+      { new: true, runValidators: true },
+    ).lean(),
   update: (id, user) =>
     User.findByIdAndUpdate(id, user, { new: true, runValidators: true }).lean(),
   delete: (id) => User.findByIdAndDelete(id).lean(),

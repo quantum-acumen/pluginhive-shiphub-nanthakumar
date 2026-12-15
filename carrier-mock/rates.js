@@ -31,6 +31,16 @@ export const carrierProfiles = [
     deliveryDays: 5,
     maximumWeightKg: 500,
   },
+  {
+    code: 'abc_post',
+    name: 'Abc parcel service',
+    serviceName: 'Priority',
+    basePrice: 15.0,
+    pricePerKg: 3.0,
+    volumetricFactor: 0.1,
+    deliveryDays: 2,
+    maximumWeightKg: 100,
+  }
 ]
 
 function validateShipment(input) {

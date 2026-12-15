@@ -3,7 +3,9 @@ import { HttpError } from '../errors.js'
 
 const issuer = 'shiphub'
 const audience = 'shiphub-api'
+const passwordChangeAudience = 'shiphub-seller-password-change'
 const tokenLifetimeSeconds = 60 * 60
+const passwordChangeLifetimeSeconds = 15 * 60
 
 function getSecret(secret) {
   if (typeof secret !== 'string' || Buffer.byteLength(secret) < 32) {
@@ -29,23 +31,30 @@ function signature(input, secret) {
 }
 
 export function createAccessToken(user, secret) {
-  const signingSecret = getSecret(secret)
   if (!['admin', 'seller'].includes(user.role)) {
     throw new HttpError(400, 'INVALID_ROLE', 'Only admin and seller accounts can sign in.')
   }
   if (user.role === 'seller' && typeof user.sellerId !== 'string') {
     throw new HttpError(400, 'INVALID_SELLER_ID', 'Seller accounts require a seller ID.')
   }
+  return signToken(user, secret, audience, tokenLifetimeSeconds)
+}
+
+function signToken(user, secret, tokenAudience, lifetimeSeconds) {
+  const signingSecret = getSecret(secret)
   const now = Math.floor(Date.now() / 1000)
   const header = encode({ alg: 'HS256', typ: 'JWT' })
   const payload = encode({
     iss: issuer,
-    aud: audience,
+    aud: tokenAudience,
     sub: String(user.id ?? user._id),
-    ...(user.role === 'seller' ? { sellerId: user.sellerId } : {}),
+    ...(user.role === 'seller' ? {
+      sellerId: user.sellerId,
+      passwordVersion: user.passwordVersion,
+    } : {}),
     role: user.role,
     iat: now,
-    exp: now + tokenLifetimeSeconds,
+    exp: now + lifetimeSeconds,
   })
   const content = `${header}.${payload}`
   return `${content}.${signature(content, signingSecret)}`
@@ -56,6 +65,22 @@ export function createSellerToken(user, secret) {
 }
 
 export function verifyAccessToken(token, secret) {
+  return verifyToken(token, secret, audience)
+}
+
+export function createPasswordChangeToken(user, secret) {
+  return signToken(user, secret, passwordChangeAudience, passwordChangeLifetimeSeconds)
+}
+
+export function verifyPasswordChangeToken(token, secret) {
+  const claims = verifyToken(token, secret, passwordChangeAudience)
+  if (claims.role !== 'seller' || typeof claims.passwordVersion !== 'string') {
+    throw new HttpError(401, 'UNAUTHORIZED', 'A valid password change session is required.')
+  }
+  return claims
+}
+
+function verifyToken(token, secret, tokenAudience) {
   const signingSecret = getSecret(secret)
   if (typeof token !== 'string' || token.length > 4096) {
     throw new HttpError(401, 'UNAUTHORIZED', 'A valid bearer token is required.')
@@ -77,12 +102,13 @@ export function verifyAccessToken(token, secret) {
   const expected = Buffer.from(signature(`${parts[0]}.${parts[1]}`, signingSecret))
   const supplied = Buffer.from(parts[2])
   if (
+    !header || !payload ||
     header.alg !== 'HS256' ||
     header.typ !== 'JWT' ||
     supplied.length !== expected.length ||
     !timingSafeEqual(supplied, expected) ||
     payload.iss !== issuer ||
-    payload.aud !== audience ||
+    payload.aud !== tokenAudience ||
     !['admin', 'seller'].includes(payload.role) ||
     typeof payload.sub !== 'string' ||
     (payload.role === 'seller' && typeof payload.sellerId !== 'string') ||

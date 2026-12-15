@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto'
 import { HttpError, notFound } from '../errors.js'
 import { shipmentRepository } from '../repositories/shipmentRepository.js'
+import { carrierCodes } from '../constants/carrierCodes.js'
 import { eventStatuses, manualEventTypes, transitions } from '../constants/constant.js'
-import { orderStatusForShipment, toResponse, validateOrderId } from '../utils/commons.js'
+import { orderStatusForShipment, toManifestDocument, toResponse, validateOrderId } from '../utils/commons.js'
 import { logger } from '../logger.js'
 
 
@@ -11,7 +12,13 @@ export function createShipmentService({
   carrierClient,
   repository = shipmentRepository,
   publishTrackingEvent,
+  listPermittedCarriers,
 }) {
+  function requireOpenOrder(order) {
+    if (order.status === 'Cancelled') {
+      throw new HttpError(409, 'ORDER_CANCELLED', 'Cancelled orders cannot be fulfilled.')
+    }
+  }
   const publishDocumentEvent = async (message) => {
     if (!publishTrackingEvent) return
     try {
@@ -55,12 +62,7 @@ export function createShipmentService({
       shipmentId: String(shipment.id),
       manifestReference: shipment.manifestReference,
       manifestCreatedAt: shipment.manifestCreatedAt,
-      manifest: {
-        manifestReference: shipment.manifestReference,
-        createdAt: shipment.manifestCreatedAt,
-        trackingNumber: shipment.trackingNumber,
-        carrierCode: shipment.carrierCode,
-      },
+      manifest: toManifestDocument(shipment),
     },
   })
   return {
@@ -72,46 +74,73 @@ export function createShipmentService({
     },
     async createLabel(orderId, sellerId, correlationId) {
       validateOrderId(orderId)
-      const order = await orderService.getOrder(orderId, undefined, sellerId)
+      const { order, generatedLabel } = await orderService.getOrderForLabel(orderId, sellerId)
+      requireOpenOrder(order)
       const owningSellerId = sellerId ?? order.sellerId
       const existing = await repository.findByOrder(order.id, owningSellerId)
       if (existing) {
-        await publishLabelEvent(existing, null, correlationId)
+        await publishLabelEvent(existing, generatedLabel?.document ?? null, correlationId)
         return { shipment: toResponse(existing), replayed: true }
       }
-      if (order.status !== 'Pending' || !order.selectedRate) {
-        throw new HttpError(
-          409,
-          'RATE_SELECTION_REQUIRED',
-          'Select a carrier rate before generating a shipping label.',
-        )
-      }
 
-      const label = await carrierClient.createLabel({
-        orderNumber: order.orderNumber,
-        clientOrderId: order.id,
-        rateId: order.selectedRate.rateId,
-        origin: order.origin,
-        destination: order.destination,
-        packageCount: order.packageCount,
-        weightKg: order.weightKg,
-        dimensions: order.selectedRate.dimensions,
-      })
-      try {
-        const shipmentData = {
-          id: randomUUID(),
-          orderId: order.id,
-          sellerId: owningSellerId,
-          ...order.selectedRate,
-          carrierCode: label.carrierCode,
-          carrierName: label.carrierName,
-          serviceName: label.serviceName,
-          rateId: label.rateId,
-          trackingNumber: label.trackingNumber,
-          labelReference: label.labelReference,
-          status: 'LabelCreated',
-          events: [],
+      let savedLabel = generatedLabel
+      if (!savedLabel) {
+        if (order.status !== 'Pending' || !order.selectedRate) {
+          throw new HttpError(
+            409,
+            'RATE_SELECTION_REQUIRED',
+            'Select a carrier rate before generating a shipping label.',
+          )
         }
+        const labelToken = await orderService.reserveLabel(order)
+        let labelReturned = false
+        try {
+          const { carrierCode } = order.selectedRate
+          const carriers = await listPermittedCarriers(owningSellerId)
+          if (!carriers.some(({ code }) => code === carrierCode)) {
+            throw new HttpError(409, 'CARRIER_NOT_PERMITTED', 'The selected carrier is no longer available to this seller. Choose another carrier rate.')
+          }
+          if (!carrierCodes.includes(carrierCode)) {
+            throw new HttpError(409, 'CARRIER_INTEGRATION_UNAVAILABLE', 'The selected carrier has no shipping integration configured. Choose another carrier rate.')
+          }
+          const label = await carrierClient.createLabel({
+            orderNumber: order.orderNumber,
+            clientOrderId: order.id,
+            rateId: order.selectedRate.rateId,
+            origin: order.origin,
+            destination: order.destination,
+            packageCount: order.packageCount,
+            weightKg: order.weightKg,
+            dimensions: order.selectedRate.dimensions,
+          })
+          labelReturned = true
+          if (label.carrierCode !== carrierCode) {
+            throw new HttpError(502, 'INVALID_CARRIER_RESPONSE', 'The carrier returned a label for a different carrier.')
+          }
+          // Save the carrier result and edit lock together against the order used for the label.
+          savedLabel = await orderService.saveGeneratedLabel(order, {
+            document: label,
+            shipment: {
+              id: randomUUID(),
+              orderId: order.id,
+              sellerId: owningSellerId,
+              ...order.selectedRate,
+              carrierCode: label.carrierCode,
+              carrierName: label.carrierName,
+              serviceName: label.serviceName,
+              rateId: label.rateId,
+              trackingNumber: label.trackingNumber,
+              labelReference: label.labelReference,
+              status: 'LabelCreated',
+              events: [],
+            },
+          }, undefined, labelToken)
+        } finally {
+          if (!labelReturned) await orderService.releaseLabel(order.id, labelToken)
+        }
+      }
+      const { shipment: shipmentData, document: label } = savedLabel
+      try {
         if (typeof repository.createIfMissingForOrder === 'function') {
           const result = await repository.createIfMissingForOrder(shipmentData)
           await publishLabelEvent(result.shipment, label, correlationId)
@@ -128,20 +157,12 @@ export function createShipmentService({
           const created = await repository.findByOrder(order.id, owningSellerId)
           if (created) return { shipment: toResponse(created), replayed: true }
 
-          const trackingConflict = await repository.findByTrackingNumber?.(
-            label.trackingNumber,
-          )
-          if (
-            trackingConflict &&
-            String(trackingConflict.orderId) === String(order.id)
-          ) {
-            return {
-              shipment: toResponse(trackingConflict),
-              replayed: true,
-            }
+          const trackingConflict = await repository.findByTrackingNumber?.(label.trackingNumber)
+          if (trackingConflict && String(trackingConflict.orderId) === String(order.id)) {
+            return { shipment: toResponse(trackingConflict), replayed: true }
           }
-
           if (trackingConflict) {
+            await orderService.discardGeneratedLabel(order.id, shipmentData.id)
             throw new HttpError(
               409,
               'CARRIER_TRACKING_CONFLICT',
@@ -155,6 +176,7 @@ export function createShipmentService({
     async createManifest(orderId, sellerId, correlationId) {
       validateOrderId(orderId)
       const order = await orderService.getOrder(orderId, undefined, sellerId)
+      requireOpenOrder(order)
       const owningSellerId = sellerId ?? order.sellerId
       const shipment = await repository.findByOrder(order.id, owningSellerId)
       if (!shipment) throw notFound('Shipment label')
@@ -215,6 +237,7 @@ export function createShipmentService({
       }
 
       const order = await orderService.getOrder(orderId, undefined, sellerId)
+      requireOpenOrder(order)
       const owningSellerId = sellerId ?? order.sellerId
       const shipment = await repository.findByOrder(order.id, owningSellerId)
       if (!shipment) throw notFound('Shipment')
@@ -264,7 +287,7 @@ export function createShipmentService({
         )
       }
 
-      const nextOrderStatus = orderStatusForShipment(input.status)
+      const nextOrderStatus = orderStatusForShipment(result.shipment.status)
       const updatedOrder = nextOrderStatus
         ? await orderService.updateOrderStatus(
             order.id,

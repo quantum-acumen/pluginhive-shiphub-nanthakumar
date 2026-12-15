@@ -21,6 +21,11 @@ const userSchema = new mongoose.Schema({
     minlength: 8,
     select: false,
   },
+  mustChangePassword: {
+    type: Boolean,
+    default: false,
+  },
+  passwordVersion: String,
   role: {
     type: String,
     enum: ['admin', 'seller', 'user'],

@@ -3,9 +3,9 @@ import type { FormEvent } from 'react'
 import {
   createCarrier,
   createSeller,
-  deleteCarrier,
   deleteSeller,
   getCarriers,
+  getPermittedCarriers,
   getSellers,
   updateCarrier,
   updateSeller,
@@ -13,19 +13,47 @@ import {
 import type {
   Carrier,
   CarrierInput,
+  PermittedCarrier,
   Seller,
   SellerInput,
 } from '../api/references'
 import { toast } from 'react-toastify'
+import { ApiError } from '../api/request'
 
-type ReferenceKind = 'sellers' | 'carriers'
+type ReferenceKind = 'sellers' | 'carriers' | 'permitted'
 
 function errorMessage(cause: unknown, fallback: string): string {
   return cause instanceof Error ? cause.message : fallback
 }
 
 function ReferenceManager({ kind }: { kind: ReferenceKind }) {
-  return kind === 'sellers' ? <SellersPanel /> : <CarriersPanel />
+  if (kind === 'sellers') return <SellersPanel />
+  return kind === 'carriers' ? <CarriersPanel /> : <PermittedCarriersPanel />
+}
+
+function PermittedCarriersPanel() {
+  const [carriers, setCarriers] = useState<PermittedCarrier[] | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  useEffect(() => {
+    let active = true
+    getPermittedCarriers().then((items) => {
+      if (active) setCarriers(items)
+    }).catch(() => {
+      if (active) setError('Unable to load your carriers. Open the Carriers tab again to retry.')
+    })
+    return () => { active = false }
+  }, [])
+  return (
+    <section aria-labelledby="permitted-carriers-heading">
+      <h1 id="permitted-carriers-heading">Your carriers</h1>
+      {error ? <p className="message error" role="alert">{error}</p>
+        : carriers === null ? <p className="message" role="status">Loading carriers…</p>
+        : carriers.length ? <ul>{carriers.map((carrier) => (
+          <li key={carrier.id}>{carrier.name}{carrier.hasRateIntegration ? '' : ' (rates unavailable)'}</li>
+        ))}</ul>
+        : <p className="message">No active carriers are assigned to your account. Contact an administrator to request access.</p>}
+    </section>
+  )
 }
 
 function SellersPanel() {
@@ -278,10 +306,9 @@ function CarriersPanel() {
   const [error, setError] = useState<string | null>(null)
   const [editingId, setEditingId] = useState<string | null>(null)
   const [form, setForm] = useState<CarrierInput>({
-    name: '',
-    contactEmail: '',
-    phone: '',
+    name: '', code: '', trackingUrlTemplate: '', contactEmail: '', phone: '',
   })
+  const editingCarrier = carriers.find((carrier) => carrier.id === editingId)
 
   useEffect(() => {
     let active = true
@@ -302,13 +329,15 @@ function CarriersPanel() {
   }, [])
 
   const resetForm = () => {
-    setForm({ name: '', contactEmail: '', phone: '' })
+    setForm({ name: '', code: '', trackingUrlTemplate: '', contactEmail: '', phone: '' })
     setEditingId(null)
   }
 
   const editCarrier = (carrier: Carrier) => {
     setForm({
       name: carrier.name,
+      code: carrier.code,
+      trackingUrlTemplate: carrier.trackingUrlTemplate ?? '',
       contactEmail: carrier.contactEmail ?? '',
       phone: carrier.phone ?? '',
     })
@@ -322,13 +351,16 @@ function CarriersPanel() {
     setError(null)
     const input: CarrierInput = {
       name: form.name,
+      code: form.code.trim(),
+      trackingUrlTemplate: form.trackingUrlTemplate.trim(),
       contactEmail: form.contactEmail?.trim() || null,
       phone: form.phone?.trim() || null,
     }
 
     try {
+      const { trackingUrlTemplate, ...details } = input
       const savedCarrier = editingId
-        ? await updateCarrier(editingId, input)
+        ? await updateCarrier(editingId, trackingUrlTemplate ? input : details)
         : await createCarrier(input)
       setCarriers((current) =>
         editingId
@@ -340,22 +372,25 @@ function CarriersPanel() {
       toast.success(editingId ? 'Carrier updated.' : 'Carrier added.')
       resetForm()
     } catch (cause: unknown) {
-      setError(errorMessage(cause, 'Unable to save this carrier.'))
+      setError(cause instanceof ApiError && cause.details?.length
+        ? cause.details.join(' ')
+        : errorMessage(cause, 'Unable to save this carrier.'))
     } finally {
       setSaving(false)
     }
   }
 
-  const removeCarrier = async (carrier: Carrier) => {
-    if (!window.confirm(`Delete ${carrier.name}?`)) return
+  const toggleCarrier = async (carrier: Carrier) => {
+    setSaving(true)
     setError(null)
     try {
-      await deleteCarrier(carrier.id)
-      setCarriers((current) => current.filter((item) => item.id !== carrier.id))
-      toast.info('Carrier deleted.')
-      if (editingId === carrier.id) resetForm()
+      const updated = await updateCarrier(carrier.id, { isActive: !carrier.isActive })
+      setCarriers((current) => current.map((item) => item.id === updated.id ? updated : item))
+      toast.success(updated.isActive ? 'Carrier activated.' : 'Carrier deactivated.')
     } catch (cause: unknown) {
-      setError(errorMessage(cause, 'Unable to delete this carrier.'))
+      setError(errorMessage(cause, 'Unable to update carrier status.'))
+    } finally {
+      setSaving(false)
     }
   }
 
@@ -376,6 +411,19 @@ function CarriersPanel() {
             />
           </label>
           <label>
+            Carrier code
+            <input
+              required
+              maxLength={30}
+              pattern="[A-Za-z0-9](?:[A-Za-z0-9_]|\x2d){0,29}"
+              readOnly={editingCarrier?.hasRateIntegration}
+              value={form.code}
+              onChange={(event) =>
+                setForm((current) => ({ ...current, code: event.target.value }))
+              }
+            />
+          </label>
+          <label>
             Contact email
             <input
               type="email"
@@ -392,12 +440,28 @@ function CarriersPanel() {
           <label>
             Phone
             <input
-              maxLength={500}
+              maxLength={40}
               value={form.phone ?? ''}
               onChange={(event) =>
                 setForm((current) => ({ ...current, phone: event.target.value }))
               }
             />
+          </label>
+          <label className="tracking-template-field">
+            Tracking URL template
+            <input
+              type="url"
+              required={!editingId || Boolean(editingCarrier?.trackingUrlTemplate)}
+              maxLength={500}
+              aria-describedby="tracking-template-help"
+              value={form.trackingUrlTemplate}
+              onChange={(event) =>
+                setForm((current) => ({ ...current, trackingUrlTemplate: event.target.value }))
+              }
+            />
+            <span id="tracking-template-help" className="reference-secondary">
+              Use an HTTPS address with {'{trackingNumber}'} where the tracking number goes.
+            </span>
           </label>
         </div>
         {error && <p className="message error" role="alert">{error}</p>}
@@ -432,6 +496,10 @@ function CarriersPanel() {
                   <tr>
                     <th>Carrier</th>
                     <th>Phone</th>
+                    <th>Carrier code</th>
+                    <th>Rate integration</th>
+                    <th>Tracking template</th>
+                    <th>Status</th>
                     <th>Sellers</th>
                     <th>Actions</th>
                   </tr>
@@ -446,6 +514,10 @@ function CarriersPanel() {
                         </span>
                       </td>
                       <td>{carrier.phone || '—'}</td>
+                      <td>{carrier.carrierCode}</td>
+                      <td>{carrier.hasRateIntegration ? 'Configured' : 'Unconfigured'}</td>
+                      <td>{carrier.trackingUrlTemplate ? 'Configured' : 'Missing'}</td>
+                      <td>{carrier.isActive ? 'Active' : 'Deactivated'}</td>
                       <td>{carrier.sellerCount}</td>
                       <td>
                         <div className="reference-actions">
@@ -457,11 +529,12 @@ function CarriersPanel() {
                             Edit
                           </button>
                           <button
-                            className="danger-button"
+                            className="secondary-button"
                             type="button"
-                            onClick={() => removeCarrier(carrier)}
+                            disabled={saving}
+                            onClick={() => void toggleCarrier(carrier)}
                           >
-                            Delete
+                            {carrier.isActive ? 'Deactivate' : 'Activate'}
                           </button>
                         </div>
                       </td>

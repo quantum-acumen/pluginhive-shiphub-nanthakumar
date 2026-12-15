@@ -21,6 +21,7 @@ import { createTrackingQueue } from './queue/trackingQueue.js'
 import { createTrackingClient } from './services/trackingClient.js'
 import { attachSocketServer, emitShipmentStatus } from './realtime.js'
 import { startTracing, stopTracing } from '../observability/tracing.js'
+import { startDashboardProjection } from './services/dashboardProjection.js'
 import { createRateCache } from './services/rateCache.js'
 import mongoose from 'mongoose'
 
@@ -105,6 +106,7 @@ export async function startServer() {
     orderService,
     carrierClient,
     publishTrackingEvent: trackingQueue?.enqueueEvent,
+    listPermittedCarriers: referenceService.listPermittedCarriers,
   })
   const trackingClient = createTrackingClient({
     baseUrl: config.trackingServiceInternalUrl,
@@ -115,7 +117,9 @@ export async function startServer() {
     referenceService,
     userService,
     authService,
-    rateService: createRateService({ orderService, carrierClient, cache: rateCache }),
+    rateService: createRateService({
+      orderService, carrierClient, cache: rateCache, listPermittedCarriers: referenceService.listPermittedCarriers,
+    }),
     shipmentService,
     trackingClient,
     clientOrigin: config.clientOrigin,
@@ -163,7 +167,9 @@ export async function startServer() {
     `ShipHub internal event listener bound to ${config.internalApiHost}:${config.internalApiPort}.`,
   )
 
+  const stopDashboardProjection = startDashboardProjection({ delayMs: config.projectionDelayMs })
   const shutdown = async () => {
+    await stopDashboardProjection()
     await Promise.all([
       new Promise((resolve) => io.close((error) => {
         if (error) logger.error('Failed to close the public API server cleanly:', error)

@@ -12,6 +12,7 @@ type Order {
   packageCount: Int!
   weightKg: Float!
   selectedRate: CarrierRate
+  shippingLabelGenerated: Boolean!
   createdAt: String!
 }
 
@@ -50,6 +51,7 @@ type Seller {
   name: String!
   email: String!
   address: String
+  carrierIds: [ID!]!
   carrierId: ID
   carrierName: String
   isActive: Boolean

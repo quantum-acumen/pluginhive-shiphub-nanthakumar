@@ -1,13 +1,14 @@
 import type {
   CreateOrderInput,
   CarrierRate,
+  OrderListRow,
   OrderStatus,
   PackageDimensions,
   ShippingShipment,
   ShippingOrder,
 } from '../types/order'
-import { request } from './request'
-import { graphqlRequest } from './graphql'
+import { read, request } from './request'
+import { graphqlQuery, graphqlRequest } from './graphql'
 
 const ORDER_FIELDS = `
   id orderNumber customerName origin destination status shipmentDate
@@ -19,8 +20,8 @@ const ORDER_FIELDS = `
   }
 `
 
-export interface OrderPage {
-  data: ShippingOrder[]
+export interface OrderPage<T = ShippingOrder> {
+  data: T[]
   pagination: {
     page: number
     pageSize: number
@@ -29,13 +30,23 @@ export interface OrderPage {
   }
 }
 
+export async function getDashboardOrders(page: number, pageSize: number, customerName: string): Promise<OrderPage<OrderListRow>> {
+  const query = new URLSearchParams({ page: String(page), pageSize: String(pageSize) })
+  if (customerName.trim()) query.set('customerName', customerName.trim())
+  const result = await read<OrderPage<Omit<OrderListRow, 'status'> & { orderStatus: OrderStatus }>>(
+    `/api/v1/dashboard/orders?${query}`,
+  )
+  return { ...result, data: result.data.map(({ orderStatus, ...row }) => ({ ...row, status: orderStatus })) }
+}
+
 export function getOrders(
   page = 1,
   pageSize = 10,
   customerName = '',
+  revision = 0,
 ): Promise<OrderPage> {
   const normalizedCustomerName = customerName.trim()
-  return graphqlRequest<{ orders: OrderPage }, {
+  return graphqlQuery<{ orders: OrderPage }, {
     page: number
     pageSize: number
     customerName?: string
@@ -51,13 +62,15 @@ export function getOrders(
       pageSize,
       ...(normalizedCustomerName ? { customerName: normalizedCustomerName } : {}),
     },
+    revision,
   ).then(({ orders }) => orders)
 }
 
-export function getOrder(id: string): Promise<ShippingOrder> {
-  return graphqlRequest<{ order: ShippingOrder | null }, { id: string }>(
-    `query Order($id: ID!) { order(id: $id) { ${ORDER_FIELDS} } }`,
+export function getOrder(id: string, revision = 0): Promise<ShippingOrder> {
+  return graphqlQuery<{ order: ShippingOrder | null }, { id: string }>(
+    `query Order($id: ID!) { order(id: $id) { ${ORDER_FIELDS} shippingLabelGenerated } }`,
     { id },
+    revision,
   ).then(({ order }) => {
     if (!order) throw new Error('Order not found.')
     return order
@@ -92,7 +105,7 @@ export function updateOrder(
     input: CreateOrderInput
   }>(
     `mutation UpdateOrder($id: ID!, $input: CreateOrderInput!) {
-      updateOrder(id: $id, input: $input) { ${ORDER_FIELDS} }
+      updateOrder(id: $id, input: $input) { ${ORDER_FIELDS} shippingLabelGenerated }
     }`,
     { id, input },
   ).then(({ updateOrder }) => updateOrder)
@@ -147,13 +160,13 @@ export function selectCarrierRate(
     `/api/v1/orders/${encodeURIComponent(orderId)}/rate`,
     {
       method: 'POST',
-      body: JSON.stringify({ rateId, dimensions ,sellerId}),
+      body: JSON.stringify({ rateId, dimensions, sellerId }),
     },
   )
 }
 
 export function getShipment(orderId: string): Promise<ShippingShipment | null> {
-  return request<ShippingShipment | null>(
+  return read<ShippingShipment | null>(
     `/api/v1/orders/${encodeURIComponent(orderId)}/shipment`,
   )
 }

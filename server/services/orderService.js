@@ -1,37 +1,24 @@
 import mongoose from 'mongoose'
+import { randomUUID } from 'node:crypto'
+import { logger } from '../logger.js'
 import { recordOrderCreated } from '../../observability/metrics.js'
 import { HttpError, notFound } from '../errors.js'
 import { orderRepository } from '../repositories/orderRepository.js'
-import { validateIdempotencyKey, validateOrderInput, validateOrderStatusInput } from '../utils/validations.js';
+import { parseOrderListQuery, validateIdempotencyKey, validateOrderInput, validateOrderStatusInput } from '../utils/validations.js';
 import { legacyNumericSellerIdPattern, sellerIdPattern } from '../utils/regex.js';
 import { replayResult, requestHash, toOrderResponse } from '../utils/commons.js';
 
+function labelEditConflict() {
+  return new HttpError(
+    409,
+    'ORDER_LABEL_ALREADY_GENERATED',
+    'This order cannot be edited because the shipping label has already been generated.',
+  )
+}
 
 
 export async function listOrders(query, repository = orderRepository, sellerId) {
-  const page = query.page === undefined ? 1 : Number(query.page)
-  const pageSize = query.pageSize === undefined ? 10 : Number(query.pageSize)
-  let customerName = ''
-  if (!Number.isInteger(page) || page < 1) {
-    throw new HttpError(400, 'INVALID_PAGINATION', 'page must be a positive integer.')
-  }
-  if (!Number.isInteger(pageSize) || pageSize < 1 || pageSize > 100) {
-    throw new HttpError(
-      400,
-      'INVALID_PAGINATION',
-      'pageSize must be an integer between 1 and 100.',
-    )
-  }
-  if (query.customerName !== undefined) {
-    if (typeof query.customerName !== 'string' || query.customerName.length > 120) {
-      throw new HttpError(
-        400,
-        'INVALID_SEARCH',
-        'customerName search must be a string of at most 120 characters.',
-      )
-    }
-    customerName = query.customerName.trim()
-  }
+  const { page, pageSize, customerName } = parseOrderListQuery(query)
 
   const { orders, totalRecords } = await repository.listPage(
     (page - 1) * pageSize,
@@ -54,12 +41,77 @@ export async function getOrder(id, repository = orderRepository, sellerId) {
   if (!mongoose.isObjectIdOrHexString(id)) {
     throw new HttpError(400, 'INVALID_ORDER_ID', 'Order ID must be a valid identifier.')
   }
-  const order = await repository.findById(id, sellerId)
+  const order = await repository.findById(id, sellerId, { includeLabel: true })
   if (!order) throw notFound('Order')
   return toOrderResponse(order)
 }
 
+export async function getOrderForLabel(id, sellerId, repository = orderRepository) {
+  const order = await repository.findById(id, sellerId)
+  if (!order) throw notFound('Order')
+  return { order: toOrderResponse(order), generatedLabel: order.generatedLabel }
+}
 
+export async function saveGeneratedLabel(order, generatedLabel, repository = orderRepository, token) {
+  const saved = await repository.saveGeneratedLabel(order, generatedLabel, token)
+  if (saved) return saved.generatedLabel
+  const latest = await repository.findById(order.id, order.sellerId)
+  if (!latest) throw notFound('Order')
+  if (latest.generatedLabel) return latest.generatedLabel
+  throw new HttpError(409, 'ORDER_CHANGED_DURING_LABEL', 'The order changed during label generation. Refresh the order and try again.')
+}
+
+export function discardGeneratedLabel(orderId, shipmentId, repository = orderRepository) {
+  return repository.discardGeneratedLabel(orderId, shipmentId)
+}
+
+export async function reserveLabel(order, repository = orderRepository) {
+  const token = randomUUID()
+  const startedAt = new Date()
+  const staleBefore = new Date(startedAt.getTime() - 120_000)
+  if (!(await repository.reserveLabel(order, token, startedAt, staleBefore))) {
+    throw new HttpError(409, 'LABEL_REQUEST_CONFLICT', 'The order changed or a label is being generated. Refresh the order and try again.')
+  }
+  return token
+}
+
+export function releaseLabel(id, token, repository = orderRepository) {
+  return repository.releaseLabel(id, token)
+}
+
+export async function cancelOrder(id, auth, repository = orderRepository) {
+  if (auth?.role !== 'admin' || !auth.userId) {
+    throw new HttpError(403, 'FORBIDDEN', 'Admin access is required.')
+  }
+  if (!mongoose.isObjectIdOrHexString(id)) {
+    throw new HttpError(400, 'INVALID_ORDER_ID', 'Order ID must be a valid identifier.')
+  }
+  const cancellationConflict = (order) => {
+    if (order.generatedLabel || order.shippingLabelGenerated) {
+      return new HttpError(409, 'CARRIER_VOID_UNSUPPORTED', 'This order has a shipping label. Carrier label voiding is unavailable.')
+    }
+    if (order.labelRequest?.token) {
+      return new HttpError(409, 'LABEL_REQUEST_IN_PROGRESS', 'Complete or retry the shipping label request before cancelling this order.')
+    }
+    return new HttpError(409, 'ORDER_NOT_CANCELLABLE', 'Only pending orders without shipping labels can be cancelled.')
+  }
+  const current = await repository.findById(id, undefined, { includeLabel: true })
+  if (!current) throw notFound('Order')
+  if (current.status === 'Cancelled') return toOrderResponse(current)
+  if (current.status !== 'Pending' || current.generatedLabel || current.shippingLabelGenerated || current.labelRequest?.token) {
+    throw cancellationConflict(current)
+  }
+  const cancellation = { cancelledAt: new Date(), cancelledBy: auth.userId, previousStatus: current.status }
+  const cancelled = await repository.cancelBeforeLabel(id, cancellation)
+  if (!cancelled) {
+    const latest = await repository.findById(id, undefined, { includeLabel: true })
+    if (!latest) throw notFound('Order')
+    if (latest.status === 'Cancelled') return toOrderResponse(latest)
+    throw cancellationConflict(latest)
+  }
+  logger.info('Admin cancelled order', { orderId: id, ...cancellation })
+  return toOrderResponse(cancelled)
+}
 
 export async function updateOrderStatus(
   id,
@@ -113,18 +165,19 @@ export async function selectOrderRate(
   selectedRate,
   sellerId,
   repository = orderRepository,
+  expectedOrder,
 ) {
   if (!mongoose.isObjectIdOrHexString(id)) {
     throw new HttpError(400, 'INVALID_ORDER_ID', 'Order ID must be a valid identifier.')
   }
-  const order = await repository.selectRate(id, sellerId, selectedRate)
+  const order = await repository.selectRate(id, sellerId, selectedRate, expectedOrder)
   if (!order) {
     const existing = await repository.findById(id, sellerId)
     if (!existing) throw notFound('Order')
     throw new HttpError(
       409,
       'ORDER_NOT_RATEABLE',
-      'Carrier rates can only be selected for pending orders.',
+      'Carrier rates can only be selected for pending orders with unchanged shipment details.',
     )
   }
   return toOrderResponse(order)
@@ -163,24 +216,25 @@ export async function createOrder(
   }
 }
 
-export async function updateOrder(id, input, repository = orderRepository) {
+export async function updateOrder(id, input, repository = orderRepository, sellerId) {
   if (!mongoose.isObjectIdOrHexString(id)) {
     throw new HttpError(400, 'INVALID_ORDER_ID', 'Order ID must be a valid identifier.')
   }
-  const changes = validateOrderInput(input)
-  const current = await repository.findById(id)
+  const current = await repository.findById(id, sellerId, { includeLabel: true })
   if (!current) throw notFound('Order')
-  if (current.status !== 'Pending' || current.selectedRate) {
+  if (current.generatedLabel || current.shippingLabelGenerated) throw labelEditConflict()
+  if (current.status !== 'Pending') {
     throw new HttpError(
       409,
       'ORDER_NOT_EDITABLE',
-      'Only pending orders without a selected carrier rate can be edited.',
+      'Only pending orders can be edited.',
     )
   }
-  const updated = await repository.updateDetails(id, changes)
+  const updated = await repository.updateDetails(id, validateOrderInput(input), sellerId, current)
   if (!updated) {
-    const latest = await repository.findById(id)
+    const latest = await repository.findById(id, sellerId, { includeLabel: true })
     if (!latest) throw notFound('Order')
+    if (latest.generatedLabel || latest.shippingLabelGenerated) throw labelEditConflict()
     throw new HttpError(409, 'ORDER_NOT_EDITABLE', 'The order changed before it could be edited.')
   }
   return toOrderResponse(updated)

@@ -47,6 +47,7 @@ export function toOrderResponse(order) {
     packageCount: order.packageCount,
     weightKg: order.weightKg,
     sellerId: order.sellerId,
+    shippingLabelGenerated: Boolean(order.generatedLabel || order.shippingLabelGenerated),
     selectedRate: selectedRate
       ? {
         ...selectedRate,
@@ -96,6 +97,14 @@ export function orderStatusForShipment(shipmentStatus) {
   return null
 }
 
+export function toManifestDocument(shipment) {
+  return {
+    manifestReference: shipment.manifestReference,
+    createdAt: shipment.manifestCreatedAt,
+    trackingNumber: shipment.trackingNumber,
+    carrierCode: shipment.carrierCode,
+  }
+}
 
 export function toResponse(shipment) {
   if (!shipment) return null

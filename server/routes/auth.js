@@ -3,14 +3,20 @@ import { createAuthController } from '../controllers/authController.js'
 import { createRateLimiter } from '../middleware/rateLimit.js'
 import { createSellerAuth } from '../middleware/sellerAuth.js'
 
-export function createAuthRouter(service) {
-  const router = Router()
-  const controller = createAuthController(service)
-  const loginLimiter = createRateLimiter({ limit: 10, windowMs: 15 * 60 * 1000 })
-  const authenticate = createSellerAuth(service)
+function preventCaching(_request, response, next) {
+  response.set('Cache-Control', 'no-store')
+  next()
+}
 
-  router.post('/register', loginLimiter, controller.register)
-  router.post('/login', loginLimiter, controller.login)
+export function createAuthRouter(service, loginCredentials) {
+  const router = Router()
+  const controller = createAuthController(service, loginCredentials)
+  const rateLimiter = createRateLimiter({ limit: 10, windowMs: 15 * 60 * 1000 })
+   const authenticate = createSellerAuth(service)
+
+  router.post('/register', preventCaching, rateLimiter, controller.register)
+  router.post('/login', preventCaching, rateLimiter, controller.login)
+  router.post('/password/change', preventCaching, rateLimiter, controller.changePassword)
   router.get('/me', authenticate, controller.currentUser)
   return router
 }

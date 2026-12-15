@@ -1,26 +1,23 @@
 import { useState } from 'react'
 import type { FormEvent } from 'react'
-import { loginSeller } from '../api/auth'
-import type { AuthUser } from '../api/auth'
+import { useAuth } from '../auth/AuthContext'
 
-interface SellerLoginProps {
-  onAuthenticated: (user: AuthUser) => void
-  initialError?: string | null
-}
-
-function SellerLogin({ onAuthenticated, initialError }: SellerLoginProps) {
+function SellerLogin() {
+  const auth = useAuth()
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [loading, setLoading] = useState(false)
-  const [error, setError] = useState(initialError ?? null)
+  const [error, setError] = useState<string | null>(null)
+  const notice = auth.status === 'unauthenticated' ? auth : null
+  const visibleError = error ?? (!loading ? notice?.error : null)
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
+    if (loading) return
     setLoading(true)
     setError(null)
     try {
-      const user = await loginSeller(email, password)
-      onAuthenticated(user)
+      await auth.login(email, password)
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Unable to sign in.')
     } finally {
@@ -36,9 +33,7 @@ function SellerLogin({ onAuthenticated, initialError }: SellerLoginProps) {
           <span>ShipHub</span>
         </a>
         <p className="eyebrow">SHIPHUB LOGIN</p>
-        {/* <p className="auth-description">
-          Sign in to manage your ShipHub workspace.
-        </p> */}
+        {notice?.successMessage && <p className="message success" role="status">{notice.successMessage}</p>}
         <form className="auth-form" onSubmit={submit}>
           <label htmlFor="seller-email">
             Email
@@ -65,7 +60,7 @@ function SellerLogin({ onAuthenticated, initialError }: SellerLoginProps) {
               onChange={(event) => setPassword(event.target.value)}
             />
           </label>
-          {error && <p className="message error" role="alert">{error}</p>}
+          {visibleError && <p className="message error" role="alert">{visibleError}</p>}
           <button className="create-button auth-submit" disabled={loading}>
             {loading ? 'Please wait…' : 'Sign in'}
           </button>

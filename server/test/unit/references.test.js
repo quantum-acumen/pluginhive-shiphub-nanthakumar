@@ -95,7 +95,7 @@ test('seller and carrier APIs expose list and CRUD routes', async () => {
   const carrier = await request(app)
     .post('/api/v1/carriers')
     .set('Authorization', adminAuthorization)
-    .send({ name: 'Parcel Path', phone: '555-0101' })
+    .send({ name: 'Parcel Path', code: 'PARCEL_PATH', trackingUrlTemplate: 'https://parcel.example/track/{trackingNumber}', phone: '555-0101' })
   const seller = await request(app)
     .post('/api/v1/sellers')
     .set('Authorization', adminAuthorization)
@@ -116,6 +116,11 @@ test('seller and carrier APIs expose list and CRUD routes', async () => {
     .set('Authorization', adminAuthorization)
 
   expect(carrier.status).toBe(201)
+  expect(carrier.body).toMatchObject({
+    code: 'parcel_path',
+    trackingUrlTemplate: 'https://parcel.example/track/{trackingNumber}',
+    hasRateIntegration: false,
+  })
   expect(seller.status).toBe(201)
   expect(seller.body.email).toBe('seller@example.com')
   expect(update.status).toBe(200)
@@ -225,15 +230,54 @@ test('reference service returns 404 for a valid but missing record', async () =>
   ).rejects.toMatchObject({ status: 404, code: 'NOT_FOUND' })
 })
 
-test('carrier listing query uses a seller join and grouped seller counts', async () => {
+test('carrier listing query uses the active seller assignments for grouped counts', async () => {
   const pool = { query: jest.fn(async () => ({ rows: [] })) }
   const repository = createReferenceRepository(pool)
   await repository.listCarriers()
 
   expect(pool.query).toHaveBeenCalledWith(
-    expect.stringContaining('LEFT JOIN sellers'),
+    expect.stringContaining('LEFT JOIN seller_carriers'),
   )
   expect(pool.query).toHaveBeenCalledWith(
     expect.stringContaining('GROUP BY c.id'),
   )
+})
+
+test('seller carrier listing is based on the authenticated seller and allows no carrier administration', async () => {
+  const permitted = [{ id: carrierId, code: 'portal_carrier', name: 'Portal Carrier' }]
+  const repository = {
+    ...referenceRepository(),
+    listPermittedCarriers: jest.fn(async () => permitted),
+  }
+  const api = request(createTestApp(createReferenceService(repository)))
+  const sellerAuthorization = 'Bearer seller-token'
+
+  const result = await api.get('/api/v1/carriers/permitted?sellerId=ignored')
+    .set('Authorization', sellerAuthorization).expect(200)
+  expect(result.body.data).toEqual([{ ...permitted[0], hasRateIntegration: false }])
+  expect(repository.listPermittedCarriers).toHaveBeenCalledWith(sellerId)
+  await api.get('/api/v1/carriers').set('Authorization', sellerAuthorization).expect(403)
+  await api.patch(`/api/v1/carriers/${carrierId}`).set('Authorization', sellerAuthorization)
+    .send({ isActive: false }).expect(403)
+})
+
+
+test.each([
+  null,
+  'https://parcel.example/track',
+  'http://parcel.example/{trackingNumber}',
+  'https://{trackingNumber}.example/track',
+  'https://parcel.example/{trackingNumber}?repeat={trackingNumber}',
+])('carrier API rejects invalid tracking URL templates (%s)', async (trackingUrlTemplate) => {
+  const api = request(createTestApp(createReferenceService(referenceRepository())))
+  const response = await api.post('/api/v1/carriers').set('Authorization', adminAuthorization)
+    .send({ name: 'Parcel Path', code: 'parcel_path', trackingUrlTemplate }).expect(400)
+  expect(response.body.error.details).toEqual([expect.stringContaining('trackingUrlTemplate')])
+})
+
+test('carrier creation requires a code and tracking URL template', async () => {
+  const api = request(createTestApp(createReferenceService(referenceRepository())))
+  const response = await api.post('/api/v1/carriers').set('Authorization', adminAuthorization)
+    .send({ name: 'Parcel Path' }).expect(400)
+  expect(response.body.error.details).toEqual(['code is required.', 'trackingUrlTemplate is required.'])
 })

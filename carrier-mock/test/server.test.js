@@ -5,7 +5,9 @@ import { createServer } from 'node:http'
 import net from 'node:net'
 import { after, before, describe, it } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { carrierProfiles } from '../rates.js'
 
+const mockCarrierCodes = carrierProfiles.map(({ code }) => code).sort()
 const serverFile = fileURLToPath(new URL('../server.js', import.meta.url))
 const apiKey = 'api-key-api-key-api-key-api-key-0001'
 const adminKey = 'admin-key-admin-key-admin-key-admin-0002'
@@ -96,7 +98,7 @@ describe('fault simulation disabled (default)', () => {
     assert.equal(response.status, 200)
     assert.equal(response.headers.get('x-fault-simulated'), null)
     const body = await response.json()
-    assert.equal(body.rates.length, 3)
+    assert.deepEqual(body.rates.map(({ carrierCode }) => carrierCode).sort(), mockCarrierCodes)
     assert.equal(body.unavailableCarriers, undefined)
   })
 })
@@ -238,7 +240,7 @@ describe('fault simulation enabled', () => {
     const response = await post(carrier.base, '/rates', shipment)
     assert.equal(response.status, 200)
     const body = await response.json()
-    assert.deepEqual(body.rates.map((r) => r.carrierCode).sort(), ['greenfreight', 'parcelpost'])
+    assert.deepEqual(body.rates.map((r) => r.carrierCode).sort(), mockCarrierCodes.filter((code) => code !== 'swiftship'))
     assert.deepEqual(body.unavailableCarriers, [{ carrierCode: 'swiftship', reason: 'timeout' }])
     await clearRules(carrier.base)
   })
@@ -260,7 +262,8 @@ describe('fault simulation enabled', () => {
     const response = await post(carrier.base, '/rates', shipment)
     assert.ok(Date.now() - started >= 650)
     assert.equal(response.status, 200)
-    assert.equal((await response.json()).rates.length, 3)
+    const { rates } = await response.json()
+    assert.deepEqual(rates.map(({ carrierCode }) => carrierCode).sort(), mockCarrierCodes)
     await clearRules(carrier.base)
   })
 

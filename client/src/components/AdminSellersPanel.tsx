@@ -1,20 +1,78 @@
-import { useEffect, useState } from 'react'
-import type { FormEvent } from 'react'
+import { memo, useEffect, useState } from 'react'
+import type { Dispatch, FormEvent, SetStateAction } from 'react'
 import {
   createSellerAccount,
-  getSellers,
+  getCarriers,
   updateSeller,
 } from '../api/references'
-import type { Seller } from '../api/references'
+import type { Carrier, Seller } from '../api/references'
 import { ApiError } from '../api/request'
 
 interface AdminSellersPanelProps {
-  onSellerChange: (sellers: Seller[]) => void
+  sellers: Seller[]
+  loading: boolean
+  loadError: string | null
+  onRefresh: () => void
+  onSellerChange: Dispatch<SetStateAction<Seller[]>>
 }
 
-function AdminSellersPanel({ onSellerChange }: AdminSellersPanelProps) {
-  const [sellers, setSellers] = useState<Seller[]>([])
-  const [loading, setLoading] = useState(true)
+function carrierLabel(carrier: Carrier) {
+  if (!carrier.isActive) return `${carrier.name} (inactive)`
+  return carrier.hasRateIntegration ? carrier.name : `${carrier.name} (rates unavailable)`
+}
+
+function CarrierPicker({ carriers, value, onChange, label, showLegend = false }: {
+  carriers: Carrier[]
+  value: string[]
+  onChange: (ids: string[]) => void
+  label: string
+  showLegend?: boolean
+}) {
+  if (carriers.length === 0) return <span>—</span>
+
+  return (
+    <fieldset className="carrier-picker" aria-label={showLegend ? undefined : label}>
+      {showLegend && <legend>{label}</legend>}
+      <div className="carrier-options">
+        {carriers.map((carrier) => (
+          <label className="carrier-option" key={carrier.id}>
+            <input
+              type="checkbox"
+              checked={value.includes(carrier.id)}
+              onChange={(event) => onChange(
+                event.target.checked
+                  ? [...value, carrier.id]
+                  : value.filter((id) => id !== carrier.id),
+              )}
+            />
+            <span>{carrier.name}</span>
+          </label>
+        ))}
+      </div>
+    </fieldset>
+  )
+}
+
+function AdminSellersPanel({
+  sellers, loading, loadError, onRefresh, onSellerChange,
+}: AdminSellersPanelProps) {
+  const [carriers, setCarriers] = useState<Carrier[] | null>(null)
+  const [carrierError, setCarrierError] = useState<string | null>(null)
+  const [carrierIds, setCarrierIds] = useState<string[]>([])
+  const [editCarrierIds, setEditCarrierIds] = useState<string[] | null>(null)
+  const [carrierRevision, setCarrierRevision] = useState(0)
+  const rateCarriers = carriers?.filter((carrier) => carrier.isActive && carrier.hasRateIntegration) ?? []
+
+  useEffect(() => {
+    let active = true
+    getCarriers().then((items) => {
+      if (active) setCarriers(items)
+    }).catch(() => {
+      if (active) setCarrierError('Unable to load carriers.')
+    })
+    return () => { active = false }
+  }, [carrierRevision])
+
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [name, setName] = useState('')
@@ -28,58 +86,19 @@ function AdminSellersPanel({ onSellerChange }: AdminSellersPanelProps) {
     address: '',
   })
 
-  const refresh = async () => {
-    setLoading(true)
-    setError(null)
-    try {
-      const result = await getSellers()
-      setSellers(result)
-      onSellerChange(result)
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Unable to load sellers.')
-    } finally {
-      setLoading(false)
-    }
-  }
-
-  useEffect(() => {
-    let active = true
-    getSellers()
-      .then((result) => {
-        if (active) {
-          setSellers(result)
-          onSellerChange(result)
-          setError(null)
-        }
-      })
-      .catch((cause: unknown) => {
-        if (active) {
-          setError(
-            cause instanceof Error ? cause.message : 'Unable to load sellers.',
-          )
-        }
-      })
-      .finally(() => {
-        if (active) setLoading(false)
-      })
-    return () => {
-      active = false
-    }
-  }, [onSellerChange])
-
   const createAccount = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     setSubmitting(true)
     setError(null)
     try {
-      const seller = await createSellerAccount({ name, email, address, password })
-      const next = [seller, ...sellers]
-      setSellers(next)
-      onSellerChange(next)
+      const selectedCarrierIds = rateCarriers.filter(({ id }) => carrierIds.includes(id)).map(({ id }) => id)
+      const seller = await createSellerAccount({ name, email, address, password, carrierIds: selectedCarrierIds })
+      onSellerChange((current) => [seller, ...current])
       setName('')
       setEmail('')
       setAddress('')
       setPassword('')
+      setCarrierIds([])
     } catch (cause) {
       setError(
         cause instanceof ApiError && cause.details?.length
@@ -99,11 +118,9 @@ function AdminSellersPanel({ onSellerChange }: AdminSellersPanelProps) {
       const updated = await updateSeller(seller.id, {
         isActive: seller.isActive !== true,
       })
-      const next = sellers.map((item) =>
-        item.id === seller.id ? updated : item,
+      onSellerChange((current) =>
+        current.map((item) => item.id === seller.id ? updated : item),
       )
-      setSellers(next)
-      onSellerChange(next)
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Unable to update seller.')
     }
@@ -112,10 +129,10 @@ function AdminSellersPanel({ onSellerChange }: AdminSellersPanelProps) {
   const saveSeller = async (seller: Seller) => {
     setError(null)
     try {
-      const updated = await updateSeller(seller.id, editValues)
-      const next = sellers.map((item) => item.id === seller.id ? updated : item)
-      setSellers(next)
-      onSellerChange(next)
+      const updated = await updateSeller(seller.id, { ...editValues, ...(editCarrierIds ? { carrierIds: editCarrierIds } : {}) })
+      onSellerChange((current) =>
+        current.map((item) => item.id === seller.id ? updated : item),
+      )
       setEditingSellerId(null)
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Unable to update seller.')
@@ -133,7 +150,13 @@ function AdminSellersPanel({ onSellerChange }: AdminSellersPanelProps) {
           className="secondary-button"
           type="button"
           disabled={loading}
-          onClick={() => void refresh()}
+          onClick={() => {
+            setError(null)
+            onRefresh()
+            setCarriers(null)
+            setCarrierError(null)
+            setCarrierRevision((current) => current + 1)
+          }}
         >
           Refresh
         </button>
@@ -189,6 +212,16 @@ function AdminSellersPanel({ onSellerChange }: AdminSellersPanelProps) {
             />
           </label>
         </div>
+        {rateCarriers.length > 0 && (
+          <CarrierPicker
+            carriers={rateCarriers}
+            value={carrierIds}
+            onChange={setCarrierIds}
+            label="Permitted carriers"
+            showLegend
+          />
+        )}
+        {carrierError && <p className="message error" role="alert">{carrierError} Use Refresh to try again.</p>}
         <div className="form-actions">
           <button className="create-button" type="submit" disabled={submitting}>
             {submitting ? 'Creating…' : 'Create seller'}
@@ -196,9 +229,9 @@ function AdminSellersPanel({ onSellerChange }: AdminSellersPanelProps) {
         </div>
       </form>
 
-      {error && <p className="message error" role="alert">{error}</p>}
+      {(error || loadError) && <p className="message error" role="alert">{error || loadError}</p>}
       {loading && <p className="message" role="status">Loading sellers…</p>}
-      {!loading && !error && sellers.length === 0 && (
+      {!loading && !error && !loadError && sellers.length === 0 && (
         <p className="message">No seller accounts have been created.</p>
       )}
       {!loading && sellers.length > 0 && (
@@ -210,6 +243,7 @@ function AdminSellersPanel({ onSellerChange }: AdminSellersPanelProps) {
                   <th>Seller</th>
                   <th>Email</th>
                   <th>Address</th>
+                  <th>Permitted carriers</th>
                   <th>Account</th>
                   <th>Action</th>
                 </tr>
@@ -266,6 +300,18 @@ function AdminSellersPanel({ onSellerChange }: AdminSellersPanelProps) {
                       ) : seller.address || '—'}
                     </td>
                     <td>
+                      {editingSellerId === seller.id && carriers ? (
+                        <CarrierPicker
+                          carriers={rateCarriers}
+                          value={editCarrierIds ?? seller.carrierIds}
+                          onChange={setEditCarrierIds}
+                          label={`Permitted carriers for ${seller.name}`}
+                        />
+                      ) : seller.carrierIds.map((id) => carriers?.find((carrier) => carrier.id === id))
+                        .filter((carrier) => carrier !== undefined)
+                        .map(carrierLabel).join(', ') || '—'}
+                    </td>
+                    <td>
                       {seller.isActive === null
                         ? 'No login account'
                         : seller.isActive
@@ -296,6 +342,7 @@ function AdminSellersPanel({ onSellerChange }: AdminSellersPanelProps) {
                           type="button"
                           onClick={() => {
                             setEditingSellerId(seller.id)
+                            setEditCarrierIds(null)
                             setEditValues({
                               name: seller.name,
                               email: seller.email,
@@ -327,4 +374,4 @@ function AdminSellersPanel({ onSellerChange }: AdminSellersPanelProps) {
   )
 }
 
-export default AdminSellersPanel
+export default memo(AdminSellersPanel)

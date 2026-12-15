@@ -2,6 +2,28 @@
 
 ShipHub is a React/Vite seller and admin portal backed by a versioned Node.js API. Orders and user accounts are stored in MongoDB; seller and carrier reference data is stored in PostgreSQL. Admins and sellers use the same email/password login and receive role-specific JWT access. Sellers can only access assigned orders; admins can manage orders and seller accounts. A mock carrier runs alongside the API in Docker Compose for rate quotes, labels, and signed tracking webhooks.
 
+## Order-status dashboard and CQRS
+
+The seller dashboard reads the indexed MongoDB `order_status_view` through `GET /dashboard/orders` (also `GET /api/v1/dashboard/orders`). The endpoint requires a seller access token, supports `page`, `pageSize`, and `customerName`, and scopes results to the signed-in seller. The read model contains the order and shipment statuses, carrier, tracking number, and the fields displayed in the order list.
+
+The Order Service records pending dashboard events in the same MongoDB writes as order and shipment changes. A background projection applies the latest pending snapshot for each document, including `OrderCreated` and `ShipmentStatusChanged`. Order and shipment revisions prevent duplicate or older snapshots from overriding newer fields. Existing orders are backfilled on startup, and pending writes survive an API restart.
+
+CQRS is useful when reads need a different shape or scale from writes, and the application can tolerate brief staleness. Event sourcing stores the complete event history as the source of truth and reconstructs state by replaying it. ShipHub keeps orders and shipments as authoritative documents. Its tracking log records carrier events for auditing and deduplication. The dashboard projection can coalesce intermediate updates.
+
+### Observe projection lag locally
+
+1. Create an order, generate its label and manifest, and wait for `GET /dashboard/orders` to show `Manifested`.
+2. Restart the Order API with `PROJECTION_DELAY_MS=5000`. For Docker Compose, run `PROJECTION_DELAY_MS=5000 docker compose up -d --no-deps api`.
+3. Mark the shipment picked up using the UI or `PATCH /api/v1/orders/:id/shipment/status` with `{"status":"PickedUp"}`. Immediately query the dashboard with the seller token and scrape `/metrics` twice during the delay.
+
+   ```sh
+   curl -s -H "Authorization: Bearer $SELLER_TOKEN" http://localhost:4000/dashboard/orders
+   curl -s http://localhost:4000/metrics | grep '^shiphub_projection_lag_seconds '
+   ```
+
+4. Restart with `PROJECTION_DELAY_MS=0` to remove the artificial delay. After projection, the dashboard shows `PickedUp` and the lag gauge returns to `0`.
+5. In Jaeger, look for `dashboard.projection.apply` under `order-service`. The span includes the event type, source revision, and measured lag. The lag gauge reports the age in seconds of the oldest pending change observed by the worker.
+
 ## Requirements
 
 - Node.js 20.19 or newer
@@ -64,7 +86,7 @@ PORT=4010 SHIPHUB_WEBHOOK_URL=http://localhost:4000/api/v1/webhooks/carriers \
   node --env-file-if-exists=.env carrier-mock/server.js
 ```
 
-The client uses a common email/password login. Admins see all orders and can create, edit, reassign, and delete eligible orders, manage sellers, and update order statuses. Sellers see only assigned orders and can access their shipment and tracking details. Order forms validate required fields and dates and show loading, retry, and empty states.
+The client uses a common email/password login. Admins see all orders and can create, edit, reassign, and delete eligible orders, manage sellers, and update order statuses. Sellers see only assigned orders and can edit their pending orders until a shipping label is generated. Order forms validate required fields and dates and show loading, retry, and empty states.
 
 Then update the password in `DATABASE_URL` in `.env` to the same value and restart the API.
 
@@ -133,11 +155,11 @@ All API routes use the `/api/v1` prefix. JSON errors have a consistent shape:
 | `POST` | `/api/v1/orders` | Create an order; Admins provide `sellerId`, Sellers are assigned automatically |
 | `GET` | `/api/v1/orders/:id` | Get one order |
 | `PATCH` | `/api/v1/orders/:id/status` | Apply a valid order-status transition (`Pending`, `In Transit`, `Delivered`, `Cancelled`) |
-| `PUT` | `/api/v1/orders/:id` | Admin-only edit of an eligible pending order |
+| `PUT` | `/api/v1/orders/:id` | Edit a pending order before label generation as an Admin or the assigned seller |
 | `PATCH` | `/api/v1/orders/:id/seller` | Admin-only assignment to an active seller |
 | `DELETE` | `/api/v1/orders/:id` | Admin-only deletion of an eligible pending order |
 
-Every order route requires a valid role JWT. Sellers receive only their own orders and can create orders assigned automatically to their account; Admins can view all orders and create orders for active sellers. Sellers cannot edit, reassign, or delete orders. Sellers can generate a label and manifest for an owned order, then record pickup and delivery milestones; carrier webhooks can also update tracking. Admins can manage order status. Order details, assignment, and deletion are limited to pending orders without a selected carrier rate. `page` defaults to `1`; `pageSize` defaults to `10` and is limited to `100`. The list response includes order records and page totals:
+Every order route requires a valid role JWT. Sellers receive only their own orders and can create orders assigned automatically to their account; Admins can view all orders and create orders for active sellers. Admins and assigned sellers can edit pending order details until the carrier label is saved. Changes to origin, destination, package count, or weight clear the selected quote so it can be recalculated. A saved label blocks further details edits and remains available in shipment fulfilment. Sellers can generate a label and manifest for an owned order, then record pickup and delivery milestones; carrier webhooks can also update tracking. Admins can manage order status. Reassignment and deletion remain Admin actions and require a pending order without a selected carrier rate. `page` defaults to `1`; `pageSize` defaults to `10` and is limited to `100`. The list response includes order records and page totals:
 
 ```json
 {
@@ -167,7 +189,8 @@ Valid order statuses are `Pending`, `In Transit`, `Delivered`, and `Cancelled`; 
 | Method | Path | Description |
 | --- | --- | --- |
 | `POST` | `/api/v1/auth/register` | Create a seller and linked login account |
-| `POST` | `/api/v1/auth/login` | Exchange Admin or seller credentials for a role JWT |
+| `POST` | `/api/v1/auth/login` | Exchange encrypted credentials for an access token or seller password-change token |
+| `POST` | `/api/v1/auth/password/change` | Replace a temporary seller password |
 | `GET` | `/api/v1/auth/me` | Return the authenticated account and role |
 | `POST` | `/api/v1/orders/:id/rates` | Compare carrier rates for package dimensions |
 | `POST` | `/api/v1/orders/:id/rate` | Select a currently available rate |
@@ -177,7 +200,13 @@ Valid order statuses are `Pending`, `In Transit`, `Delivered`, and `Cancelled`; 
 | `PATCH` | `/api/v1/orders/:id/shipment/status` | Manually record pickup and delivery milestones |
 | `POST` | `/api/v1/webhooks/carriers/:carrierCode` | Receive an HMAC-signed carrier tracking event |
 
-The Admin account is bootstrapped from `ADMIN_EMAIL` and `ADMIN_PASSWORD`. Admins create linked seller accounts from the Admin dashboard. The legacy registration endpoint accepts `name`, `email`, `password` (8–128 characters), and optional `address`; it creates both a PostgreSQL seller and a linked MongoDB seller user. Login returns `{ "user": ..., "token": ... }`; the common UI stores the JWT in session storage and shows the dashboard matching the account role. Sellers can create orders for their own accounts. Orders created before seller ownership was introduced are not automatically assigned to a seller and remain inaccessible through seller-scoped APIs until reconciled by an administrator.
+The Admin account is bootstrapped from `ADMIN_EMAIL` and `ADMIN_PASSWORD`. Admins create linked seller accounts with a temporary password from the Admin dashboard. The legacy registration endpoint accepts `name`, `email`, `password` (8–128 characters), and optional `address`. It creates both a PostgreSQL seller and a linked MongoDB seller user. New sellers must replace the temporary password on first sign-in. Admins can issue a replacement temporary password through the seller update API, which requires the seller to set a new password again. Existing sellers can continue using their current passwords until an Admin issues a temporary one.
+
+An Admin or a seller who has completed setup receives `{ "user": ..., "token": ... }` on login. The UI stores that access token in session storage and opens the role dashboard. A seller with a temporary password receives `{ "user": ..., "passwordChangeToken": ... }` on login or registration. The 15-minute token only authorizes password setup. Sellers enter and confirm a new passphrase of at least 15 characters and sign in again after saving. Sellers can create orders for their own accounts. Orders without seller ownership remain inaccessible through seller-scoped APIs until assigned by an administrator.
+
+The web page includes the login public key, so submitting the form makes a single request to `POST /api/v1/auth/login`. API clients can obtain the Base64-encoded SPKI public key from the `X-ShipHub-Login-Key` header on `HEAD /` and reuse it until the API instance restarts. Generate `sentAt` as the current Unix timestamp in milliseconds and encrypt the UTF-16LE password with RSA-OAEP using SHA-256 and the UTF-8 encoding of `JSON.stringify([sentAt, email])` as the label. Send `{ "email": "...", "sentAt": 0, "encryptedPassword": "..." }` with the actual timestamp and the ciphertext in standard Base64. Encrypt again on each attempt. The API rejects timestamps more than two minutes old or more than 30 seconds ahead and rejects reused ciphertext. Serve the UI and API over HTTPS outside localhost. Reload the page after an API restart to pick up its new key.
+
+For password setup, send the password-change token as the bearer token to `POST /api/v1/auth/password/change`. Use the same RSA-OAEP password encoding with labels `JSON.stringify([token, "new-password"])` and `JSON.stringify([token, "confirm-password"])` for the `encryptedPassword` and `encryptedConfirmation` fields respectively. HTTP 204 means the new password is saved and the temporary credentials have been invalidated.
 
 Rate and rate-selection requests take dimensions in centimeters, each greater than `0` and at most `300`:
 
@@ -193,16 +222,13 @@ Rate and rate-selection requests take dimensions in centimeters, each greater th
 
 Rate selection includes the returned `rateId` and the same dimensions. Labels are idempotent per order: repeating a label request returns the existing shipment. The mock carrier is reachable locally at `http://localhost:4010`; it requires `X-Api-Key: <CARRIER_MOCK_API_KEY>` for its API. To simulate a tracking event after label creation, POST to `/events` with `carrierCode`, the returned `trackingNumber`, and an `eventType` such as `PICKED_UP`, `IN_TRANSIT`, `OUT_FOR_DELIVERY`, or `DELIVERED`. Delivery is asynchronous and retries temporary failures with backoff. The ShipHub webhook verifies `X-Carrier-Signature` over the exact request body, rejects invalid transitions, and ignores duplicate event IDs.
 
-Manual end-to-end seller and carrier check:
+For the manual seller and carrier check, sign in as Admin in the web app. Read the token from the browser's Session Storage entry `shiphub.accessToken`. After creating the seller, sign in with the temporary password, set a new password, and sign in again to read the seller's access token from the same entry.
 
 ```sh
 export API=http://localhost:4000
 export CARRIER=http://localhost:4010
 export CARRIER_MOCK_API_KEY='the-value-from-.env'
-curl -sS "$API/api/v1/auth/login" \
-  -H 'Content-Type: application/json' \
-  -d '{"email":"the-ADMIN_EMAIL-from-.env","password":"the-ADMIN_PASSWORD-from-.env"}'
-export ADMIN_JWT='paste-the-returned-admin-token-here'
+export ADMIN_JWT='paste-the-admin-token-here'
 
 # Create a seller login as Admin; copy its id into SELLER_ID.
 curl -sS "$API/api/v1/sellers" \
@@ -211,11 +237,7 @@ curl -sS "$API/api/v1/sellers" \
   -d '{"name":"Test Seller","email":"seller@example.com","password":"replace-with-a-test-password"}'
 export SELLER_ID='paste-the-returned-seller-id-here'
 
-# Sign in after registration; copy the token into SELLER_TOKEN.
-curl -sS "$API/api/v1/auth/login" \
-  -H 'Content-Type: application/json' \
-  -d '{"email":"seller@example.com","password":"replace-with-a-test-password"}'
-export SELLER_TOKEN='paste-the-returned-token-here'
+export SELLER_TOKEN='paste-the-seller-token-here'
 
 # Admin creates and assigns the order. Copy its id into ORDER_ID.
 curl -sS "$API/api/v1/orders" \
@@ -406,6 +428,8 @@ Iteration 8's structured logs, Prometheus metrics, Jaeger traces, readiness chec
 The React/Vite app starts in `client/src/main.tsx`; `App.tsx` handles seller session state, order listing, and order details. REST request functions live in `client/src/api/`; seller sign-in and fulfilment UI components live in `client/src/components/`; shared order types are in `client/src/types/order.ts`, and styles are in `client/src/App.css` and `client/src/index.css`.
 
 Run the frontend on its own with `npm ci --prefix client` and `npm run dev --prefix client`. The Vite proxy uses `API_PROXY_TARGET` from `client/.env` when set; otherwise it uses the API `PORT` from the workspace `.env` (default `4000`). `VITE_API_BASE_URL` is only needed when the browser must call a different public API origin. The API's `CLIENT_ORIGIN` must allow the frontend origin for cross-origin requests. Admins create and deactivate seller accounts from the Sellers tab; the common login redirects each role into the same application shell with role-appropriate controls.
+
+Vite adds the login key when serving the page in development. Point `API_PROXY_TARGET` and any `VITE_API_BASE_URL` at the same API instance. For the production build, the Express app adds the key when it serves the page.
 
 ## Quality checks and tests
 

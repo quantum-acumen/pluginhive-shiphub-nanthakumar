@@ -23,6 +23,10 @@ export async function authenticateAdmin(
   return auth
 }
 
+export function adminActor(auth) {
+  return auth?.viaApiKey ? 'admin-api-key' : auth?.userId
+}
+
 export function createAdminAuth(authService, userAdminApiKey) {
   return asyncHandler(async (request, _response, next) => {
     request.auth = await authenticateAdmin(
