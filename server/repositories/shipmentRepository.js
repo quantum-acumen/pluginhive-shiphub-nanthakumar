@@ -1,15 +1,16 @@
 import { Shipment } from '../models/Shipment.js'
+import { dashboardEvent, withDashboardEvent } from '../db/dashboardEvents.js'
 
 export const shipmentRepository = {
   findByOrder: (orderId) => Shipment.findOne({ orderId }).lean(),
   findByTrackingNumber: (trackingNumber) =>
     Shipment.findOne({ trackingNumber }).lean(),
-  create: (shipment) => Shipment.create(shipment),
+  create: (shipment) => Shipment.create({ ...shipment, ...dashboardEvent('ShipmentLabelCreated'), dashboardRevision: 1 }),
   createIfMissingForOrder: async (shipment) => {
     try {
       const result = await Shipment.findOneAndUpdate(
         { orderId: shipment.orderId },
-        { $setOnInsert: shipment },
+        { $setOnInsert: { ...shipment, ...dashboardEvent('ShipmentLabelCreated'), dashboardRevision: 1 } },
         {
           upsert: true,
           new: true,
@@ -31,33 +32,36 @@ export const shipmentRepository = {
   markManifested: (id, manifestReference, manifestCreatedAt, event) =>
     Shipment.findOneAndUpdate(
       { _id: id, status: 'LabelCreated', manifestReference: { $exists: false } },
-      {
+      withDashboardEvent('ShipmentStatusChanged', {
         $set: {
           status: 'Manifested',
           manifestReference,
           manifestCreatedAt,
         },
         $push: { events: event },
-      },
+      }),
       { new: true, runValidators: true },
     ).lean(),
   applyEvent: async (id, allowedStatuses, event) => {
+    const newerStatusEvent = { occurredAt: { $gt: event.occurredAt }, eventType: { $ne: 'MANIFESTED' } }
     const shipment = await Shipment.findOneAndUpdate(
       {
         _id: id,
         status: { $in: allowedStatuses },
         'events.eventId': { $ne: event.eventId },
+        events: { $not: { $elemMatch: newerStatusEvent } },
       },
-      {
+      withDashboardEvent('ShipmentStatusChanged', {
         $set: { status: event.status },
         $push: { events: event },
-      },
+      }),
       { new: true, runValidators: true },
     ).lean()
     if (shipment) return { shipment, duplicate: false }
 
     const existing = await Shipment.findById(id).lean()
-    if (existing?.events.some((item) => item.eventId === event.eventId)) {
+    if (existing?.events.some((item) => item.eventId === event.eventId ||
+      (item.eventType !== 'MANIFESTED' && item.occurredAt > event.occurredAt))) {
       return { shipment: existing, duplicate: true }
     }
     return null

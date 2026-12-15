@@ -1,6 +1,11 @@
 import { randomUUID } from 'node:crypto'
 import mongoose from 'mongoose'
 import request from 'supertest'
+import { setTimeout as wait } from 'node:timers/promises'
+import { Order } from '../../models/Order.js'
+import { OrderStatusView } from '../../models/OrderStatusView.js'
+import { applyDashboardEvent, startDashboardProjection } from '../../services/dashboardProjection.js'
+import { HttpError } from '../../errors.js'
 import { createApp } from '../../app.js'
 import * as orderService from '../../services/orderService.js'
 import { createPostgresPool, initializePostgres } from '../../db/postgres.js'
@@ -70,6 +75,108 @@ integration('database integration boundaries (dedicated test databases only)', (
       sellerId,
     })
     expect(await orderRepository.findById(created.order.id, randomUUID())).toBeNull()
+  })
+
+  test('serves seller-scoped dashboard rows from the view and applies only newer events', async () => {
+    const sellerId = randomUUID()
+    const otherSellerId = randomUUID()
+    const app = createApp({
+      orderService, referenceService: {}, userService: {}, rateService: {}, shipmentService: {},
+      authService: {
+        async authenticate(header) {
+          if (!header) throw new HttpError(401, 'UNAUTHORIZED', 'A valid bearer token is required.')
+          if (header === 'Bearer admin') return { role: 'admin' }
+          return { role: 'seller', sellerId: header === 'Bearer owner' ? sellerId : otherSellerId }
+        },
+      },
+    })
+    const api = request(app)
+    const list = (token = 'owner', path = '/dashboard/orders') => api.get(path).set('Authorization', `Bearer ${token}`)
+    const create = (customerName) => orderRepository.create({
+      sellerId, customerName, origin: 'Austin', destination: 'Dallas', packageCount: 1, weightKg: 1,
+      shipmentDate: new Date('2026-12-10'), estimatedDelivery: new Date('2026-12-12'),
+    })
+    const order = await create('Projected customer')
+    const initial = order.toObject()
+    expect(initial.dashboardEvent).toBe('OrderCreated')
+    expect((await list().expect(200)).body.data).toEqual([])
+    await api.get('/dashboard/orders').expect(401)
+    await list('admin').expect(403)
+    await applyDashboardEvent('order', initial)
+
+    const trackingNumber = `TRK-${randomUUID()}`
+    const shipment = (await shipmentRepository.create({
+      orderId: order._id, sellerId, carrierCode: 'swiftship', carrierName: 'SwiftShip',
+      serviceName: 'Express', rateId: 'RATE-0123456789abcdef', price: 20, currency: 'USD',
+      trackingNumber, labelReference: 'LBL-DAY38-TEST', status: 'LabelCreated',
+    })).toObject()
+    await applyDashboardEvent('shipment', shipment)
+    const occurredAt = new Date()
+    const event = { eventId: randomUUID(), eventType: 'IN_TRANSIT', status: 'InTransit', occurredAt }
+    const { shipment: updated } = await shipmentRepository.applyEvent(shipment._id, ['LabelCreated'], event)
+    const updatedOrder = await orderRepository.updateStatus(order._id, 'In Transit', sellerId, 'Pending')
+    const late = await shipmentRepository.applyEvent(shipment._id, ['InTransit'], {
+      eventId: randomUUID(), eventType: 'EXCEPTION', status: 'Exception',
+      occurredAt: new Date(occurredAt.getTime() - 5000),
+    })
+    expect(late).toMatchObject({ duplicate: true, shipment: { status: 'InTransit' } })
+    expect((await list().expect(200)).body.data[0]).toMatchObject({ orderStatus: 'Pending', shipmentStatus: 'LabelCreated' })
+
+    await applyDashboardEvent('shipment', updated)
+    await applyDashboardEvent('order', updatedOrder)
+    await applyDashboardEvent('order', initial)
+    await applyDashboardEvent('shipment', shipment)
+    await applyDashboardEvent('shipment', updated)
+    const response = await list('owner', '/api/v1/dashboard/orders?customerName=projected&pageSize=1').expect(200)
+    expect(response.body).toMatchObject({
+      data: [{ id: order.id, orderStatus: 'In Transit', shipmentStatus: 'InTransit', carrierName: 'SwiftShip', trackingNumber }],
+      pagination: { totalRecords: 1 },
+    })
+    expect((await list('other', `/dashboard/orders?sellerId=${sellerId}`).expect(200)).body.data).toEqual([])
+
+    const transferred = await create('Transferred customer')
+    await applyDashboardEvent('order', transferred.toObject())
+    const reassigned = await orderRepository.assignSeller(transferred.id, otherSellerId)
+    expect((await list('owner', '/dashboard/orders?customerName=transferred').expect(200)).body.data).toEqual([])
+    await applyDashboardEvent('order', reassigned)
+    expect((await list('other').expect(200)).body.data).toMatchObject([{ id: transferred.id }])
+
+    const deleted = await orderRepository.deleteById(transferred.id)
+    await applyDashboardEvent('order', deleted)
+    await applyDashboardEvent('order', reassigned)
+    expect((await list('other').expect(200)).body.data).toEqual([])
+    expect(await orderRepository.findById(transferred.id)).toBeNull()
+  })
+
+  test('backfills existing orders from MongoDB with the projection worker', async () => {
+    const sellerId = randomUUID()
+    const order = await Order.create({
+      sellerId, customerName: 'Existing order', origin: 'Austin', destination: 'Dallas',
+      packageCount: 1, weightKg: 1, shipmentDate: new Date('2026-12-10'), estimatedDelivery: new Date('2026-12-12'),
+    })
+    const stop = startDashboardProjection({ pollMs: 10 })
+    try {
+      for (let i = 0; i < 100; i += 1) {
+        if ((await Order.findById(order._id).lean())?.dashboardPending === false) break
+        await wait(10)
+      }
+      expect(await OrderStatusView.findById(order._id).lean()).toMatchObject({
+        sellerId, orderRevision: 0, orderStatus: 'Pending',
+      })
+      expect((await Order.findById(order._id).lean()).dashboardPending).toBe(false)
+      await OrderStatusView.updateOne({ _id: order._id }, {
+        $set: { minimumOrderRevision: 1, ownershipHoldAt: new Date(Date.now() - 60_000) },
+      })
+      for (let i = 0; i < 100; i += 1) {
+        if ((await OrderStatusView.findById(order._id).lean())?.orderRevision === 1) break
+        await wait(10)
+      }
+      const recovered = await OrderStatusView.findById(order._id).lean()
+      expect(recovered).toMatchObject({ sellerId, orderRevision: 1 })
+      expect(recovered.ownershipHoldAt).toBeUndefined()
+    } finally {
+      await stop()
+    }
   })
 
   test('persists shipment events once and rejects invalid status transitions', async () => {
@@ -198,7 +305,7 @@ integration('database integration boundaries (dedicated test databases only)', (
     const swiftShip = carriers.find(({ code }) => code === 'swiftship')
     const parcelPost = carriers.find(({ code }) => code === 'parcelpost')
     const newCarrier = await references.createCarrier({
-      name: 'New Carrier Portal Entry',
+      name: `New Carrier Portal Entry ${randomUUID()}`,
       code: `portal_${randomUUID().slice(0, 8)}`,
       trackingUrlTemplate: 'https://carrier.example/track/{trackingNumber}',
     })

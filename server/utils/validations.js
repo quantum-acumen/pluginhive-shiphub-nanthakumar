@@ -228,3 +228,31 @@ export function validateFields(input, kind, partial = false) {
   }
   return output
 }
+
+export function parseOrderListQuery(query) {
+  const page = query.page === undefined ? 1 : Number(query.page)
+  const pageSize = query.pageSize === undefined ? 10 : Number(query.pageSize)
+  let customerName = ''
+  if (!Number.isInteger(page) || page < 1) {
+    throw new HttpError(400, 'INVALID_PAGINATION', 'page must be a positive integer.')
+  }
+  if (!Number.isInteger(pageSize) || pageSize < 1 || pageSize > 100) {
+    throw new HttpError(
+      400,
+      'INVALID_PAGINATION',
+      'pageSize must be an integer between 1 and 100.',
+    )
+  }
+  if (query.customerName !== undefined) {
+    if (typeof query.customerName !== 'string' || query.customerName.length > 120) {
+      throw new HttpError(
+        400,
+        'INVALID_SEARCH',
+        'customerName search must be a string of at most 120 characters.',
+      )
+    }
+    customerName = query.customerName.trim()
+  }
+
+  return { page, pageSize, customerName }
+}

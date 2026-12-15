@@ -1,6 +1,11 @@
 const counters = new Map()
 const gauges = new Map()
 const histograms = new Map()
+let oldestProjectionEvent = null
+
+export function setOldestProjectionEvent(occurredAt) {
+  oldestProjectionEvent = occurredAt
+}
 
 const histogramBuckets = [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30]
 
@@ -67,7 +72,12 @@ function escapeHelp(value) {
 }
 
 export function renderMetrics() {
-  const lines = []
+  const projectionLag = oldestProjectionEvent === null ? 0 : Math.max(0, (Date.now() - oldestProjectionEvent) / 1000)
+  const lines = [
+    '# HELP shiphub_projection_lag_seconds Age of the oldest pending order dashboard change in seconds.',
+    '# TYPE shiphub_projection_lag_seconds gauge',
+    `shiphub_projection_lag_seconds ${projectionLag}`,
+  ]
   const counterHelp = {
     shiphub_order_creations_total: 'Orders successfully created.',
     shiphub_tracking_events_accepted_total: 'Carrier tracking events accepted into SQS.',

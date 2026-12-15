@@ -139,6 +139,7 @@ export function loadConfig(env = process.env) {
       : null,
     redisUrl: env.REDIS_URL?.trim() || null,
     trackingVisibilityTimeoutSeconds: integer(env, 'TRACKING_VISIBILITY_TIMEOUT_SECONDS', 60, { maximum: 43200 }),
+    projectionDelayMs: integer(env, 'PROJECTION_DELAY_MS', 0, { minimum: 0, maximum: 60000 }),
     carrierTimeoutMs: integer(env, 'CARRIER_TIMEOUT_MS', 3000, {
       maximum: 120000,
     }),

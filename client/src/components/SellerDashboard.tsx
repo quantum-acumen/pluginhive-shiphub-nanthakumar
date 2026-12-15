@@ -6,6 +6,7 @@ import {
   assignOrder,
   createOrder as createOrderRequest,
   deleteOrder,
+  getDashboardOrders,
   getOrder,
   getOrders,
   updateOrderStatus as updateOrderStatusRequest,
@@ -15,7 +16,7 @@ import type { Seller } from '../api/references'
 import { ApiError } from '../api/request'
 import { useAuth } from '../auth/AuthContext'
 import { ORDER_STATUSES } from '../types/order'
-import type { CreateOrderInput, OrderStatus, ShippingOrder } from '../types/order'
+import type { CreateOrderInput, OrderListRow, OrderStatus, ShippingOrder } from '../types/order'
 import internetIcon from '../assets/internet.png'
 import noInternetIcon from '../assets/no-internet.png'
 import settingsIcon from '../assets/setting.png'
@@ -92,6 +93,7 @@ const liveConnectionWaitMs = 500
 const searchDebounceMs = 150
 const shipmentRefreshDebounceMs = 120
 const shipmentRefreshMaxWaitMs = 400
+const dashboardPollMs = 3000
 const labelEditMessage = 'This order cannot be edited because the shipping label has already been generated.'
 
 function keepKnownLabel(current: ShippingOrder | null, updated: ShippingOrder): ShippingOrder {
@@ -104,7 +106,7 @@ export default function SellerDashboard() {
   const { user, role, getAccessToken, logout } = useAuth()
   const isAdmin = role === 'admin'
   const userId = user?.id
-  const [orders, setOrders] = useState<ShippingOrder[]>([])
+  const [orders, setOrders] = useState<OrderListRow[]>([])
   const [sellers, setSellers] = useState<Seller[]>([])
   const [sellersLoading, setSellersLoading] = useState(isAdmin)
   const [sellersReload, setSellersReload] = useState(0)
@@ -197,7 +199,8 @@ export default function SellerDashboard() {
   useEffect(() => {
     if (!orderReadsReady) return
     let active = true
-    getOrders(page, 10, customerSearch, ordersReload)
+    const resultRequest = isAdmin ? getOrders(page, 10, customerSearch, ordersReload) : getDashboardOrders(page, 10, customerSearch)
+    resultRequest
       .then((result) => {
         if (active) {
           const resultIds = new Set(result.data.map((order) => order.id))
@@ -237,7 +240,20 @@ export default function SellerDashboard() {
     return () => {
       active = false
     }
-  }, [customerSearch, orderReadsReady, ordersReload, page])
+  }, [customerSearch, isAdmin, orderReadsReady, ordersReload, page])
+
+  useEffect(() => {
+    if (isAdmin || activeSection !== 'orders' || selectedId) return
+    const refresh = () => {
+      if (document.visibilityState === 'visible') setOrdersReload((value) => value + 1)
+    }
+    const id = window.setInterval(refresh, dashboardPollMs)
+    document.addEventListener('visibilitychange', refresh)
+    return () => {
+      window.clearInterval(id)
+      document.removeEventListener('visibilitychange', refresh)
+    }
+  }, [activeSection, isAdmin, selectedId])
 
   useEffect(() => {
     if (!orderReadsReady || !selectedId) return
@@ -343,11 +359,12 @@ export default function SellerDashboard() {
 
   const applyOrderUpdate = useCallback((updated: ShippingOrder) => {
     setSelectedOrder((current) => current?.id === updated.id ? keepKnownLabel(current, updated) : current)
+    if (!isAdmin) return
     setOrders((current) => {
       const index = current.findIndex((order) => order.id === updated.id)
-      return index < 0 ? current : current.with(index, keepKnownLabel(current[index], updated))
+      return index < 0 ? current : current.with(index, updated)
     })
-  }, [])
+  }, [isAdmin])
 
   const markLabelGenerated = useCallback((orderId: string) => {
     setSelectedOrder((current) => current?.id === orderId && !current.shippingLabelGenerated
@@ -1024,7 +1041,7 @@ export default function SellerDashboard() {
               </div>
             )}
             {!loading && !error && orders.length > 0 && (
-              <OrderTable orders={orders} onOpen={openOrder} />
+              <OrderTable orders={orders} showShipment={!isAdmin} onOpen={openOrder} />
             )}
             {!loading && pagination.totalPages > 1 && (
               <div className="pagination">

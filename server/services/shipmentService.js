@@ -287,7 +287,7 @@ export function createShipmentService({
         )
       }
 
-      const nextOrderStatus = orderStatusForShipment(input.status)
+      const nextOrderStatus = orderStatusForShipment(result.shipment.status)
       const updatedOrder = nextOrderStatus
         ? await orderService.updateOrderStatus(
             order.id,

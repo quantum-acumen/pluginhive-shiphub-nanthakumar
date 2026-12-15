@@ -1,8 +1,11 @@
 import mongoose from 'mongoose'
 import { randomUUID } from 'node:crypto'
+import { dashboardEventFields } from '../db/dashboardEvents.js'
 
 const orderSchema = new mongoose.Schema(
   {
+    ...dashboardEventFields,
+    dashboardDeleted: Boolean,
     orderNumber: {
       type: String,
       required: true,
@@ -60,5 +63,7 @@ orderSchema.index(
 )
 orderSchema.index({ createdAt: -1 })
 orderSchema.index({ status: 1, shipmentDate: 1 })
+
+orderSchema.index({ dashboardPending: 1, dashboardChangedAt: 1, _id: 1 })
 
 export const Order = mongoose.model('Order', orderSchema)

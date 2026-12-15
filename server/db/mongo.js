@@ -1,4 +1,5 @@
 import mongoose from 'mongoose'
+import { OrderStatusView } from '../models/OrderStatusView.js'
 import { Order } from '../models/Order.js'
 import { User } from '../models/users.js'
 import { Shipment } from '../models/Shipment.js'
@@ -6,7 +7,7 @@ import { Shipment } from '../models/Shipment.js'
 export async function connectMongo(uri, serverSelectionTimeoutMS = 5000) {
   if (!uri) throw new Error('MONGODB_URI is required.')
   await mongoose.connect(uri, { serverSelectionTimeoutMS })
-  await Promise.all([Order.init(), User.init(), Shipment.init()])
+  await Promise.all([Order.init(), User.init(), Shipment.init(), OrderStatusView.init()])
 }
 
 export async function disconnectMongo() {

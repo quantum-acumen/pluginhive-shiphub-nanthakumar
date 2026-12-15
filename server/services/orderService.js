@@ -4,7 +4,7 @@ import { logger } from '../logger.js'
 import { recordOrderCreated } from '../../observability/metrics.js'
 import { HttpError, notFound } from '../errors.js'
 import { orderRepository } from '../repositories/orderRepository.js'
-import { validateIdempotencyKey, validateOrderInput, validateOrderStatusInput } from '../utils/validations.js';
+import { parseOrderListQuery, validateIdempotencyKey, validateOrderInput, validateOrderStatusInput } from '../utils/validations.js';
 import { legacyNumericSellerIdPattern, sellerIdPattern } from '../utils/regex.js';
 import { replayResult, requestHash, toOrderResponse } from '../utils/commons.js';
 
@@ -18,29 +18,7 @@ function labelEditConflict() {
 
 
 export async function listOrders(query, repository = orderRepository, sellerId) {
-  const page = query.page === undefined ? 1 : Number(query.page)
-  const pageSize = query.pageSize === undefined ? 10 : Number(query.pageSize)
-  let customerName = ''
-  if (!Number.isInteger(page) || page < 1) {
-    throw new HttpError(400, 'INVALID_PAGINATION', 'page must be a positive integer.')
-  }
-  if (!Number.isInteger(pageSize) || pageSize < 1 || pageSize > 100) {
-    throw new HttpError(
-      400,
-      'INVALID_PAGINATION',
-      'pageSize must be an integer between 1 and 100.',
-    )
-  }
-  if (query.customerName !== undefined) {
-    if (typeof query.customerName !== 'string' || query.customerName.length > 120) {
-      throw new HttpError(
-        400,
-        'INVALID_SEARCH',
-        'customerName search must be a string of at most 120 characters.',
-      )
-    }
-    customerName = query.customerName.trim()
-  }
+  const { page, pageSize, customerName } = parseOrderListQuery(query)
 
   const { orders, totalRecords } = await repository.listPage(
     (page - 1) * pageSize,

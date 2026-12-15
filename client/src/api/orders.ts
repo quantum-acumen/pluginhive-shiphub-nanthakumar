@@ -1,6 +1,7 @@
 import type {
   CreateOrderInput,
   CarrierRate,
+  OrderListRow,
   OrderStatus,
   PackageDimensions,
   ShippingShipment,
@@ -19,14 +20,23 @@ const ORDER_FIELDS = `
   }
 `
 
-export interface OrderPage {
-  data: ShippingOrder[]
+export interface OrderPage<T = ShippingOrder> {
+  data: T[]
   pagination: {
     page: number
     pageSize: number
     totalRecords: number
     totalPages: number
   }
+}
+
+export async function getDashboardOrders(page: number, pageSize: number, customerName: string): Promise<OrderPage<OrderListRow>> {
+  const query = new URLSearchParams({ page: String(page), pageSize: String(pageSize) })
+  if (customerName.trim()) query.set('customerName', customerName.trim())
+  const result = await read<OrderPage<Omit<OrderListRow, 'status'> & { orderStatus: OrderStatus }>>(
+    `/api/v1/dashboard/orders?${query}`,
+  )
+  return { ...result, data: result.data.map(({ orderStatus, ...row }) => ({ ...row, status: orderStatus })) }
 }
 
 export function getOrders(

@@ -4,6 +4,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { errorHandler } from './middleware/errorHandler.js'
 import { HttpError } from './errors.js'
+import { listDashboardOrders } from './services/dashboardService.js'
 import { createOrdersRouter } from './routes/orders.js'
 import { createSellersRouter } from './routes/sellers.js'
 import { createCarriersRouter } from './routes/carriers.js'
@@ -114,6 +115,11 @@ export function createApp({
   )
 
   const authenticate = createSellerAuth(authService)
+  app.get(['/dashboard/orders', '/api/v1/dashboard/orders'], authenticate, async (request, response) => {
+    const { role, sellerId } = request.auth
+    if (role !== 'seller' || !sellerId) throw new HttpError(403, 'FORBIDDEN', 'Seller access is required.')
+    response.set('Cache-Control', 'private, no-store').json(await listDashboardOrders(request.query, sellerId))
+  })
   app.use('/api/v1/auth', createAuthRouter(authService, loginCredentials))
   app.use(
     '/api/v1/orders',

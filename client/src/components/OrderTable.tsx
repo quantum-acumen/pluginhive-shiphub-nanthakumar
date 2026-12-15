@@ -1,13 +1,14 @@
 import { memo } from 'react'
-import type { ShippingOrder } from '../types/order'
+import type { OrderListRow } from '../types/order'
 import { formatOrderDate } from '../utils/formatOrderDate'
 
 interface OrderTableProps {
-  orders: ShippingOrder[]
+  orders: OrderListRow[]
+  showShipment?: boolean
   onOpen: (id: string) => void
 }
 
-export default memo(function OrderTable({ orders, onOpen }: OrderTableProps) {
+export default memo(function OrderTable({ orders, showShipment, onOpen }: OrderTableProps) {
   return (
     <div className="table-card">
       <div className="table-scroll">
@@ -20,6 +21,7 @@ export default memo(function OrderTable({ orders, onOpen }: OrderTableProps) {
               <th>Ship date</th>
               <th>Delivery</th>
               <th>Status</th>
+              {showShipment && <><th>Shipment</th><th>Carrier</th><th>Tracking number</th></>}
             </tr>
           </thead>
           <tbody>
@@ -50,6 +52,13 @@ export default memo(function OrderTable({ orders, onOpen }: OrderTableProps) {
                     {order.status}
                   </span>
                 </td>
+                {showShipment && (
+                  <>
+                    <td>{order.shipmentStatus?.replace(/([a-z])([A-Z])/g, '$1 $2') ?? '—'}</td>
+                    <td>{order.carrierName ?? '—'}</td>
+                    <td>{order.trackingNumber ?? '—'}</td>
+                  </>
+                )}
               </tr>
             ))}
           </tbody>

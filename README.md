@@ -2,6 +2,28 @@
 
 ShipHub is a React/Vite seller and admin portal backed by a versioned Node.js API. Orders and user accounts are stored in MongoDB; seller and carrier reference data is stored in PostgreSQL. Admins and sellers use the same email/password login and receive role-specific JWT access. Sellers can only access assigned orders; admins can manage orders and seller accounts. A mock carrier runs alongside the API in Docker Compose for rate quotes, labels, and signed tracking webhooks.
 
+## Order-status dashboard and CQRS
+
+The seller dashboard reads the indexed MongoDB `order_status_view` through `GET /dashboard/orders` (also `GET /api/v1/dashboard/orders`). The endpoint requires a seller access token, supports `page`, `pageSize`, and `customerName`, and scopes results to the signed-in seller. The read model contains the order and shipment statuses, carrier, tracking number, and the fields displayed in the order list.
+
+The Order Service records pending dashboard events in the same MongoDB writes as order and shipment changes. A background projection applies the latest pending snapshot for each document, including `OrderCreated` and `ShipmentStatusChanged`. Order and shipment revisions prevent duplicate or older snapshots from overriding newer fields. Existing orders are backfilled on startup, and pending writes survive an API restart.
+
+CQRS is useful when reads need a different shape or scale from writes, and the application can tolerate brief staleness. Event sourcing stores the complete event history as the source of truth and reconstructs state by replaying it. ShipHub keeps orders and shipments as authoritative documents. Its tracking log records carrier events for auditing and deduplication. The dashboard projection can coalesce intermediate updates.
+
+### Observe projection lag locally
+
+1. Create an order, generate its label and manifest, and wait for `GET /dashboard/orders` to show `Manifested`.
+2. Restart the Order API with `PROJECTION_DELAY_MS=5000`. For Docker Compose, run `PROJECTION_DELAY_MS=5000 docker compose up -d --no-deps api`.
+3. Mark the shipment picked up using the UI or `PATCH /api/v1/orders/:id/shipment/status` with `{"status":"PickedUp"}`. Immediately query the dashboard with the seller token and scrape `/metrics` twice during the delay.
+
+   ```sh
+   curl -s -H "Authorization: Bearer $SELLER_TOKEN" http://localhost:4000/dashboard/orders
+   curl -s http://localhost:4000/metrics | grep '^shiphub_projection_lag_seconds '
+   ```
+
+4. Restart with `PROJECTION_DELAY_MS=0` to remove the artificial delay. After projection, the dashboard shows `PickedUp` and the lag gauge returns to `0`.
+5. In Jaeger, look for `dashboard.projection.apply` under `order-service`. The span includes the event type, source revision, and measured lag. The lag gauge reports the age in seconds of the oldest pending change observed by the worker.
+
 ## Requirements
 
 - Node.js 20.19 or newer
