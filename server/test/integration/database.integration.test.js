@@ -77,6 +77,51 @@ integration('database integration boundaries (dedicated test databases only)', (
     expect(await orderRepository.findById(created.order.id, randomUUID())).toBeNull()
   })
 
+  test('filters shipments and validates ranked search hits against current order ownership', async () => {
+    const sellerId = randomUUID()
+    const otherSellerId = randomUUID()
+    const create = (owner) => orderRepository.create({
+      sellerId: owner, customerName: 'Rina Chen', productName: 'Compass', origin: 'Austin',
+      destination: 'Dallas', packageCount: 1, weightKg: 1,
+      shipmentDate: new Date('2026-12-10'), estimatedDelivery: new Date('2026-12-12'),
+    })
+    const own = await create(sellerId)
+    const foreign = await create(otherSellerId)
+    const transferred = await create(sellerId)
+    const deleted = await create(sellerId)
+    await orderRepository.assignSeller(transferred.id, otherSellerId)
+    await orderRepository.deleteById(deleted.id)
+    const trackingNumber = `TRK-${randomUUID()}`
+    await shipmentRepository.create({
+      orderId: own._id, sellerId, carrierCode: 'swiftship', carrierName: 'SwiftShip',
+      serviceName: 'Ground', rateId: 'RATE-DAY39', price: 8, currency: 'USD',
+      trackingNumber, labelReference: 'LBL-DAY39', status: 'LabelCreated',
+    })
+    const indexedScopes = []
+    const app = createApp({
+      orderService, referenceService: {}, userService: {}, rateService: {}, shipmentService: {},
+      authService: { authenticate: async () => ({ role: 'seller', sellerId }) },
+      searchIndex: {
+        async search(text, owner) {
+          indexedScopes.push([text, owner])
+          return [foreign.id, transferred.id, deleted.id, own.id]
+        },
+      },
+    })
+    const filters = `carrier=SwiftShip&trackingNumber=${trackingNumber}&status=Pending&dateFrom=2026-12-10&dateTo=2026-12-10`
+    const filtered = await request(app).get(`/api/v1/orders/search/orders?${filters}`).expect(200)
+    const ranked = await request(app).get(`/search/orders?q=compas&sellerId=${otherSellerId}`).expect(200)
+    const combined = await request(app).get(`/api/v1/search/orders?q=compas&${filters}`).expect(200)
+    await request(app).get('/search/orders?dateTo=2026-02-30').expect(400)
+    for (const response of [filtered, ranked, combined]) {
+      expect(response.body).toMatchObject({
+        data: [{ id: own.id, productName: 'Compass' }],
+        pagination: { totalRecords: 1 },
+      })
+    }
+    expect(indexedScopes).toEqual([['compas', sellerId], ['compas', sellerId]])
+  })
+
   test('serves seller-scoped dashboard rows from the view and applies only newer events', async () => {
     const sellerId = randomUUID()
     const otherSellerId = randomUUID()

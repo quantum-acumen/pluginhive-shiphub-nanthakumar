@@ -92,6 +92,7 @@ async function main() {
   while (!stopping) {
     let batch
     try {
+      // Tracking Step 03 -> Long-poll SQS for queued carrier and shipment document events.
       batch = await sqs.send(new ReceiveMessageCommand({
         QueueUrl: queueUrl,
         MaxNumberOfMessages: 10,
@@ -115,6 +116,7 @@ async function main() {
           const { context } = await import('@opentelemetry/api')
           await context.with(parent, () => startSpan('tracking.process', () => processor.process(envelope), { 'messaging.system': 'aws.sqs', 'messaging.operation': 'process' }))
         } else await startSpan('tracking.process', () => processor.process(envelope), { 'messaging.system': 'aws.sqs', 'messaging.operation': 'process' })
+        // Tracking Step 08 -> Acknowledge the message after processing succeeds. Unacknowledged work can be delivered again.
         await sqs.send(new DeleteMessageCommand({ QueueUrl: queueUrl, ReceiptHandle: message.ReceiptHandle }))
       } catch (error) {
         logger.error('Tracking message processing failed', {

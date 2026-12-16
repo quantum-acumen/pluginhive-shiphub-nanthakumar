@@ -9,7 +9,7 @@ function requireAdmin(request) {
   }
 }
 
-export function createOrderController(service, referenceService, userService) {
+export function createOrderController(service, referenceService, userService, searchIndex) {
   return {
     list: asyncHandler(async (request, response) => {
       response.json(
@@ -44,6 +44,7 @@ export function createOrderController(service, referenceService, userService) {
         ),
       )
     }),
+    // Order Step 07B -> POST /api/v1/orders authorizes the seller or validates the Admin's assigned seller here.
     create: asyncHandler(async (request, response) => {
       const { sellerId, ...input } = request.body ?? {}
       let orderSellerId
@@ -86,6 +87,7 @@ export function createOrderController(service, referenceService, userService) {
       }
       const result = await service.createOrder(
         input,
+        // Order Step 08B -> Pass the optional REST header to the same service used by the GraphQL mutation.
         request.get('Idempotency-Key'),
         undefined,
         orderSellerId,
@@ -94,6 +96,7 @@ export function createOrderController(service, referenceService, userService) {
         logger.info('Admin created order', { actor: request.auth.userId, orderId: result.order.id, sellerId: orderSellerId })
       }
       response
+        // Order Step 16A.REST -> Return 201 for a new order or 200 for a replay, with the replay flag in the header.
         .status(result.replayed ? 200 : 201)
         .set('Idempotency-Replayed', String(result.replayed))
         .json(result.order)
@@ -126,6 +129,10 @@ export function createOrderController(service, referenceService, userService) {
       await service.deleteOrder(request.params.id)
       logger.info('Admin deleted order', { actor: request.auth.userId, orderId: request.params.id })
       response.status(204).end()
+    }),
+    searchOrders: asyncHandler(async (request, response) => {
+      const result = await service.searchOrders(request.query, request.auth, { searchIndex })
+      response.set('Cache-Control', 'private, no-store').json(result)
     }),
   }
 }

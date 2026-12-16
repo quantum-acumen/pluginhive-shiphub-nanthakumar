@@ -7,6 +7,7 @@ export function createTrackingQueue({ queueUrl, region, client } = {}) {
   const sqs = client ?? new SQSClient({ region })
   const send = async (message) => {
       const traceContext = injectTrace({})
+      // Tracking Step 02A -> Publish the envelope with its queue timestamp and trace context. Document events share this sender.
       const result = await sqs.send(new SendMessageCommand({
         QueueUrl: queueUrl,
         MessageBody: JSON.stringify({

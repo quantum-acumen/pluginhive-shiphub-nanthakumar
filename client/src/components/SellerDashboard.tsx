@@ -9,6 +9,7 @@ import {
   getDashboardOrders,
   getOrder,
   getOrders,
+  searchOrders as fetchOrderSearch,
   updateOrderStatus as updateOrderStatusRequest,
 } from '../api/orders'
 import { getSellers } from '../api/references'
@@ -103,6 +104,7 @@ function keepKnownLabel(current: ShippingOrder | null, updated: ShippingOrder): 
 }
 
 export default function SellerDashboard() {
+  // AuthContext -> Supply the signed-in identity and role used to display seller or Admin controls.
   const { user, role, getAccessToken, logout } = useAuth()
   const isAdmin = role === 'admin'
   const userId = user?.id
@@ -139,7 +141,7 @@ export default function SellerDashboard() {
   const [adminActionLoading, setAdminActionLoading] = useState(false)
   const [editOrderOpen, setEditOrderOpen] = useState(false)
   const [searchText, setSearchText] = useState('')
-  const [customerSearch, setCustomerSearch] = useState('')
+  const [orderSearch, setOrderSearch] = useState('')
   const [form, setForm] = useState<CreateOrderInput>(emptyOrderForm)
   const searchTimer = useRef<number | undefined>(undefined)
   const pendingCreatedOrders = useRef(new Map<string, ShippingOrder>())
@@ -199,18 +201,17 @@ export default function SellerDashboard() {
   useEffect(() => {
     if (!orderReadsReady) return
     let active = true
-    const resultRequest = isAdmin ? getOrders(page, 10, customerSearch, ordersReload) : getDashboardOrders(page, 10, customerSearch)
+    const resultRequest = orderSearch
+      ? fetchOrderSearch(orderSearch, page, 10)
+      : isAdmin ? getOrders(page, 10, '', ordersReload) : getDashboardOrders(page, 10)
     resultRequest
       .then((result) => {
         if (active) {
           const resultIds = new Set(result.data.map((order) => order.id))
-          const normalizedSearch = customerSearch.toLowerCase()
           const newOrders =
-            page === 1
+            page === 1 && !orderSearch
               ? [...pendingCreatedOrders.current.values()].filter(
-                  (order) =>
-                    !resultIds.has(order.id) &&
-                    (!normalizedSearch || order.customerName.toLowerCase().includes(normalizedSearch)),
+                  (order) => !resultIds.has(order.id),
                 )
               : []
           for (const order of result.data) {
@@ -240,7 +241,7 @@ export default function SellerDashboard() {
     return () => {
       active = false
     }
-  }, [customerSearch, isAdmin, orderReadsReady, ordersReload, page])
+  }, [orderSearch, isAdmin, orderReadsReady, ordersReload, page])
 
   useEffect(() => {
     if (isAdmin || activeSection !== 'orders' || selectedId) return
@@ -322,6 +323,7 @@ export default function SellerDashboard() {
     })
     socket.on('disconnect', handleOffline)
     socket.on('connect_error', handleOffline)
+    // Tracking Step 06B.1 -> Refresh the dashboard or selected order when its shipment notification arrives.
     socket.on('shipment:status', (event: { orderId?: string }) => {
       if (event.orderId) changedOrderIds.add(event.orderId)
       const now = performance.now()
@@ -373,6 +375,7 @@ export default function SellerDashboard() {
 
   const canEditOrder = selectedOrder?.status === 'Pending' && !selectedOrder.shippingLabelGenerated
 
+  // Order Update Step 05 -> Merge the saved order into the dashboard and close the editor.
   const finishOrderEdit = useCallback((updated: ShippingOrder) => {
     applyOrderUpdate(updated)
     setEditOrderOpen(false)
@@ -419,10 +422,12 @@ export default function SellerDashboard() {
 
   const changeOrderStatus = async (status: OrderStatus) => {
     if (!selectedOrder || status === selectedOrder.status) return
+    // Cancellation Step 01 -> Ask the Admin to confirm before submitting GraphQL updateOrderStatus.
     if (status === 'Cancelled' && !window.confirm(`Cancel order ${selectedOrder.orderNumber}?`)) return
     setAdminActionLoading(true)
     setDetailError(null)
     try {
+      // Cancellation Step 05 -> Apply the status returned by the mutation or show its error in the detail view.
       const updated = await updateOrderStatusRequest(selectedOrder.id, status)
       applyOrderUpdate(updated)
     } catch (cause) {
@@ -446,34 +451,30 @@ export default function SellerDashboard() {
     submissionKey.current = null
   }
 
-  const searchOrders = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault()
-    const nextSearch = searchText.trim()
+  function applySearch(text: string) {
     window.clearTimeout(searchTimer.current)
-    if (nextSearch === customerSearch && page === 1) return
-    searchTimer.current = window.setTimeout(() => {
-      setError(null)
-      setLoading(true)
-      setCustomerSearch(nextSearch)
-      setPage(1)
-    }, searchDebounceMs)
-  }
-
-  const clearCustomerSearch = () => {
-    window.clearTimeout(searchTimer.current)
-    if (!customerSearch && page === 1) {
-      setSearchText('')
-      return
-    }
-    setSearchText('')
+    const query = text.trim()
+    if (query === orderSearch && page === 1) return
     setError(null)
     setLoading(true)
-    setCustomerSearch('')
+    setOrderSearch(query)
     setPage(1)
   }
 
+  function updateSearchText(text: string) {
+    setSearchText(text)
+    window.clearTimeout(searchTimer.current)
+    if (!text.trim()) {
+      applySearch('')
+      return
+    }
+    searchTimer.current = window.setTimeout(() => applySearch(text), searchDebounceMs)
+  }
+
+  // Order Step 01 -> Submitting the create form runs this handler. The submit button is disabled while createLoading is true.
   const submitOrder = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
+    // Order Step 02 -> Report field errors locally and require an active seller selection for an Admin submission.
     const validationErrors = validateOrderForm(form)
     setFormErrors(validationErrors)
     if (isAdmin && !assignedSellerId) {
@@ -486,17 +487,17 @@ export default function SellerDashboard() {
     setCreateError(null)
 
     try {
+      // Order Step 03 -> Generate one UUID for this submission and retain it for a manual retry while the draft stays mounted.
       submissionKey.current ??= crypto.randomUUID()
+      // Order Step 04A -> Pass the UUID and validated draft to the GraphQL client.
       const order = await createOrderRequest(
-        form,
+        { ...form, productName: form.productName?.trim() || undefined },
         submissionKey.current,
         isAdmin ? assignedSellerId : undefined,
       )
-      const matchesSearch =
-        !customerSearch ||
-        order.customerName.toLowerCase().includes(customerSearch.toLowerCase())
-      if (matchesSearch) {
-        pendingCreatedOrders.current.set(order.id, order)
+      // Order Step 16A.3 -> Track the returned ID while the dashboard catches up and show the new order in the unfiltered list.
+      pendingCreatedOrders.current.set(order.id, order)
+      if (!orderSearch) {
         setOrders((current) =>
           [order, ...current.filter((item) => item.id !== order.id)].slice(0, 10),
         )
@@ -516,12 +517,14 @@ export default function SellerDashboard() {
         setError(null)
       }
       setCreateOpen(false)
+      // Order Step 16A.4 -> Reset the successful draft and release its key for the next order.
       setForm(emptyOrderForm())
       submissionKey.current = null
 
       toast.success(`Order ${order.orderNumber} created successfully.`);
 
     } catch (cause: unknown) {
+      // Order Failure -> Display validation or request errors. An unchanged draft retains its key even if the response was lost.
       if (cause instanceof ApiError && cause.details) {
         setFormErrors(fieldErrorsFrom(cause.details))
       }
@@ -776,29 +779,32 @@ export default function SellerDashboard() {
               </div>
               <div className="order-count">
                 <strong>{pagination.totalRecords}</strong>
-                <span>{customerSearch ? 'matching orders' : 'total orders'}</span>
+                <span>{orderSearch ? 'matching orders' : 'total orders'}</span>
               </div>
             </div>
             <div className="orders-toolbar">
-              <form className="order-search" role="search" onSubmit={searchOrders}>
-                <label htmlFor="customer-search">Search by customer</label>
+              <form className="order-search" role="search" onSubmit={(event) => {
+                event.preventDefault()
+                applySearch(searchText)
+              }}>
+                <label htmlFor="customer-search">Search by customer or product</label>
                 <div className="search-controls">
                   <input
                     id="customer-search"
                     type="search"
                     maxLength={120}
-                    placeholder="Enter customer name"
+                    placeholder="Enter customer or product name"
                     value={searchText}
-                    onChange={(event) => setSearchText(event.target.value)}
+                    onChange={(event) => updateSearchText(event.target.value)}
                   />
                   <button className="secondary-button" type="submit">
                     Search
                   </button>
-                  {customerSearch && (
+                  {searchText && (
                     <button
                       className="secondary-button"
                       type="button"
-                      onClick={clearCustomerSearch}
+                      onClick={() => updateSearchText('')}
                     >
                       Clear
                     </button>
@@ -893,6 +899,15 @@ export default function SellerDashboard() {
                       }
                     />
                     {formErrors.customerName && <span className="field-error" id="customer-name-error">{formErrors.customerName}</span>}
+                  </label>
+                  <label htmlFor="order-product-name">
+                    Product name (optional)
+                    <input
+                      id="order-product-name"
+                      maxLength={120}
+                      value={form.productName ?? ''}
+                      onChange={(event) => updateForm({ productName: event.target.value })}
+                    />
                   </label>
                   <label htmlFor="order-origin">
                     Origin
@@ -1024,10 +1039,10 @@ export default function SellerDashboard() {
             )}
             {!loading && !error && orders.length === 0 && (
               <div className="message">
-                {customerSearch
-                  ? `No orders found for "${customerSearch}".`
+                {orderSearch
+                  ? `No orders found for "${orderSearch}".`
                   : 'No shipping orders yet.'}
-                {!customerSearch &&
+                {!orderSearch &&
                   isAdmin &&
                   activeSellers.length > 0 && (
                   <button
@@ -1041,7 +1056,7 @@ export default function SellerDashboard() {
               </div>
             )}
             {!loading && !error && orders.length > 0 && (
-              <OrderTable orders={orders} showShipment={!isAdmin} onOpen={openOrder} />
+              <OrderTable orders={orders} showShipment={!isAdmin && !orderSearch} showProduct={Boolean(orderSearch)} onOpen={openOrder} />
             )}
             {!loading && pagination.totalPages > 1 && (
               <div className="pagination">

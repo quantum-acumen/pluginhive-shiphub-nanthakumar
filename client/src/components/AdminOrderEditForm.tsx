@@ -52,6 +52,7 @@ function AdminOrderEditForm({
     setSaving(true)
     setError(null)
     try {
+      // Order Update Step 01 -> Submit the edited draft and hand the server's saved order back to the dashboard.
       onUpdated(await updateOrder(order.id, form))
     } catch (cause) {
       if (cause instanceof ApiError && cause.code === 'ORDER_LABEL_ALREADY_GENERATED') {

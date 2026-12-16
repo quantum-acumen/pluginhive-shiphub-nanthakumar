@@ -77,6 +77,7 @@ export function createCarrierClient({
       return result.rates
     },
     async getRateForCarrier(shipment, carrierCode) {
+      // Rate Comparison Step 06A -> Send the carrier-specific quote request to the configured carrier API.
       const result = await post('/rates', { ...shipment, carrierCode })
       if (!Array.isArray(result?.rates) || !Array.isArray(result?.unavailableCarriers ?? [])) {
         throw new HttpError(502, 'INVALID_CARRIER_RESPONSE', 'Carrier service returned an invalid rate list.')
@@ -87,6 +88,7 @@ export function createCarrierClient({
       return result.rates.find((rate) => rate.carrierCode === carrierCode) ?? null
     },
     async createLabel(shipment) {
+      // Label Generation Step 05.1 -> Request the carrier label before saving its tracking number locally.
       const result = await post('/labels', shipment)
       if (
         typeof result?.trackingNumber !== 'string' ||

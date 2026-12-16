@@ -4,11 +4,12 @@ import { formatOrderDate } from '../utils/formatOrderDate'
 
 interface OrderTableProps {
   orders: OrderListRow[]
+  showProduct?: boolean
   showShipment?: boolean
   onOpen: (id: string) => void
 }
 
-export default memo(function OrderTable({ orders, showShipment, onOpen }: OrderTableProps) {
+export default memo(function OrderTable({ orders, showShipment, showProduct, onOpen }: OrderTableProps) {
   return (
     <div className="table-card">
       <div className="table-scroll">
@@ -17,6 +18,7 @@ export default memo(function OrderTable({ orders, showShipment, onOpen }: OrderT
             <tr>
               <th>Order</th>
               <th>Customer</th>
+              {showProduct && <th>Product</th>}
               <th>Route</th>
               <th>Ship date</th>
               <th>Delivery</th>
@@ -44,6 +46,7 @@ export default memo(function OrderTable({ orders, showShipment, onOpen }: OrderT
                   </a>
                 </td>
                 <td>{order.customerName}</td>
+                {showProduct && <td>{order.productName ?? '—'}</td>}
                 <td>{order.origin} <span className="inline-arrow">→</span> {order.destination}</td>
                 <td>{formatOrderDate(order.shipmentDate)}</td>
                 <td>{formatOrderDate(order.estimatedDelivery)}</td>

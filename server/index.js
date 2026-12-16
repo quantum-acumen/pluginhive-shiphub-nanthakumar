@@ -22,6 +22,8 @@ import { createTrackingClient } from './services/trackingClient.js'
 import { attachSocketServer, emitShipmentStatus } from './realtime.js'
 import { startTracing, stopTracing } from '../observability/tracing.js'
 import { startDashboardProjection } from './services/dashboardProjection.js'
+import { createOrderSearchIndex } from './services/orderSearchIndex.js'
+import { startOrderSearchProjection } from './services/orderSearchProjection.js'
 import { createRateCache } from './services/rateCache.js'
 import mongoose from 'mongoose'
 
@@ -112,8 +114,10 @@ export async function startServer() {
     baseUrl: config.trackingServiceInternalUrl,
     internalSecret: config.internalEventSecret,
   })
+  const searchIndex = config.openSearchUrl ? createOrderSearchIndex({ url: config.openSearchUrl }) : null
   const app = createApp({
     orderService,
+    searchIndex,
     referenceService,
     userService,
     authService,
@@ -168,8 +172,11 @@ export async function startServer() {
   )
 
   const stopDashboardProjection = startDashboardProjection({ delayMs: config.projectionDelayMs })
+  const stopSearchProjection = searchIndex
+    ? startOrderSearchProjection(searchIndex, { delayMs: config.searchIndexDelayMs })
+    : undefined
   const shutdown = async () => {
-    await stopDashboardProjection()
+    await Promise.all([stopDashboardProjection(), stopSearchProjection?.()])
     await Promise.all([
       new Promise((resolve) => io.close((error) => {
         if (error) logger.error('Failed to close the public API server cleanly:', error)

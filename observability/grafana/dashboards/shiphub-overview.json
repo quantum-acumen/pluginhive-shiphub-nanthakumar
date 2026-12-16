@@ -66,6 +66,22 @@
           "legendFormat": "{{queue}} / {{state}}"
         }
       ]
+    },
+    {
+      "id": 5,
+      "title": "Order search indexing lag",
+      "description": "Age of the oldest pending order event until it is searchable in OpenSearch.",
+      "type": "timeseries",
+      "gridPos": { "x": 0, "y": 16, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "shiphub-prometheus" },
+      "fieldConfig": { "defaults": { "unit": "s", "min": 0 }, "overrides": [] },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "shiphub_search_index_lag_seconds{job=\"order-service\"}",
+          "legendFormat": "Oldest pending order"
+        }
+      ]
     }
   ]
 }

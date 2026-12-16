@@ -10,14 +10,17 @@ export function createOrdersRouter({
   userService,
   authenticate,
   trackingClient,
+  searchIndex,
 }) {
   const router = Router()
   const controller = createOrderController(
     orderService,
     referenceService,
     userService,
+    searchIndex,
   )
   const shippingController = createShippingController(rateService, shipmentService, trackingClient)
+  // Order Step 05B -> Authenticate the alternative REST create route and all order and fulfilment routes below.
   router.use(authenticate)
   router.get('/', controller.list)
   router.post('/', controller.create)
@@ -32,6 +35,7 @@ export function createOrdersRouter({
   router.post('/:id/shipments/labels', shippingController.createLabel)
   router.post('/:id/shipments/manifest', shippingController.createManifest)
   router.patch('/:id/shipment/status', shippingController.markShipmentStatus)
+  router.get('/search/orders', controller.searchOrders)
   router.get('/:id', controller.get)
   return router
 }

@@ -21,6 +21,7 @@ export function attachSocketServer(server, { clientOrigin, authService }) {
 }
 
 export function emitShipmentStatus(io, payload) {
+  // Tracking Step 06B -> During the carrier callback, notify the seller and Admin rooms via Socket.IO.
   io.to(`seller:${payload.sellerId}`).emit('shipment:status', payload)
   io.to('admins').emit('shipment:status', payload)
 }

@@ -51,6 +51,7 @@ export function createInternalEventsApp({ internalEventSecret, publishShipmentUp
         return response.status(400).json({ error: { code: 'INVALID_EVENT', message: 'Carrier event is invalid.' } })
       }
       try {
+        // Tracking Step 05.1 -> Apply a validated event after checking the private callback secret.
         const result = await processCarrierEvent(event, carrierCode)
         const correlationId = request.get('X-Correlation-ID') ?? null
         const shipment = result.shipment

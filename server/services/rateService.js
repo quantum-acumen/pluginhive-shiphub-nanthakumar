@@ -50,6 +50,7 @@ export function createRateService({ orderService, carrierClient, cache, listPerm
   })]))
 
   async function permittedCodes(sellerId) {
+    // Rate Comparison Step 04 -> Read the seller's active carrier permissions from PostgreSQL.
     const permitted = await listPermittedCarriers(sellerId)
     if (!permitted.length) {
       throw new HttpError(409, 'NO_ACTIVE_CARRIERS', 'No active carriers are assigned to this seller. Contact an administrator to request access.')
@@ -65,6 +66,7 @@ export function createRateService({ orderService, carrierClient, cache, listPerm
     const key = rateCacheKey(shipment, sellerId, carriers)
     if (cache?.available) {
       try {
+        // Rate Comparison Step 05 -> Read the seller- and permission-scoped Redis quote. A cache failure falls through to carrier calls.
         const cached = await startSpan('rate-cache.lookup', async (span) => {
           const value = await cache.get(key)
           span.setAttribute('cache.hit', Boolean(value))
@@ -84,6 +86,7 @@ export function createRateService({ orderService, carrierClient, cache, listPerm
     }
     recordCacheResult('miss')
     logger.info('Rate shopping cache miss', { outcome: 'rate_cache_miss' })
+    // Rate Comparison Step 06 -> Query permitted carriers in parallel with circuit breakers, then recheck permissions before returning quotes.
     const results = await Promise.all(carriers.map(async (carrierCode) => {
       try {
         const rate = await breakers.get(carrierCode).execute(async () => {
@@ -107,6 +110,7 @@ export function createRateService({ orderService, carrierClient, cache, listPerm
       carrierCode,
       reason: error.code === 'CARRIER_CIRCUIT_OPEN' ? 'circuit_open' : 'unavailable',
     }))
+    // Rate Comparison Step 06.1 -> Return 503 on total carrier outage. Partial quotes can still be displayed.
     if (!rates.length && unavailableCarriers.length) {
       logger.error('All carrier rate services are unavailable', { outcome: 'all_carriers_unavailable', carrierCodes: unavailableCarriers.map(({ carrierCode }) => carrierCode) })
       throw new HttpError(503, 'ALL_CARRIERS_UNAVAILABLE', 'All carrier rate services are currently unavailable. Please try again shortly.', unavailableCarriers.map(({ carrierCode }) => `${carrierCode} is unavailable.`))
@@ -158,9 +162,11 @@ export function createRateService({ orderService, carrierClient, cache, listPerm
 
   return {
     async getRates(orderId, dimensions, sellerId) {
+      // Rate Comparison Step 03 -> Validate dimensions and load the Pending order under the request's seller scope.
       const { order, shipment } = await getOrderShipment(orderId, dimensions, sellerId)
       return authorizedRates(order, shipment)
     },
+    // Rate Selection Step 03 -> Validate the rate identifier and reconstruct the shipment using the persisted order.
     async selectRate(orderId, input, sellerId) {
       if (
         !input ||
@@ -175,6 +181,7 @@ export function createRateService({ orderService, carrierClient, cache, listPerm
         input.dimensions,
         sellerId,
       )
+      // Rate Selection Step 04 -> Recheck permitted quotes and reject a stale or unavailable rate ID.
       const rates = (await authorizedRates(order, shipment)).rates
       const selectedRate = rates.find((rate) => rate.rateId === input.rateId)
       if (!selectedRate) {

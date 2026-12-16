@@ -9,6 +9,7 @@ export function createTrackingProcessor({ database, documentStore, orderServiceI
     logger.info('Tracking event received', { ...context, outcome: 'received' })
     let started
     try {
+      // Tracking Step 04 -> Consult the PostgreSQL event ledger and skip events that already completed.
       started = await database.beginEvent(message)
     } catch (error) {
       logger.error('Could not record tracking event', { ...context, outcome: 'retry', error })
@@ -23,6 +24,7 @@ export function createTrackingProcessor({ database, documentStore, orderServiceI
       if (message.type === 'carrier.tracking-received') {
         const { carrierCode, event } = message.payload
         const traceContext = injectTrace({})
+        // Tracking Step 05 -> Forward the carrier event and trace context to the authenticated private Order Service callback.
         const response = await fetchImpl(new URL('/internal/events/carrier', orderServiceInternalUrl), {
           method: 'POST',
           headers: {
@@ -45,6 +47,7 @@ export function createTrackingProcessor({ database, documentStore, orderServiceI
         }
         const objectKey = `orders/${payload.orderId}/shipments/${payload.shipmentId}/${documentType}.json`
         const content = documentType === 'label' ? payload.label : payload.manifest
+        // Tracking Step 05B -> For label or manifest events, write JSON to the deterministic S3 key and index it in PostgreSQL.
         await documentStore.put(objectKey, content)
         await database.saveDocument({
           shipmentId: payload.shipmentId,
@@ -55,6 +58,7 @@ export function createTrackingProcessor({ database, documentStore, orderServiceI
           reference,
         })
       }
+      // Tracking Step 07 -> Record completion after the callback or document write succeeds.
       await database.finishEvent(message.eventId)
       if (webhookProcessingSeconds !== undefined) observeWebhookDuration(webhookProcessingSeconds)
       logger.info('Tracking event processed', { ...context, outcome: 'processed' })

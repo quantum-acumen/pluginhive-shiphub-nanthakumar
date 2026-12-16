@@ -8,6 +8,7 @@ export function createDocumentStore({ bucket, region, endpoint, forcePathStyle =
     ...(endpoint ? { endpoint, forcePathStyle } : {}),
   })
   return {
+    // Tracking Step 05B.1 -> Persist the label or manifest as JSON under its shipment-specific object key.
     async put(objectKey, value) {
       await s3.send(new PutObjectCommand({
         Bucket: bucket,
@@ -17,6 +18,7 @@ export function createDocumentStore({ bucket, region, endpoint, forcePathStyle =
         ServerSideEncryption: endpoint ? undefined : 'AES256',
       }))
     },
+    // Label Print Step 04.1 -> Grant temporary read access to the stored object.
     async signedUrl(objectKey) {
       return getSignedUrl(s3, new GetObjectCommand({ Bucket: bucket, Key: objectKey }), { expiresIn: signedUrlSeconds })
     },

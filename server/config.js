@@ -138,6 +138,8 @@ export function loadConfig(env = process.env) {
       ? url(env, 'TRACKING_SERVICE_INTERNAL_URL')
       : null,
     redisUrl: env.REDIS_URL?.trim() || null,
+    openSearchUrl: env.OPENSEARCH_URL?.trim() ? url(env, 'OPENSEARCH_URL') : null,
+    searchIndexDelayMs: integer(env, 'SEARCH_INDEX_DELAY_MS', 0, { minimum: 0, maximum: 60000 }),
     trackingVisibilityTimeoutSeconds: integer(env, 'TRACKING_VISIBILITY_TIMEOUT_SECONDS', 60, { maximum: 43200 }),
     projectionDelayMs: integer(env, 'PROJECTION_DELAY_MS', 0, { minimum: 0, maximum: 60000 }),
     carrierTimeoutMs: integer(env, 'CARRIER_TIMEOUT_MS', 3000, {

@@ -39,6 +39,7 @@ export function toOrderResponse(order) {
     id: String(order._id ?? order.id),
     orderNumber: order.orderNumber,
     customerName: order.customerName,
+    ...(order.productName ? { productName: order.productName } : {}),
     origin: order.origin,
     destination: order.destination,
     status: order.status,
@@ -61,6 +62,7 @@ export function toOrderResponse(order) {
 }
 
 export function replayResult(order, hash) {
+  // Order Step 12A -> A reused key with different create details raises IDEMPOTENCY_CONFLICT.
   if (order.requestHash !== hash) {
     throw new HttpError(
       409,
@@ -68,6 +70,7 @@ export function replayResult(order, hash) {
       'This idempotency key was already used with different order details.',
     )
   }
+  // Order Step 12B -> A match returns the current stored order. This path does not recheck ownership after reassignment.
   return { order: toOrderResponse(order), replayed: true }
 }
 
@@ -88,6 +91,7 @@ export function validateOrderId(id) {
 }
 
 export function orderStatusForShipment(shipmentStatus) {
+  // Delivery Step 03 -> Map the completed shipment to the Delivered order status.
   if (shipmentStatus === 'Delivered') return 'Delivered'
   if (shipmentStatus === 'Cancelled') return 'Cancelled'
   if (shipmentStatus === 'PickedUp' || shipmentStatus === 'InTransit' ||

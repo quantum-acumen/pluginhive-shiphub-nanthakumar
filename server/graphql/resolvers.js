@@ -117,9 +117,11 @@ export function createResolvers({
       }),
     },
     Mutation: {
+      // Order Step 07A -> Read the mutation argument idempotencyKey and resolve the authenticated user before creation.
       createOrder: (_source, { input, sellerId, idempotencyKey }, context) =>
         resolveSafely(async () => {
           const user = await requireUser(context)
+          // Order Step 08A -> Enforce seller ownership or Admin assignment and check the seller reference and account.
           const assignedSellerId = user.role === 'admin' ? sellerId : user.sellerId
           if (user.role !== 'admin' && sellerId && sellerId !== user.sellerId) {
             throw new HttpError(403, 'FORBIDDEN', 'Sellers can only create orders assigned to their own account.')
@@ -151,8 +153,10 @@ export function createResolvers({
           if (user.role === 'admin' && !result.replayed) {
             logger.info('Admin created order', { actor: user.userId, orderId: result.order.id, sellerId: assignedSellerId })
           }
+          // Order Step 16A.1 -> Return the created or replayed order to GraphQL for field selection.
           return result.order
         }),
+      // Order Update Step 03 -> Authenticate the editor and pass their seller scope into the update service.
       updateOrder: (_source, { id, input }, context) => resolveSafely(async () => {
         const user = await requireUser(context)
         return orderService.updateOrder(id, input, undefined, user.sellerId)
@@ -162,6 +166,7 @@ export function createResolvers({
           const user = await requireUser(context)
           if (status === 'Cancelled') {
             if (user.role !== 'admin') throw new HttpError(403, 'FORBIDDEN', 'Admin access is required.')
+            // Cancellation Step 02 -> Pass the authenticated Admin identity to the cancellation service for its audit record.
             return orderService.cancelOrder(id, user)
           }
           return orderService.updateOrderStatus(

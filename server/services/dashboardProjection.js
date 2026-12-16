@@ -13,7 +13,7 @@ const eventFields = 'dashboardRevision dashboardChangedAt dashboardEvent dashboa
 const batchSize = 50
 const abandonedHoldMs = 30_000
 const sources = {
-  order: { model: Order, fields: 'sellerId orderNumber customerName origin destination shipmentDate estimatedDelivery status dashboardDeleted' },
+  order: { model: Order, fields: 'sellerId orderNumber customerName productName origin destination shipmentDate estimatedDelivery status dashboardDeleted' },
   shipment: { model: Shipment, fields: 'orderId status carrierCode carrierName trackingNumber' },
 }
 
@@ -23,8 +23,13 @@ function changedAt(record) {
 
 function orderFields(record) {
   const { sellerId, orderNumber, customerName, origin, destination, shipmentDate, estimatedDelivery, status, createdAt } = record
-  if (record.dashboardDeleted) return { sellerId: null, deleted: true }
-  return { sellerId, deleted: false, orderNumber, customerName, origin, destination, shipmentDate, estimatedDelivery, orderStatus: status, createdAt }
+  const searchChange = { searchPending: true, searchChangedAt: changedAt(record) }
+  if (record.dashboardDeleted) return { ...searchChange, sellerId: null, productName: null, deleted: true }
+  return {
+    ...searchChange,
+    sellerId, deleted: false, orderNumber, customerName, productName: record.productName ?? null,
+    origin, destination, shipmentDate, estimatedDelivery, orderStatus: status, createdAt,
+  }
 }
 
 export async function applyDashboardEvent(source, record) {
@@ -39,6 +44,7 @@ export async function applyDashboardEvent(source, record) {
     trackingNumber: record.trackingNumber,
   }
   const patch = { ...fields, [versionField]: revision }
+  // Order Step 16B.1 -> Apply only a newer source revision so replaying an old dashboard change cannot overwrite newer state.
   const update = [{
     $replaceWith: {
       $cond: [
@@ -70,6 +76,7 @@ export async function applyDashboardEvent(source, record) {
   }
 
   const { model } = sources[source]
+  // Order Step 16B.2 -> Acknowledge only the projected source revision so changes during processing remain pending.
   const filter = { _id: record._id, ...pending, dashboardRevision: record.dashboardRevision ?? { $exists: false } }
   if (isOrder && record.dashboardDeleted) {
     await model.deleteOne(filter)
@@ -107,6 +114,7 @@ export function startDashboardProjection({ delayMs = 0, pollMs = 250 } = {}) {
       try {
         await recoverAbandonedOwnershipHolds()
         const batches = await Promise.all(Object.entries(sources).map(async ([source, { model, fields }]) => {
+          // Order Step 16B -> Independently poll pending order and shipment revisions, including orders awaiting backfill.
           const records = await model.find(pending)
             .select(`${eventFields} ${fields}`)
             .sort({ dashboardChangedAt: 1, _id: 1 })

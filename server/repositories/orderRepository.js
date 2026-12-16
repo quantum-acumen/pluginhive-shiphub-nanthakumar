@@ -1,10 +1,44 @@
+import { Types } from 'mongoose'
 import { Order } from '../models/Order.js'
 import { OrderStatusView } from '../models/OrderStatusView.js'
 import { Shipment } from '../models/Shipment.js'
-import {escapeRegex} from '../utils/regex.js'
+import { escapeRegex } from '../utils/regex.js'
 import { dashboardEvent, withDashboardEvent } from '../db/dashboardEvents.js'
 
 const liveOrder = { dashboardDeleted: { $ne: true } }
+const searchSort = { shipmentDate: -1, _id: -1 }
+
+export function orderSearchFilter({ customerName, sellerId, status, shipmentDate }) {
+  return {
+    ...liveOrder,
+    ...(customerName ? { customerName: { $regex: escapeRegex(customerName), $options: 'i' } } : {}),
+    ...(sellerId ? { sellerId } : {}),
+    ...(status ? { status } : {}),
+    ...(shipmentDate ? { shipmentDate } : {}),
+  }
+}
+
+export function shipmentSearchPipeline({ carrier, trackingNumber }, orderFilter) {
+  return [
+    { $match: {
+      ...(carrier ? { carrierCode: carrier } : {}),
+      ...(trackingNumber ? { trackingNumber } : {}),
+    } },
+    { $lookup: {
+      from: Order.collection.name,
+      localField: 'orderId',
+      foreignField: '_id',
+      pipeline: [
+        { $match: orderFilter },
+        { $unset: ['generatedLabel', 'requestHash', 'idempotencyKey'] },
+        { $set: { shippingLabelGenerated: true } },
+      ],
+      as: 'order',
+    } },
+    { $unwind: '$order' },
+    { $replaceWith: '$order' },
+  ]
+}
 
 function rateInputs(order) {
   const { origin, destination, packageCount, weightKg } = order
@@ -97,6 +131,7 @@ export const orderRepository = {
     })
       .select('+requestHash +idempotencyKey')
       .lean(),
+  // Order Step 14 -> One MongoDB insert stores the order and its pending OrderCreated projection revision. Creation uses no SQS publish.
   create: (order) => Order.create({ ...order, ...dashboardEvent('OrderCreated'), dashboardRevision: 1 }),
   updateDetails: (id, changes, sellerId, expectedOrder) =>
     Order.findOneAndUpdate(
@@ -172,4 +207,37 @@ export const orderRepository = {
       }),
       { returnDocument: 'after' },
     ).lean(),
+  searchOrders: async (query, page = 1, limit = 10, rankedIds) => {
+    const skip = (page - 1) * limit
+    const filter = orderSearchFilter(query)
+    const viaShipment = Boolean(query.carrier || query.trackingNumber)
+    let data
+    let totalRecords
+    if (rankedIds) {
+      filter._id = { $in: rankedIds.map((id) => new Types.ObjectId(id)) }
+      const matched = rankedIds.length === 0 ? [] : await (viaShipment
+        ? Shipment.aggregate(shipmentSearchPipeline(query, filter))
+        : Order.find(filter).lean())
+      const ordersById = new Map(matched.map((order) => [String(order._id), order]))
+      const ordered = rankedIds.map((id) => ordersById.get(id)).filter(Boolean)
+      data = ordered.slice(skip, skip + limit)
+      totalRecords = ordered.length
+    } else if (viaShipment) {
+      const [result] = await Shipment.aggregate([
+        ...shipmentSearchPipeline(query, filter),
+        { $facet: {
+          data: [{ $sort: searchSort }, { $skip: skip }, { $limit: limit }],
+          count: [{ $count: 'total' }],
+        } },
+      ])
+      data = result.data
+      totalRecords = result.count[0]?.total ?? 0
+    } else {
+      [data, totalRecords] = await Promise.all([
+        Order.find(filter).sort(searchSort).skip(skip).limit(limit).lean(),
+        Order.countDocuments(filter),
+      ])
+    }
+    return { data, pagination: { page, limit, totalRecords, totalPages: Math.ceil(totalRecords / limit) } }
+  },
 }

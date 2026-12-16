@@ -43,6 +43,7 @@ export const shipmentRepository = {
       { new: true, runValidators: true },
     ).lean(),
   applyEvent: async (id, allowedStatuses, event) => {
+    // Tracking Step 06.1 -> Guard the MongoDB transition against duplicate event IDs and older milestones.
     const newerStatusEvent = { occurredAt: { $gt: event.occurredAt }, eventType: { $ne: 'MANIFESTED' } }
     const shipment = await Shipment.findOneAndUpdate(
       {

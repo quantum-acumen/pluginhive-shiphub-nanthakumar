@@ -123,11 +123,13 @@ export function createGraphqlHandler({
         authorization,
         loaders: createLoaders(referenceService, userService),
         getUser: () => {
+          // Order Step 05A.1 -> Resolve the bearer token once per GraphQL request when a protected resolver asks for the user.
           userPromise ??= authService.authenticate(authorization)
           return userPromise
         },
       },
     })
+    // Order Step 16A.2 -> Send selected order fields or GraphQL execution errors back to the browser.
     response.json(result)
   }
 }
