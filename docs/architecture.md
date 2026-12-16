@@ -209,9 +209,8 @@ flowchart TD
     Submit --> Validate{"Ownership and order details valid?"}
     Validate -->|No| FormError(["Show fields or assignment to correct"])
     Validate -->|Yes| Key{"Idempotency key already used?"}
-    Key -->|Yes| Match{"Does the normalized create request match the stored hash?"}
-    Match -->|Yes| Existing(["Display existing order and current status"])
-    Match -->|No| Conflict(["Reject changed request with IDEMPOTENCY_CONFLICT"])
+    Key -->|Yes| Match["Compare the request with the stored hash"]
+    Match -->|Matching hash| Existing(["Display existing order and current status"])
     Key -->|No| Store[("Insert Pending order in MongoDB")]
     Store --> Saved{"Order saved?"}
     Saved -->|Yes| Pending(["Display new order as Pending"])
@@ -220,7 +219,7 @@ flowchart TD
     Concurrent -->|No| Failed(["Show save failure"])
 
     class Role,Choose,SellerError,AdminForm,SellerForm,Submit,FormError,Existing,Pending,Failed frontend
-    class Active,Validate,Key,Match,Conflict,Saved,Concurrent backend
+    class Active,Validate,Key,Match,Saved,Concurrent backend
     class Check,Store data
     classDef frontend fill:#dbeafe,stroke:#2563eb,color:#102a56
     classDef backend fill:#dcfce7,stroke:#15803d,color:#123923
