@@ -282,27 +282,40 @@ export function parseOrderSearchQuery(query) {
   if (status && !orderStatuses.has(status)) {
     throw new HttpError(400, 'INVALID_SEARCH', 'status must be Pending, In Transit, Delivered, or Cancelled.')
   }
-  const dateFrom = query.dateFrom
-  const dateTo = query.dateTo
-  if ((dateFrom !== undefined && !isValidDate(dateFrom)) ||
-      (dateTo !== undefined && !isValidDate(dateTo)) ||
-      (dateFrom && dateTo && dateFrom > dateTo)) {
-    throw new HttpError(400, 'INVALID_SEARCH', 'Use YYYY-MM-DD dates and a dateFrom on or before dateTo.')
+  function dateRange(fromField, toField) {
+    const from = query[fromField]
+    const to = query[toField]
+    if ((from !== undefined && !isValidDate(from)) || (to !== undefined && !isValidDate(to)) ||
+        (from && to && from > to)) {
+      throw new HttpError(400, 'INVALID_SEARCH', `Use YYYY-MM-DD dates and a ${fromField} on or before ${toField}.`)
+    }
+    const end = to ? new Date(to) : null
+    if (end) end.setUTCDate(end.getUTCDate() + 1)
+    return from || end ? { ...(from ? { $gte: new Date(from) } : {}), ...(end ? { $lt: end } : {}) } : undefined
   }
-  const end = dateTo ? new Date(dateTo) : null
-  if (end) end.setUTCDate(end.getUTCDate() + 1)
+  const shipmentStatus = optionalText('shipmentStatus', 20)
+  if (shipmentStatus && !['LabelCreated', 'Manifested', 'PickedUp', 'InTransit', 'OutForDelivery', 'Delivered', 'Exception', 'Cancelled'].includes(shipmentStatus)) {
+    throw new HttpError(400, 'INVALID_SEARCH', 'Select a valid shipment status.')
+  }
+  const sort = optionalText('sort', 20)
+  if (sort && !['shipmentNewest', 'shipmentOldest', 'createdNewest', 'createdOldest'].includes(sort)) {
+    throw new HttpError(400, 'INVALID_SEARCH', 'Select a valid order sort.')
+  }
   return {
     page,
     limit,
     status,
-    carrier: optionalText('carrier', 30)?.toLowerCase(),
+    shipmentStatus,
+    sort,
+    orderId: optionalText('orderId', 120),
+    carrier: optionalText('carrier', 40)?.toLowerCase(),
+    service: optionalText('service', 120),
     trackingNumber: optionalText('trackingNumber', 120),
     customerName: optionalText('customerName', 120),
+    productName: optionalText('productName', 120),
     text: optionalText('q', 120),
     sellerId: optionalText('sellerId', 64),
-    shipmentDate: dateFrom || end ? {
-      ...(dateFrom ? { $gte: new Date(dateFrom) } : {}),
-      ...(end ? { $lt: end } : {}),
-    } : undefined,
+    shipmentDate: dateRange('dateFrom', 'dateTo'),
+    createdAt: dateRange('createdFrom', 'createdTo'),
   }
 }

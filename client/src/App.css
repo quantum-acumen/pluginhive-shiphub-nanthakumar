@@ -417,7 +417,8 @@ td .carrier-options {
   max-width: 560px;
 }
 
-.order-search label {
+.order-search label,
+.order-status-filter label {
   color: #52617a;
   font-size: 12px;
   font-weight: 650;
@@ -429,7 +430,8 @@ td .carrier-options {
   gap: 8px;
 }
 
-.search-controls input {
+.search-controls input,
+.order-status-filter select {
   width: min(100%, 340px);
   min-width: 0;
   padding: 10px 11px;
@@ -441,7 +443,8 @@ td .carrier-options {
   font-size: 14px;
 }
 
-.search-controls input:focus {
+.search-controls input:focus,
+.order-status-filter select:focus {
   border-color: #6a8ce5;
   outline: 3px solid rgb(35 86 216 / 12%);
 }
@@ -622,6 +625,9 @@ td {
 }
 
 .back-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   margin: 0 0 25px;
   padding: 0;
   border: 0;
@@ -1073,4 +1079,61 @@ td {
     align-items: flex-start;
     flex-direction: column;
   }
+}
+
+.rate-edit-button {
+  display: inline-grid;
+  place-items: center;
+  padding: 0.4rem;
+}
+
+.rate-edit-button svg {
+  width: 1rem;
+  height: 1rem;
+}
+
+.rate-dialog {
+  box-sizing: border-box;
+  width: min(56rem, calc(100% - 2rem));
+  max-height: calc(100dvh - 2rem);
+  padding: 1.25rem;
+  border: 1px solid #d7e0eb;
+  border-radius: 1rem;
+  color: inherit;
+}
+
+.rate-dialog::backdrop {
+  background: rgb(15 23 42 / 55%);
+}
+
+.rate-dialog-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-bottom: 1rem;
+}
+
+.rate-dialog-header h2 {
+  margin: 0;
+}
+
+.rate-dialog .table-scroll {
+  margin-top: 1rem;
+}
+
+.rate-fieldset {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+
+.order-status-filter {
+  display: grid;
+  gap: 7px;
+}
+
+.order-status-filter select {
+  width: 100%;
 }

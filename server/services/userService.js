@@ -275,6 +275,7 @@ export function createUserService(repository = userRepository) {
         handleDuplicateEmail(error)
       }
     },
+    getSellerStatuses: (ids) => repository.findSellerStatuses(ids),
     async getSellerAccount(sellerId) {
       if (!isSupportedSellerId(sellerId)) {
         throw new HttpError(400, 'INVALID_SELLER_ID', 'Seller ID must be a UUID or positive integer.')

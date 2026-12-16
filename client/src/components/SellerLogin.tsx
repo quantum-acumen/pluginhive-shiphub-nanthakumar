@@ -2,7 +2,7 @@ import { useState } from 'react'
 import type { FormEvent } from 'react'
 import { useAuth } from '../auth/AuthContext'
 
-function SellerLogin() {
+function SellerLogin({ passwordReset = false }: { passwordReset?: boolean }) {
   const auth = useAuth()
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
@@ -33,6 +33,7 @@ function SellerLogin() {
           <span>ShipHub</span>
         </a>
         <p className="eyebrow">SHIPHUB LOGIN</p>
+        {passwordReset && <p className="message success" role="status">Password updated. Sign in with your new password.</p>}
         {notice?.successMessage && <p className="message success" role="status">{notice.successMessage}</p>}
         <form className="auth-form" onSubmit={submit}>
           <label htmlFor="seller-email">

@@ -3,6 +3,7 @@ import { carrierCodes } from '../constants/carrierCodes.js'
 import { HttpError } from '../errors.js'
 import { createCircuitBreaker } from './circuitBreaker.js'
 import { logger } from '../logger.js'
+import { applyRateConfiguration } from './rateConfigurationService.js'
 import { rateCacheKey } from './rateCache.js'
 import { recordCacheResult } from '../../observability/metrics.js'
 import { startSpan } from '../../observability/tracing.js'
@@ -42,7 +43,7 @@ function validateDimensions(input) {
   }
 }
 
-export function createRateService({ orderService, carrierClient, cache, listPermittedCarriers }) {
+export function createRateService({ orderService, carrierClient, cache, listPermittedCarriers, rateConfigurations }) {
   const breakers = new Map(carrierCodes.map((code) => [code, createCircuitBreaker({
     threshold: 3,
     resetAfterMs: 15000,
@@ -154,8 +155,13 @@ export function createRateService({ orderService, carrierClient, cache, listPerm
     const carriers = await permittedCodes(order.sellerId)
     const result = await rateShopping(shipment, order.sellerId, carriers)
     const current = await permittedCodes(order.sellerId)
+    // Rate Configuration Step 06 -> Apply current seller-scoped pricing to raw carrier quotes, including cache hits.
+    const configurations = rateConfigurations ? await rateConfigurations.applicable(order.sellerId, current) : []
+    const quotes = result.rates.filter(({ carrierCode }) => current.includes(carrierCode))
+      .map((carrierRate) => ({ carrierRateId: carrierRate.rateId, rate: applyRateConfiguration(carrierRate, configurations) }))
+      .sort((left, right) => left.rate.price - right.rate.price)
     return {
-      rates: result.rates.filter(({ carrierCode }) => current.includes(carrierCode)),
+      quotes,
       unavailableCarriers: result.unavailableCarriers.filter(({ carrierCode }) => current.includes(carrierCode)),
     }
   }
@@ -164,7 +170,8 @@ export function createRateService({ orderService, carrierClient, cache, listPerm
     async getRates(orderId, dimensions, sellerId) {
       // Rate Comparison Step 03 -> Validate dimensions and load the Pending order under the request's seller scope.
       const { order, shipment } = await getOrderShipment(orderId, dimensions, sellerId)
-      return authorizedRates(order, shipment)
+      const { quotes, unavailableCarriers } = await authorizedRates(order, shipment)
+      return { rates: quotes.map(({ rate }) => rate), unavailableCarriers }
     },
     // Rate Selection Step 03 -> Validate the rate identifier and reconstruct the shipment using the persisted order.
     async selectRate(orderId, input, sellerId) {
@@ -182,9 +189,9 @@ export function createRateService({ orderService, carrierClient, cache, listPerm
         sellerId,
       )
       // Rate Selection Step 04 -> Recheck permitted quotes and reject a stale or unavailable rate ID.
-      const rates = (await authorizedRates(order, shipment)).rates
-      const selectedRate = rates.find((rate) => rate.rateId === input.rateId)
-      if (!selectedRate) {
+      const { quotes } = await authorizedRates(order, shipment)
+      const selected = quotes.find(({ rate }) => rate.rateId === input.rateId)
+      if (!selected) {
         throw new HttpError(
           409,
           'RATE_UNAVAILABLE',
@@ -194,7 +201,8 @@ export function createRateService({ orderService, carrierClient, cache, listPerm
       return orderService.selectOrderRate(
         order.id,
         {
-          ...selectedRate,
+          ...selected.rate,
+          rateId: selected.carrierRateId,
           dimensions: shipment.dimensions,
           selectedAt: new Date().toISOString(),
         },

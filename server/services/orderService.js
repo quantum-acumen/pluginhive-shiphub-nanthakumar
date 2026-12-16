@@ -305,6 +305,7 @@ export async function searchOrders(query, auth, { repository = orderRepository, 
     throw new HttpError(403, 'FORBIDDEN', 'Order search requires an admin or seller account.')
   }
   const filters = parseOrderSearchQuery(query)
+  // Order Filter Step 03 -> Replace any seller filter with the authenticated seller scope.
   if (auth.role === 'seller') filters.sellerId = auth.sellerId
   let rankedIds
   if (filters.text) {
@@ -318,7 +319,10 @@ export async function searchOrders(query, auth, { repository = orderRepository, 
   }
   const { data, pagination } = await repository.searchOrders(filters, filters.page, filters.limit, rankedIds)
   return {
-    data: data.map(toOrderResponse),
+    data: data.map((order) => ({
+      ...toOrderResponse(order),
+      ...(order.shipmentStatus ? { shipmentStatus: order.shipmentStatus, carrierName: order.carrierName, trackingNumber: order.trackingNumber } : {}),
+    })),
     pagination,
   }
 }

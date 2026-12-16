@@ -1,3 +1,6 @@
+import { ReferencePagination } from './ReferencePagination'
+import { useReferencePage } from '../hooks/useReferencePage'
+import RateConfigurationDialog from './RateConfigurationDialog'
 import { useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
 import {
@@ -6,6 +9,7 @@ import {
   deleteSeller,
   getCarriers,
   getPermittedCarriers,
+  listCarrierPage,
   getSellers,
   updateCarrier,
   updateSeller,
@@ -300,8 +304,10 @@ function SellersPanel() {
 }
 
 function CarriersPanel() {
-  const [carriers, setCarriers] = useState<Carrier[]>([])
-  const [loading, setLoading] = useState(true)
+  const directory = useReferencePage(listCarrierPage)
+  const carriers = directory.result?.data ?? []
+  const { loading } = directory
+  const [rateCarrier, setRateCarrier] = useState<Carrier | null>(null)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [editingId, setEditingId] = useState<string | null>(null)
@@ -309,24 +315,6 @@ function CarriersPanel() {
     name: '', code: '', trackingUrlTemplate: '', contactEmail: '', phone: '',
   })
   const editingCarrier = carriers.find((carrier) => carrier.id === editingId)
-
-  useEffect(() => {
-    let active = true
-    getCarriers()
-      .then((carrierList) => {
-        if (active) setCarriers(carrierList)
-      })
-      .catch((cause: unknown) => {
-        if (active) setError(errorMessage(cause, 'Unable to load carriers.'))
-      })
-      .finally(() => {
-        if (active) setLoading(false)
-      })
-
-    return () => {
-      active = false
-    }
-  }, [])
 
   const resetForm = () => {
     setForm({ name: '', code: '', trackingUrlTemplate: '', contactEmail: '', phone: '' })
@@ -359,16 +347,9 @@ function CarriersPanel() {
 
     try {
       const { trackingUrlTemplate, ...details } = input
-      const savedCarrier = editingId
-        ? await updateCarrier(editingId, trackingUrlTemplate ? input : details)
-        : await createCarrier(input)
-      setCarriers((current) =>
-        editingId
-          ? current.map((carrier) =>
-              carrier.id === editingId ? savedCarrier : carrier,
-            )
-          : [savedCarrier, ...current],
-      )
+      if (editingId) await updateCarrier(editingId, trackingUrlTemplate ? input : details)
+      else await createCarrier(input)
+      directory.refresh()
       toast.success(editingId ? 'Carrier updated.' : 'Carrier added.')
       resetForm()
     } catch (cause: unknown) {
@@ -385,7 +366,7 @@ function CarriersPanel() {
     setError(null)
     try {
       const updated = await updateCarrier(carrier.id, { isActive: !carrier.isActive })
-      setCarriers((current) => current.map((item) => item.id === updated.id ? updated : item))
+      directory.refresh()
       toast.success(updated.isActive ? 'Carrier activated.' : 'Carrier deactivated.')
     } catch (cause: unknown) {
       setError(errorMessage(cause, 'Unable to update carrier status.'))
@@ -396,6 +377,7 @@ function CarriersPanel() {
 
   return (
     <div className="reference-layout">
+      {rateCarrier && <RateConfigurationDialog carrier={rateCarrier} onClose={() => setRateCarrier(null)} />}
       <form className="create-form" onSubmit={submitCarrier}>
         <h2>{editingId ? 'Edit carrier' : 'Add a carrier'}</h2>
         <div className="form-grid">
@@ -484,8 +466,9 @@ function CarriersPanel() {
 
       <div>
         <h2 className="reference-list-heading">Carriers</h2>
-        {loading && <p className="message">Loading carriers…</p>}
-        {!loading && !error && carriers.length === 0 && (
+        {directory.error && <p className="message error" role="alert">{directory.error}</p>}
+        {loading && <p className="message" role="status">Loading carriers…</p>}
+        {!loading && !directory.error && carriers.length === 0 && (
           <p className="message">No carriers added yet.</p>
         )}
         {!loading && carriers.length > 0 && (
@@ -515,7 +498,20 @@ function CarriersPanel() {
                       </td>
                       <td>{carrier.phone || '—'}</td>
                       <td>{carrier.carrierCode}</td>
-                      <td>{carrier.hasRateIntegration ? 'Configured' : 'Unconfigured'}</td>
+                      <td>
+                        {carrier.hasRateIntegration ? (
+                          <div className="reference-actions">
+                            <span>{carrier.serviceName ?? 'Configured'}</span>
+                            <button type="button" className="secondary-button rate-edit-button"
+                              aria-label={`Edit rate configuration for ${carrier.name}`} aria-haspopup="dialog"
+                              onClick={() => setRateCarrier(carrier)}>
+                              <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                <path d="M12 20h9M15 5l4 4M4 20l4-1 12-12a2.8 2.8 0 0 0-4-4L4 15z" />
+                              </svg>
+                            </button>
+                          </div>
+                        ) : 'Unconfigured'}
+                      </td>
                       <td>{carrier.trackingUrlTemplate ? 'Configured' : 'Missing'}</td>
                       <td>{carrier.isActive ? 'Active' : 'Deactivated'}</td>
                       <td>{carrier.sellerCount}</td>
@@ -545,6 +541,7 @@ function CarriersPanel() {
             </div>
           </div>
         )}
+        <ReferencePagination pagination={directory.result?.pagination} onChange={directory.changePage} label="Carrier pages" />
       </div>
     </div>
   )

@@ -30,8 +30,11 @@ export interface OrderPage<T = ShippingOrder> {
   }
 }
 
-export async function searchOrders(text: string, page: number, pageSize: number): Promise<OrderPage<OrderListRow>> {
-  const query = new URLSearchParams({ q: text, page: String(page), limit: String(pageSize) })
+export async function searchOrders(text: string, page: number, pageSize: number, status?: OrderStatus): Promise<OrderPage<OrderListRow>> {
+  // Order Filter Step 02 -> Send the selected order status and any search term in the REST request.
+  const query = new URLSearchParams({ page: String(page), limit: String(pageSize) })
+  if (status) query.set('status', status)
+  if (text) query.set('q', text)
   const { data, pagination } = await read<{
     data: OrderListRow[]
     pagination: Omit<OrderPage['pagination'], 'pageSize'> & { limit: number }

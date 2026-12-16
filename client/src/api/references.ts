@@ -22,6 +22,7 @@ export interface PermittedCarrier {
 }
 
 export interface Carrier {
+  serviceName?: string | null
   id: string
   name: string
   code: string
@@ -136,3 +137,18 @@ export function deleteCarrier(id: string): Promise<void> {
     method: 'DELETE',
   })
 }
+
+export interface ReferencePage<T> {
+  data: T[]
+  pagination: { page: number; pageSize: number; totalPages: number }
+}
+
+function getReferencePage<T>(resource: 'sellers' | 'carriers', page: number) {
+  const query = new URLSearchParams({ page: String(page) })
+  return read<ReferencePage<T>>(`/api/v1/${resource}?${query}`)
+}
+
+export const listSellerPage = (page: number) =>
+  getReferencePage<Seller>('sellers', page)
+export const listCarrierPage = (page: number) =>
+  getReferencePage<Carrier>('carriers', page)

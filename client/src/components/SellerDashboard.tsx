@@ -24,6 +24,7 @@ import settingsIcon from '../assets/setting.png'
 import userIcon from '../assets/user.png'
 import OrderTable from './OrderTable'
 import { formatOrderDate } from '../utils/formatOrderDate'
+import backIcon from '../assets/back.png'
 
 const ReferenceManager = lazy(() => import('./ReferenceManager'))
 const AdminSellersPanel = lazy(() => import('./AdminSellersPanel'))
@@ -142,6 +143,8 @@ export default function SellerDashboard() {
   const [editOrderOpen, setEditOrderOpen] = useState(false)
   const [searchText, setSearchText] = useState('')
   const [orderSearch, setOrderSearch] = useState('')
+  const [orderStatusFilter, setOrderStatusFilter] = useState<OrderStatus>()
+  const filtered = Boolean(orderSearch || orderStatusFilter)
   const [form, setForm] = useState<CreateOrderInput>(emptyOrderForm)
   const searchTimer = useRef<number | undefined>(undefined)
   const pendingCreatedOrders = useRef(new Map<string, ShippingOrder>())
@@ -201,15 +204,15 @@ export default function SellerDashboard() {
   useEffect(() => {
     if (!orderReadsReady) return
     let active = true
-    const resultRequest = orderSearch
-      ? fetchOrderSearch(orderSearch, page, 10)
+    const resultRequest = filtered
+      ? fetchOrderSearch(orderSearch, page, 10, orderStatusFilter)
       : isAdmin ? getOrders(page, 10, '', ordersReload) : getDashboardOrders(page, 10)
     resultRequest
       .then((result) => {
         if (active) {
           const resultIds = new Set(result.data.map((order) => order.id))
           const newOrders =
-            page === 1 && !orderSearch
+            page === 1 && !filtered
               ? [...pendingCreatedOrders.current.values()].filter(
                   (order) => !resultIds.has(order.id),
                 )
@@ -241,7 +244,7 @@ export default function SellerDashboard() {
     return () => {
       active = false
     }
-  }, [orderSearch, isAdmin, orderReadsReady, ordersReload, page])
+  }, [orderSearch, orderStatusFilter, filtered, isAdmin, orderReadsReady, ordersReload, page])
 
   useEffect(() => {
     if (isAdmin || activeSection !== 'orders' || selectedId) return
@@ -497,7 +500,7 @@ export default function SellerDashboard() {
       )
       // Order Step 16A.3 -> Track the returned ID while the dashboard catches up and show the new order in the unfiltered list.
       pendingCreatedOrders.current.set(order.id, order)
-      if (!orderSearch) {
+      if (!filtered) {
         setOrders((current) =>
           [order, ...current.filter((item) => item.id !== order.id)].slice(0, 10),
         )
@@ -605,9 +608,6 @@ export default function SellerDashboard() {
         {activeSection === 'sellers' && isAdmin ? (
           <Suspense fallback={<p className="message" role="status">Loading seller accounts…</p>}>
             <AdminSellersPanel
-              sellers={sellers}
-              loading={sellersLoading}
-              loadError={sellerLoadError}
               onRefresh={refreshSellers}
               onSellerChange={setSellers}
             />
@@ -619,7 +619,8 @@ export default function SellerDashboard() {
         ) : selectedId ? (
           <section aria-labelledby="detail-heading">
             <button className="back-button" onClick={showOrders} type="button">
-              <span aria-hidden="true">←</span> All orders
+              <img src={backIcon} alt="" width={16} height={16} />
+              All orders
             </button>
             {detailLoading && <p className="message">Loading order details…</p>}
             {detailError && (
@@ -779,7 +780,7 @@ export default function SellerDashboard() {
               </div>
               <div className="order-count">
                 <strong>{pagination.totalRecords}</strong>
-                <span>{orderSearch ? 'matching orders' : 'total orders'}</span>
+                <span>{filtered ? 'matching orders' : 'total orders'}</span>
               </div>
             </div>
             <div className="orders-toolbar">
@@ -811,6 +812,23 @@ export default function SellerDashboard() {
                   )}
                 </div>
               </form>
+              <div className="order-status-filter">
+                <label htmlFor="order-status-filter">Order status</label>
+                <select
+                  id="order-status-filter"
+                  value={orderStatusFilter ?? ''}
+                  onChange={(event) => {
+                    // Order Filter Step 01 -> Apply the selected status and return to the first page.
+                    setOrderStatusFilter(ORDER_STATUSES.find((status) => status === event.target.value))
+                    setPage(1)
+                    setError(null)
+                    setLoading(true)
+                  }}
+                >
+                  <option value="">All statuses</option>
+                  {ORDER_STATUSES.map((status) => <option key={status} value={status}>{status}</option>)}
+                </select>
+              </div>
               <div className="create-order-container">
                 <button
                   className="create-button"
@@ -1041,8 +1059,8 @@ export default function SellerDashboard() {
               <div className="message">
                 {orderSearch
                   ? `No orders found for "${orderSearch}".`
-                  : 'No shipping orders yet.'}
-                {!orderSearch &&
+                  : orderStatusFilter ? `No orders with status ${orderStatusFilter}.` : 'No shipping orders yet.'}
+                {!filtered &&
                   isAdmin &&
                   activeSellers.length > 0 && (
                   <button
@@ -1056,7 +1074,7 @@ export default function SellerDashboard() {
               </div>
             )}
             {!loading && !error && orders.length > 0 && (
-              <OrderTable orders={orders} showShipment={!isAdmin && !orderSearch} showProduct={Boolean(orderSearch)} onOpen={openOrder} />
+              <OrderTable orders={orders} showShipment={!isAdmin} showProduct={Boolean(orderSearch)} onOpen={openOrder} />
             )}
             {!loading && pagination.totalPages > 1 && (
               <div className="pagination">

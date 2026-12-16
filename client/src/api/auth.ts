@@ -71,13 +71,13 @@ export async function loginSeller(email: string, password: string): Promise<Auth
   })
 }
 
-export async function changeSellerPassword(token: string, password: string, confirmation: string): Promise<void> {
+export async function changeSellerPassword(token: string, password: string, confirmation: string, reset = false): Promise<void> {
   const key = await passwordEncryptionKey()
   const [encryptedPassword, encryptedConfirmation] = await Promise.all([
     encryptPassword(key, password, [token, 'new-password']),
     encryptPassword(key, confirmation, [token, 'confirm-password']),
   ])
-  await request<void>('/api/v1/auth/password/change', {
+  await request<void>(reset ? '/api/v1/auth/password/reset/complete' : '/api/v1/auth/password/change', {
     method: 'POST',
     headers: { Authorization: `Bearer ${token}` },
     redirect: 'error',
@@ -87,4 +87,10 @@ export async function changeSellerPassword(token: string, password: string, conf
 
 export function getCurrentUser(): Promise<AuthUser> {
   return read<AuthUser>('/api/v1/auth/me')
+}
+
+export function validateSellerPasswordReset(token: string) {
+  return request<void>('/api/v1/auth/password/reset/validate', {
+    skipAccessToken: true, headers: { Authorization: `Bearer ${token}` }, redirect: 'error',
+  })
 }

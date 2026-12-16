@@ -1,17 +1,17 @@
+import { ReferencePagination } from './ReferencePagination'
+import { useReferencePage } from '../hooks/useReferencePage'
 import { memo, useEffect, useState } from 'react'
 import type { Dispatch, FormEvent, SetStateAction } from 'react'
 import {
   createSellerAccount,
   getCarriers,
+  listSellerPage,
   updateSeller,
 } from '../api/references'
 import type { Carrier, Seller } from '../api/references'
 import { ApiError } from '../api/request'
 
 interface AdminSellersPanelProps {
-  sellers: Seller[]
-  loading: boolean
-  loadError: string | null
   onRefresh: () => void
   onSellerChange: Dispatch<SetStateAction<Seller[]>>
 }
@@ -54,8 +54,11 @@ function CarrierPicker({ carriers, value, onChange, label, showLegend = false }:
 }
 
 function AdminSellersPanel({
-  sellers, loading, loadError, onRefresh, onSellerChange,
+  onRefresh, onSellerChange,
 }: AdminSellersPanelProps) {
+  const directory = useReferencePage(listSellerPage)
+  const sellers = directory.result?.data ?? []
+  const { loading, error: loadError } = directory
   const [carriers, setCarriers] = useState<Carrier[] | null>(null)
   const [carrierError, setCarrierError] = useState<string | null>(null)
   const [carrierIds, setCarrierIds] = useState<string[]>([])
@@ -94,6 +97,7 @@ function AdminSellersPanel({
       const selectedCarrierIds = rateCarriers.filter(({ id }) => carrierIds.includes(id)).map(({ id }) => id)
       const seller = await createSellerAccount({ name, email, address, password, carrierIds: selectedCarrierIds })
       onSellerChange((current) => [seller, ...current])
+      directory.refresh()
       setName('')
       setEmail('')
       setAddress('')
@@ -121,6 +125,7 @@ function AdminSellersPanel({
       onSellerChange((current) =>
         current.map((item) => item.id === seller.id ? updated : item),
       )
+      directory.refresh()
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Unable to update seller.')
     }
@@ -133,6 +138,7 @@ function AdminSellersPanel({
       onSellerChange((current) =>
         current.map((item) => item.id === seller.id ? updated : item),
       )
+      directory.refresh()
       setEditingSellerId(null)
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Unable to update seller.')
@@ -153,6 +159,7 @@ function AdminSellersPanel({
           onClick={() => {
             setError(null)
             onRefresh()
+            directory.refresh()
             setCarriers(null)
             setCarrierError(null)
             setCarrierRevision((current) => current + 1)
@@ -232,7 +239,7 @@ function AdminSellersPanel({
       {(error || loadError) && <p className="message error" role="alert">{error || loadError}</p>}
       {loading && <p className="message" role="status">Loading sellers…</p>}
       {!loading && !error && !loadError && sellers.length === 0 && (
-        <p className="message">No seller accounts have been created.</p>
+        <p className="message">No seller accounts yet.</p>
       )}
       {!loading && sellers.length > 0 && (
         <div className="table-card">
@@ -370,6 +377,7 @@ function AdminSellersPanel({
           </div>
         </div>
       )}
+      <ReferencePagination pagination={directory.result?.pagination} onChange={directory.changePage} label="Seller account pages" />
     </section>
   )
 }
