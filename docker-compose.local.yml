@@ -1,4 +1,28 @@
 services:
+  api:
+    environment:
+      OPENSEARCH_URL: http://opensearch:9200
+      SEARCH_INDEX_DELAY_MS: ${SEARCH_INDEX_DELAY_MS:-0}
+
+  opensearch:
+    image: opensearchproject/opensearch:3.7.0
+    environment:
+      discovery.type: single-node
+      action.auto_create_index: "false"
+      DISABLE_INSTALL_DEMO_CONFIG: "true"
+      DISABLE_SECURITY_PLUGIN: "true"
+      OPENSEARCH_JAVA_OPTS: "-Xms512m -Xmx512m"
+    ports:
+      - "127.0.0.1:${OPENSEARCH_LOCAL_PORT:-9200}:9200"
+    volumes:
+      - opensearch-data:/usr/share/opensearch/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS 'http://localhost:9200/_cluster/health?wait_for_status=yellow&timeout=2s'"]
+      interval: 5s
+      timeout: 4s
+      retries: 12
+    restart: unless-stopped
+
   mongo:
     ports:
       - "127.0.0.1:${MONGO_LOCAL_PORT:-27018}:27017"
@@ -6,3 +30,6 @@ services:
   postgres:
     ports:
       - "127.0.0.1:${POSTGRES_LOCAL_PORT:-5433}:5432"
+
+volumes:
+  opensearch-data:

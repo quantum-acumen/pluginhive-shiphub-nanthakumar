@@ -9,6 +9,7 @@ import {
   getDashboardOrders,
   getOrder,
   getOrders,
+  searchOrders as fetchOrderSearch,
   updateOrderStatus as updateOrderStatusRequest,
 } from '../api/orders'
 import { getSellers } from '../api/references'
@@ -139,7 +140,7 @@ export default function SellerDashboard() {
   const [adminActionLoading, setAdminActionLoading] = useState(false)
   const [editOrderOpen, setEditOrderOpen] = useState(false)
   const [searchText, setSearchText] = useState('')
-  const [customerSearch, setCustomerSearch] = useState('')
+  const [orderSearch, setOrderSearch] = useState('')
   const [form, setForm] = useState<CreateOrderInput>(emptyOrderForm)
   const searchTimer = useRef<number | undefined>(undefined)
   const pendingCreatedOrders = useRef(new Map<string, ShippingOrder>())
@@ -199,18 +200,17 @@ export default function SellerDashboard() {
   useEffect(() => {
     if (!orderReadsReady) return
     let active = true
-    const resultRequest = isAdmin ? getOrders(page, 10, customerSearch, ordersReload) : getDashboardOrders(page, 10, customerSearch)
+    const resultRequest = orderSearch
+      ? fetchOrderSearch(orderSearch, page, 10)
+      : isAdmin ? getOrders(page, 10, '', ordersReload) : getDashboardOrders(page, 10)
     resultRequest
       .then((result) => {
         if (active) {
           const resultIds = new Set(result.data.map((order) => order.id))
-          const normalizedSearch = customerSearch.toLowerCase()
           const newOrders =
-            page === 1
+            page === 1 && !orderSearch
               ? [...pendingCreatedOrders.current.values()].filter(
-                  (order) =>
-                    !resultIds.has(order.id) &&
-                    (!normalizedSearch || order.customerName.toLowerCase().includes(normalizedSearch)),
+                  (order) => !resultIds.has(order.id),
                 )
               : []
           for (const order of result.data) {
@@ -240,7 +240,7 @@ export default function SellerDashboard() {
     return () => {
       active = false
     }
-  }, [customerSearch, isAdmin, orderReadsReady, ordersReload, page])
+  }, [orderSearch, isAdmin, orderReadsReady, ordersReload, page])
 
   useEffect(() => {
     if (isAdmin || activeSection !== 'orders' || selectedId) return
@@ -446,30 +446,24 @@ export default function SellerDashboard() {
     submissionKey.current = null
   }
 
-  const searchOrders = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault()
-    const nextSearch = searchText.trim()
+  function applySearch(text: string) {
     window.clearTimeout(searchTimer.current)
-    if (nextSearch === customerSearch && page === 1) return
-    searchTimer.current = window.setTimeout(() => {
-      setError(null)
-      setLoading(true)
-      setCustomerSearch(nextSearch)
-      setPage(1)
-    }, searchDebounceMs)
-  }
-
-  const clearCustomerSearch = () => {
-    window.clearTimeout(searchTimer.current)
-    if (!customerSearch && page === 1) {
-      setSearchText('')
-      return
-    }
-    setSearchText('')
+    const query = text.trim()
+    if (query === orderSearch && page === 1) return
     setError(null)
     setLoading(true)
-    setCustomerSearch('')
+    setOrderSearch(query)
     setPage(1)
+  }
+
+  function updateSearchText(text: string) {
+    setSearchText(text)
+    window.clearTimeout(searchTimer.current)
+    if (!text.trim()) {
+      applySearch('')
+      return
+    }
+    searchTimer.current = window.setTimeout(() => applySearch(text), searchDebounceMs)
   }
 
   const submitOrder = async (event: FormEvent<HTMLFormElement>) => {
@@ -488,15 +482,12 @@ export default function SellerDashboard() {
     try {
       submissionKey.current ??= crypto.randomUUID()
       const order = await createOrderRequest(
-        form,
+        { ...form, productName: form.productName?.trim() || undefined },
         submissionKey.current,
         isAdmin ? assignedSellerId : undefined,
       )
-      const matchesSearch =
-        !customerSearch ||
-        order.customerName.toLowerCase().includes(customerSearch.toLowerCase())
-      if (matchesSearch) {
-        pendingCreatedOrders.current.set(order.id, order)
+      pendingCreatedOrders.current.set(order.id, order)
+      if (!orderSearch) {
         setOrders((current) =>
           [order, ...current.filter((item) => item.id !== order.id)].slice(0, 10),
         )
@@ -776,29 +767,32 @@ export default function SellerDashboard() {
               </div>
               <div className="order-count">
                 <strong>{pagination.totalRecords}</strong>
-                <span>{customerSearch ? 'matching orders' : 'total orders'}</span>
+                <span>{orderSearch ? 'matching orders' : 'total orders'}</span>
               </div>
             </div>
             <div className="orders-toolbar">
-              <form className="order-search" role="search" onSubmit={searchOrders}>
-                <label htmlFor="customer-search">Search by customer</label>
+              <form className="order-search" role="search" onSubmit={(event) => {
+                event.preventDefault()
+                applySearch(searchText)
+              }}>
+                <label htmlFor="customer-search">Search by customer or product</label>
                 <div className="search-controls">
                   <input
                     id="customer-search"
                     type="search"
                     maxLength={120}
-                    placeholder="Enter customer name"
+                    placeholder="Enter customer or product name"
                     value={searchText}
-                    onChange={(event) => setSearchText(event.target.value)}
+                    onChange={(event) => updateSearchText(event.target.value)}
                   />
                   <button className="secondary-button" type="submit">
                     Search
                   </button>
-                  {customerSearch && (
+                  {searchText && (
                     <button
                       className="secondary-button"
                       type="button"
-                      onClick={clearCustomerSearch}
+                      onClick={() => updateSearchText('')}
                     >
                       Clear
                     </button>
@@ -893,6 +887,15 @@ export default function SellerDashboard() {
                       }
                     />
                     {formErrors.customerName && <span className="field-error" id="customer-name-error">{formErrors.customerName}</span>}
+                  </label>
+                  <label htmlFor="order-product-name">
+                    Product name (optional)
+                    <input
+                      id="order-product-name"
+                      maxLength={120}
+                      value={form.productName ?? ''}
+                      onChange={(event) => updateForm({ productName: event.target.value })}
+                    />
                   </label>
                   <label htmlFor="order-origin">
                     Origin
@@ -1024,10 +1027,10 @@ export default function SellerDashboard() {
             )}
             {!loading && !error && orders.length === 0 && (
               <div className="message">
-                {customerSearch
-                  ? `No orders found for "${customerSearch}".`
+                {orderSearch
+                  ? `No orders found for "${orderSearch}".`
                   : 'No shipping orders yet.'}
-                {!customerSearch &&
+                {!orderSearch &&
                   isAdmin &&
                   activeSellers.length > 0 && (
                   <button
@@ -1041,7 +1044,7 @@ export default function SellerDashboard() {
               </div>
             )}
             {!loading && !error && orders.length > 0 && (
-              <OrderTable orders={orders} showShipment={!isAdmin} onOpen={openOrder} />
+              <OrderTable orders={orders} showShipment={!isAdmin && !orderSearch} showProduct={Boolean(orderSearch)} onOpen={openOrder} />
             )}
             {!loading && pagination.totalPages > 1 && (
               <div className="pagination">

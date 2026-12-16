@@ -10,6 +10,7 @@ const stringFields = ['customerName', 'origin', 'destination'];
 
 const orderFields = new Set([
   ...stringFields,
+  'productName',
   'shipmentDate',
   'estimatedDelivery',
   'packageCount',
@@ -76,6 +77,10 @@ export function validateOrderInput(input) {
       errors.push(`${field} must be 120 characters or fewer.`)
     }
   }
+  if (input.productName !== undefined &&
+      (typeof input.productName !== 'string' || !input.productName.trim() || input.productName.trim().length > 120)) {
+    errors.push('productName must be a non-empty string of at most 120 characters.')
+  }
 
   for (const field of ['shipmentDate', 'estimatedDelivery']) {
     if (!isValidDate(input[field])) {
@@ -107,6 +112,7 @@ export function validateOrderInput(input) {
 
   return {
     customerName: input.customerName.trim(),
+    ...(input.productName === undefined ? {} : { productName: input.productName.trim() }),
     origin: input.origin.trim(),
     destination: input.destination.trim(),
     shipmentDate: new Date(`${input.shipmentDate}T00:00:00.000Z`),
@@ -255,4 +261,47 @@ export function parseOrderListQuery(query) {
   }
 
   return { page, pageSize, customerName }
+}
+
+export function parseOrderSearchQuery(query) {
+  function optionalText(field, maxLength) {
+    const value = query[field]
+    if (value === undefined) return undefined
+    if (typeof value !== 'string' || !value.trim() || value.trim().length > maxLength) {
+      throw new HttpError(400, 'INVALID_SEARCH', `${field} must be a non-empty string of at most ${maxLength} characters.`)
+    }
+    return value.trim()
+  }
+
+  const { page, pageSize: limit } = parseOrderListQuery({
+    page: optionalText('page', 10),
+    pageSize: optionalText('limit', 3),
+  })
+  const status = optionalText('status', 20)
+  if (status && !orderStatuses.has(status)) {
+    throw new HttpError(400, 'INVALID_SEARCH', 'status must be Pending, In Transit, Delivered, or Cancelled.')
+  }
+  const dateFrom = query.dateFrom
+  const dateTo = query.dateTo
+  if ((dateFrom !== undefined && !isValidDate(dateFrom)) ||
+      (dateTo !== undefined && !isValidDate(dateTo)) ||
+      (dateFrom && dateTo && dateFrom > dateTo)) {
+    throw new HttpError(400, 'INVALID_SEARCH', 'Use YYYY-MM-DD dates and a dateFrom on or before dateTo.')
+  }
+  const end = dateTo ? new Date(dateTo) : null
+  if (end) end.setUTCDate(end.getUTCDate() + 1)
+  return {
+    page,
+    limit,
+    status,
+    carrier: optionalText('carrier', 30)?.toLowerCase(),
+    trackingNumber: optionalText('trackingNumber', 120),
+    customerName: optionalText('customerName', 120),
+    text: optionalText('q', 120),
+    sellerId: optionalText('sellerId', 64),
+    shipmentDate: dateFrom || end ? {
+      ...(dateFrom ? { $gte: new Date(dateFrom) } : {}),
+      ...(end ? { $lt: end } : {}),
+    } : undefined,
+  }
 }

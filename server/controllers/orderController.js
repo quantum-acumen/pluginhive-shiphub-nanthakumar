@@ -9,7 +9,7 @@ function requireAdmin(request) {
   }
 }
 
-export function createOrderController(service, referenceService, userService) {
+export function createOrderController(service, referenceService, userService, searchIndex) {
   return {
     list: asyncHandler(async (request, response) => {
       response.json(
@@ -126,6 +126,10 @@ export function createOrderController(service, referenceService, userService) {
       await service.deleteOrder(request.params.id)
       logger.info('Admin deleted order', { actor: request.auth.userId, orderId: request.params.id })
       response.status(204).end()
+    }),
+    searchOrders: asyncHandler(async (request, response) => {
+      const result = await service.searchOrders(request.query, request.auth, { searchIndex })
+      response.set('Cache-Control', 'private, no-store').json(result)
     }),
   }
 }

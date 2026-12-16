@@ -13,7 +13,7 @@ const eventFields = 'dashboardRevision dashboardChangedAt dashboardEvent dashboa
 const batchSize = 50
 const abandonedHoldMs = 30_000
 const sources = {
-  order: { model: Order, fields: 'sellerId orderNumber customerName origin destination shipmentDate estimatedDelivery status dashboardDeleted' },
+  order: { model: Order, fields: 'sellerId orderNumber customerName productName origin destination shipmentDate estimatedDelivery status dashboardDeleted' },
   shipment: { model: Shipment, fields: 'orderId status carrierCode carrierName trackingNumber' },
 }
 
@@ -23,8 +23,13 @@ function changedAt(record) {
 
 function orderFields(record) {
   const { sellerId, orderNumber, customerName, origin, destination, shipmentDate, estimatedDelivery, status, createdAt } = record
-  if (record.dashboardDeleted) return { sellerId: null, deleted: true }
-  return { sellerId, deleted: false, orderNumber, customerName, origin, destination, shipmentDate, estimatedDelivery, orderStatus: status, createdAt }
+  const searchChange = { searchPending: true, searchChangedAt: changedAt(record) }
+  if (record.dashboardDeleted) return { ...searchChange, sellerId: null, productName: null, deleted: true }
+  return {
+    ...searchChange,
+    sellerId, deleted: false, orderNumber, customerName, productName: record.productName ?? null,
+    origin, destination, shipmentDate, estimatedDelivery, orderStatus: status, createdAt,
+  }
 }
 
 export async function applyDashboardEvent(source, record) {

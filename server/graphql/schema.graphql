@@ -2,6 +2,7 @@ type Order {
   id: ID!
   orderNumber: String!
   customerName: String!
+  productName: String
   origin: String!
   destination: String!
   status: String!
@@ -79,6 +80,7 @@ type UserPage {
 
 input CreateOrderInput {
   customerName: String!
+  productName: String
   origin: String!
   destination: String!
   shipmentDate: String!

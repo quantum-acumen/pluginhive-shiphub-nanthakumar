@@ -6,6 +6,7 @@ import { errorHandler } from './middleware/errorHandler.js'
 import { HttpError } from './errors.js'
 import { listDashboardOrders } from './services/dashboardService.js'
 import { createOrdersRouter } from './routes/orders.js'
+import { createOrderController } from './controllers/orderController.js'
 import { createSellersRouter } from './routes/sellers.js'
 import { createCarriersRouter } from './routes/carriers.js'
 import { createGraphqlHandler } from './graphql/index.js'
@@ -34,6 +35,7 @@ export function createApp({
   rateService,
   shipmentService,
   trackingClient,
+  searchIndex,
   clientOrigin = 'http://localhost:5173',
   userAdminApiKey = process.env.USER_ADMIN_API_KEY,
   carrierWebhookSecret,
@@ -115,6 +117,8 @@ export function createApp({
   )
 
   const authenticate = createSellerAuth(authService)
+  app.get(['/search/orders', '/api/v1/search/orders'], authenticate,
+    createOrderController(orderService, referenceService, userService, searchIndex).searchOrders)
   app.get(['/dashboard/orders', '/api/v1/dashboard/orders'], authenticate, async (request, response) => {
     const { role, sellerId } = request.auth
     if (role !== 'seller' || !sellerId) throw new HttpError(403, 'FORBIDDEN', 'Seller access is required.')
@@ -131,6 +135,7 @@ export function createApp({
       referenceService,
       userService,
       authenticate,
+      searchIndex,
     }),
   )
   app.use('/api/v1/webhooks', createWebhookRouter(shipmentService, webhookAuth, enqueueCarrierEvent ?? enqueueTrackingEvent))

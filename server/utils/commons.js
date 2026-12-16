@@ -39,6 +39,7 @@ export function toOrderResponse(order) {
     id: String(order._id ?? order.id),
     orderNumber: order.orderNumber,
     customerName: order.customerName,
+    ...(order.productName ? { productName: order.productName } : {}),
     origin: order.origin,
     destination: order.destination,
     status: order.status,

@@ -13,6 +13,7 @@ const orderSchema = new mongoose.Schema(
       default: () => `SH-${new Date().getUTCFullYear()}-${randomUUID().slice(0, 8).toUpperCase()}`,
     },
     customerName: { type: String, required: true, trim: true, maxlength: 120 },
+    productName: { type: String, trim: true, maxlength: 120 },
     origin: { type: String, required: true, trim: true, maxlength: 120 },
     destination: { type: String, required: true, trim: true, maxlength: 120 },
     status: {
@@ -63,6 +64,9 @@ orderSchema.index(
 )
 orderSchema.index({ createdAt: -1 })
 orderSchema.index({ status: 1, shipmentDate: 1 })
+orderSchema.index({ shipmentDate: -1, _id: -1 })
+orderSchema.index({ sellerId: 1, shipmentDate: -1, _id: -1 })
+orderSchema.index({ sellerId: 1, status: 1, shipmentDate: -1, _id: -1 })
 
 orderSchema.index({ dashboardPending: 1, dashboardChangedAt: 1, _id: 1 })
 

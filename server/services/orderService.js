@@ -4,7 +4,7 @@ import { logger } from '../logger.js'
 import { recordOrderCreated } from '../../observability/metrics.js'
 import { HttpError, notFound } from '../errors.js'
 import { orderRepository } from '../repositories/orderRepository.js'
-import { parseOrderListQuery, validateIdempotencyKey, validateOrderInput, validateOrderStatusInput } from '../utils/validations.js';
+import { parseOrderListQuery, parseOrderSearchQuery, validateIdempotencyKey, validateOrderInput, validateOrderStatusInput } from '../utils/validations.js'
 import { legacyNumericSellerIdPattern, sellerIdPattern } from '../utils/regex.js';
 import { replayResult, requestHash, toOrderResponse } from '../utils/commons.js';
 
@@ -286,5 +286,28 @@ export async function deleteOrder(id, repository = orderRepository) {
     const latest = await repository.findById(id)
     if (!latest) throw notFound('Order')
     throw new HttpError(409, 'ORDER_NOT_DELETABLE', 'The order changed before it could be deleted.')
+  }
+}
+
+export async function searchOrders(query, auth, { repository = orderRepository, searchIndex } = {}) {
+  if (auth?.role !== 'admin' && !(auth?.role === 'seller' && auth.sellerId)) {
+    throw new HttpError(403, 'FORBIDDEN', 'Order search requires an admin or seller account.')
+  }
+  const filters = parseOrderSearchQuery(query)
+  if (auth.role === 'seller') filters.sellerId = auth.sellerId
+  let rankedIds
+  if (filters.text) {
+    if (!searchIndex) throw new HttpError(503, 'ORDER_SEARCH_UNAVAILABLE', 'Free-text order search is unavailable.')
+    try {
+      rankedIds = await searchIndex.search(filters.text, filters.sellerId)
+    } catch (error) {
+      logger.warn('OpenSearch query failed', { code: error.status ?? error.name })
+      throw new HttpError(503, 'ORDER_SEARCH_UNAVAILABLE', 'Free-text order search is unavailable.')
+    }
+  }
+  const { data, pagination } = await repository.searchOrders(filters, filters.page, filters.limit, rankedIds)
+  return {
+    data: data.map(toOrderResponse),
+    pagination,
   }
 }

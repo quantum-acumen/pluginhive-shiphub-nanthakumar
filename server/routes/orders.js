@@ -10,12 +10,14 @@ export function createOrdersRouter({
   userService,
   authenticate,
   trackingClient,
+  searchIndex,
 }) {
   const router = Router()
   const controller = createOrderController(
     orderService,
     referenceService,
     userService,
+    searchIndex,
   )
   const shippingController = createShippingController(rateService, shipmentService, trackingClient)
   router.use(authenticate)
@@ -32,6 +34,7 @@ export function createOrdersRouter({
   router.post('/:id/shipments/labels', shippingController.createLabel)
   router.post('/:id/shipments/manifest', shippingController.createManifest)
   router.patch('/:id/shipment/status', shippingController.markShipmentStatus)
+  router.get('/search/orders', controller.searchOrders)
   router.get('/:id', controller.get)
   return router
 }

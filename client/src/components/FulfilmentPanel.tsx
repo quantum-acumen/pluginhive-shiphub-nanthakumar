@@ -368,14 +368,15 @@ function FulfilmentPanel({ order, onOrderUpdated, onLabelGenerated }: Fulfilment
             >
               Open printable label
             </button>
-            <button
+            {/* <button
               className="secondary-button"
               type="button"
               disabled={documentLoading !== null}
               onClick={() => void openDocument('label')}
             >
               {documentLoading === 'label' ? 'Preparing label…' : 'Open stored label'}
-            </button>
+              
+            </button> */}
             {shipment.manifestReference && (
               <button
                 className="secondary-button"

@@ -81,12 +81,14 @@ export interface ShippingOrder {
 export type OrderListRow = Pick<ShippingOrder,
   'id' | 'orderNumber' | 'customerName' | 'origin' | 'destination' | 'status' | 'shipmentDate' | 'estimatedDelivery'
 > & {
+  productName?: string
   shipmentStatus?: ShipmentStatus | null
   carrierName?: string | null
   trackingNumber?: string | null
 }
 
 export interface CreateOrderInput {
+  productName?: string
   customerName: string
   origin: string
   destination: string

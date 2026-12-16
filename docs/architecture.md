@@ -1,4 +1,4 @@
-# 10. End-to-end application flowcharts
+# ShipHub architecture and end-to-end flows
 
 ## Diagram legend
 
@@ -30,7 +30,12 @@ flowchart TD
     Web["React web app"] --> AuthContext["AuthContext and protected routes"]
     AuthContext -->|"Authenticated REST and GraphQL"| Order["Order Service"]
     Order -.->|"Socket.IO status updates"| Web
-    Order -->|"Users, orders, shipments"| Mongo[("MongoDB")]
+    Order -->|"Users, orders, shipments and dashboard reads"| Mongo[("MongoDB")]
+    Mongo -.->|"Pending order and shipment revisions"| DashboardWorker["Dashboard projection in Order Service"]
+    DashboardWorker -->|"Write order_status_view"| Mongo
+    Mongo -.->|"Pending search changes from the view"| Indexer["Search projection in Order Service"]
+    Indexer -->|"Versioned documents keyed by order ID"| Search[("Local OpenSearch")]
+    Order -->|"Rank customer and product matches"| Search
     Order -->|"Sellers, carriers and seller_carriers"| OrderDB[("Order PostgreSQL")]
     Order -->|"Seller-scoped quotes and invalidation"| Redis[("Redis")]
     Order -->|"Quotes and labels"| Carrier["External carrier APIs via Carrier Mock"]
@@ -47,8 +52,8 @@ flowchart TD
     Queue -.-> AWSMon["Amazon CloudWatch"]
     DLQ -.-> AWSMon
     class Web,AuthContext frontend
-    class Order,Carrier,Tracking backend
-    class Mongo,OrderDB,Redis,TrackingDB data
+    class Order,Carrier,Tracking,DashboardWorker,Indexer backend
+    class Mongo,OrderDB,Redis,TrackingDB,Search data
     class Queue,DLQ,S3 aws
     class Obs,AWSMon monitoring
     classDef frontend fill:#dbeafe,stroke:#2563eb,color:#102a56
@@ -204,9 +209,9 @@ flowchart TD
     Submit --> Validate{"Ownership and order details valid?"}
     Validate -->|No| FormError(["Show fields or assignment to correct"])
     Validate -->|Yes| Key{"Idempotency key already used?"}
-    Key -->|Yes| Match{"Same request as before?"}
+    Key -->|Yes| Match{"Does the normalized create request match the stored hash?"}
     Match -->|Yes| Existing(["Display existing order and current status"])
-    Match -->|No| Conflict(["Return idempotency conflict"])
+    Match -->|No| Conflict(["Reject changed request with IDEMPOTENCY_CONFLICT"])
     Key -->|No| Store[("Insert Pending order in MongoDB")]
     Store --> Saved{"Order saved?"}
     Saved -->|Yes| Pending(["Display new order as Pending"])
@@ -224,6 +229,35 @@ flowchart TD
     classDef monitoring fill:#ccfbf1,stroke:#0f766e,color:#134e4a
     classDef operations fill:#e2e8f0,stroke:#475569,color:#1e293b
 ```
+
+### Why order creation can return an idempotency conflict
+
+An idempotency key identifies one attempt to create an order, including retries. Suppose a seller submits an order for **one package** and loses the response after MongoDB saves it. Resending the same key and details lets ShipHub return the saved order. If the retry specifies **two packages**, returning the first order would silently ignore the change, and inserting another could create a duplicate. ShipHub rejects the second request and leaves the saved order intact.
+
+| Create request | REST outcome |
+| --- | --- |
+| First valid request with a new key | HTTP 201 and `Idempotency-Replayed: false` |
+| Same key and same normalized create details | HTTP 200, the existing order in its current state, and `Idempotency-Replayed: true` |
+| Same key with different normalized details or a different assigned seller | HTTP 409 with `error.code` set to `IDEMPOTENCY_CONFLICT` |
+| Valid create without a key | Each submission can create an order. The service cannot identify a retry. |
+
+REST accepts the optional `Idempotency-Key` header on `POST /api/v1/orders`. The browser uses the GraphQL `createOrder` mutation and passes the key as an argument. Both call the same order service. For a GraphQL execution conflict, the HTTP response is 200 and the client reads `errors[0].extensions.code`. [REST controller](../server/controllers/orderController.js) · [GraphQL resolver](../server/graphql/resolvers.js) · [GraphQL response handler](../server/graphql/index.js)
+
+**How ShipHub recognizes the request.** The service validates the input and hashes the JSON representation of the normalized create fields and effective seller ID with SHA-256. This includes customer, optional product, route, shipment and delivery dates, package count, and weight. Trimming text and normalizing dates before hashing makes equivalent inputs compare consistently. On a retry, the service compares against the original stored hash even if the order's status has since changed. [Validation](../server/utils/validations.js) · [Create flow](../server/services/orderService.js) · [Hash and replay comparison](../server/utils/commons.js)
+
+**How concurrent retries are handled.** Two requests can both read before either inserts. MongoDB enforces a unique sparse index on the key across the orders collection. If an insert loses that race, the service handles duplicate-key error 11000, looks up the winning order, and applies the same hash comparison. Only a successful insert increments the order-creation counter. Order deletion explicitly clears the key and hash, so that key can subsequently be used again. [Order schema](../server/models/Order.js) · [Order repository](../server/repositories/orderRepository.js) · [Replay, conflict, and concurrent-create tests](../server/test/unit/orders.test.js)
+
+**What the caller should do.** After a timeout, retry the original input with the same key. To correct an existing order, use the edit flow if the order is eligible. Generate a fresh key for an intentional new order. The browser keeps a UUID in the mounted form across failed submissions, clears it when order details change, and clears it after success. The Admin seller selector updates separate state, so changing only the seller after an uncertain submission can reuse the previous key and trigger this conflict. [Order form](../client/src/components/SellerDashboard.tsx)
+
+**Ownership limitation.** The replay lookup uses the global key and checks the original request hash. It returns the current order without rechecking its current owner. A reassigned order therefore needs an additional ownership check on seller replays. The search endpoint already rechecks current ownership when it loads ranked results. [Replay lookup](../server/repositories/orderRepository.js) · [Order service](../server/services/orderService.js)
+
+### Dashboard reads and order search
+
+The seller's unfiltered Orders page reads the MongoDB `order_status_view`. A background worker applies order and shipment revisions to that view. Admins load their unfiltered list through GraphQL. Typing a customer or product name in either list sends an authenticated `GET /api/v1/search/orders?q=…`. Clearing the field restores the role's unfiltered list. [Orders page](../client/src/components/SellerDashboard.tsx) · [Browser API](../client/src/api/orders.ts) · [Dashboard projection](../server/services/dashboardProjection.js)
+
+Structured search filters use MongoDB directly. For free text, OpenSearch ranks up to 1,000 candidate IDs using fuzzy matches on customer and product names. The service applies the signed-in seller's scope and loads live orders from MongoDB before pagination. This last check hides transferred or deleted orders even while the search index is catching up. If free-text search is unavailable, the endpoint returns HTTP 503 with `ORDER_SEARCH_UNAVAILABLE`. Structured queries can still run. [Search service](../server/services/orderService.js) · [MongoDB filters](../server/repositories/orderRepository.js) · [OpenSearch query](../server/services/orderSearchIndex.js)
+
+The search worker reads pending changes from the dashboard view and writes each document under its MongoDB order ID. It waits for an OpenSearch refresh before acknowledging the indexed revision. A newly created order can therefore appear in a database query before a typo search finds it. Prometheus exposes `shiphub_projection_lag_seconds` for dashboard updates and `shiphub_search_index_lag_seconds` for pending search updates. [Indexing worker](../server/services/orderSearchProjection.js) · [Metrics](../observability/metrics.js) · [Local evidence and production decision](iteration-9.md)
 
 ## C. Carrier rate comparison
 

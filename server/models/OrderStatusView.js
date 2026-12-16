@@ -6,6 +6,7 @@ const schema = new mongoose.Schema({
   deleted: Boolean,
   orderNumber: String,
   customerName: String,
+  productName: String,
   origin: String,
   destination: String,
   shipmentDate: Date,
@@ -20,9 +21,13 @@ const schema = new mongoose.Schema({
   minimumOrderRevision: Number,
   ownershipHoldAt: Date,
   shipmentRevision: Number,
+  searchPending: Boolean,
+  searchChangedAt: Date,
+  searchIndexGeneration: String,
 }, { collection: 'order_status_view', versionKey: false })
 
 schema.index({ sellerId: 1, deleted: 1, createdAt: -1, _id: -1 })
 schema.index({ ownershipHoldAt: 1 }, { sparse: true })
+schema.index({ searchPending: 1, searchChangedAt: 1, _id: 1 })
 
 export const OrderStatusView = mongoose.model('OrderStatusView', schema)

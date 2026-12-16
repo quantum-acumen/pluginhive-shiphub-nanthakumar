@@ -30,9 +30,18 @@ export interface OrderPage<T = ShippingOrder> {
   }
 }
 
-export async function getDashboardOrders(page: number, pageSize: number, customerName: string): Promise<OrderPage<OrderListRow>> {
+export async function searchOrders(text: string, page: number, pageSize: number): Promise<OrderPage<OrderListRow>> {
+  const query = new URLSearchParams({ q: text, page: String(page), limit: String(pageSize) })
+  const { data, pagination } = await read<{
+    data: OrderListRow[]
+    pagination: Omit<OrderPage['pagination'], 'pageSize'> & { limit: number }
+  }>(`/api/v1/search/orders?${query}`)
+  const { limit, ...counts } = pagination
+  return { data, pagination: { ...counts, pageSize: limit } }
+}
+
+export async function getDashboardOrders(page: number, pageSize: number): Promise<OrderPage<OrderListRow>> {
   const query = new URLSearchParams({ page: String(page), pageSize: String(pageSize) })
-  if (customerName.trim()) query.set('customerName', customerName.trim())
   const result = await read<OrderPage<Omit<OrderListRow, 'status'> & { orderStatus: OrderStatus }>>(
     `/api/v1/dashboard/orders?${query}`,
   )

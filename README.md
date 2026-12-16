@@ -24,6 +24,29 @@ CQRS is useful when reads need a different shape or scale from writes, and the a
 4. Restart with `PROJECTION_DELAY_MS=0` to remove the artificial delay. After projection, the dashboard shows `PickedUp` and the lag gauge returns to `0`.
 5. In Jaeger, look for `dashboard.projection.apply` under `order-service`. The span includes the event type, source revision, and measured lag. The lag gauge reports the age in seconds of the oldest pending change observed by the worker.
 
+## Order search
+
+Use `GET /search/orders` with a seller or admin bearer token. The same handler is available at `/api/v1/search/orders` and `/api/v1/orders/search/orders`.
+
+- MongoDB filters support `status`, shipment `carrier` code, exact `trackingNumber`, and inclusive UTC shipment dates `dateFrom` and `dateTo` in `YYYY-MM-DD` format. Carrier and tracking filters match orders with a shipment record. The existing `customerName` substring filter is also available.
+- Supply `q` for typo-tolerant search across customer and product names. Include the optional `productName` field in order create or update requests to make new product names searchable. Existing orders are still searchable by customer name.
+- Use `page` and `limit` for pagination. Filter-only results sort by newest shipment date and order ID. Free-text results sort by relevance and paginate matching, authorized orders within the first 1,000 ranked candidates. Admins can supply `sellerId`; seller requests always use the account from the bearer token.
+
+Start the local OpenSearch container and enable it for the Compose API with the local override. The override binds OpenSearch to loopback and disables its security plugin for development.
+
+```sh
+docker compose -f docker-compose.yml -f docker-compose.local.yml up -d --build opensearch api
+curl -fsS http://127.0.0.1:9200/_cluster/health
+curl -fsS --get http://localhost:4000/search/orders \
+  -H "Authorization: Bearer $SELLER_TOKEN" --data-urlencode "q=ketle"
+```
+
+For a host-run API, start only `opensearch` with the same Compose files and set `OPENSEARCH_URL=http://127.0.0.1:9200` before starting the API. With no OpenSearch URL configured, MongoDB filters are available and requests with `q` return HTTP 503. If OpenSearch is down, indexing retries in the background and pending changes stay in MongoDB.
+
+To observe lag, restart the local API with `SEARCH_INDEX_DELAY_MS=5000` and create orders. Sample `curl -fsS http://localhost:4000/metrics | grep '^shiphub_search_index_lag_seconds '` each second. The gauge measures the age of the oldest pending search change through the OpenSearch refresh. It returns to zero when the backlog clears. The **Order search indexing lag** panel in Grafana charts the same metric. For Grafana sampling at the default 15-second scrape interval, use a delay of at least 20 seconds for the exercise and restore `SEARCH_INDEX_DELAY_MS=0` afterward.
+
+See the [Day 39 ADR](./docs/iteration-9.md#keep-opensearch-local-for-order-search) for the production decision and [Day 39 PR evidence](./docs/iteration-9.md#day-39-order-search) for API output and execution plans.
+
 ## Requirements
 
 - Node.js 20.19 or newer
