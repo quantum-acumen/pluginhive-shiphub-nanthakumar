@@ -138,6 +138,7 @@ Resources:
       ComparisonOperator: GreaterThanOrEqualToThreshold
       TreatMissingData: notBreaching
 
+  # CloudWatch -> Alert when failed tracking messages remain visible in the dead-letter queue.
   TrackingDeadLetterQueueAlarm:
     Type: AWS::CloudWatch::Alarm
     Properties:

@@ -28,6 +28,7 @@ export function createTrackingClient({ baseUrl, internalSecret, fetchImpl = fetc
         if (!['http:', 'https:'].includes(documentUrl.protocol)) {
           throw new Error('Stored shipment document URL is invalid.')
         }
+        // Label Print Step 05 -> Retrieve JSON from the presigned URL for the browser preview.
         const response = await fetchImpl(documentUrl, {
           redirect: 'error',
           signal: AbortSignal.timeout(5000),

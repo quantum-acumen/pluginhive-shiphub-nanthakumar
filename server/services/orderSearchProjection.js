@@ -36,6 +36,7 @@ export function startOrderSearchProjection(searchIndex, { delayMs = 0, pollMs = 
         }
         if (records.length) {
           if (delayMs) await pause(delayMs)
+          // Order Step 16B.3 -> Index pending view revisions in OpenSearch and acknowledge successful writes after refresh.
           const statuses = await searchIndex.writeBatch(records)
           const updates = records.flatMap((record, i) => statuses[i] === 200 || statuses[i] === 201
             ? [{ updateOne: {

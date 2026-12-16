@@ -131,6 +131,7 @@ export const orderRepository = {
     })
       .select('+requestHash +idempotencyKey')
       .lean(),
+  // Order Step 14 -> One MongoDB insert stores the order and its pending OrderCreated projection revision. Creation uses no SQS publish.
   create: (order) => Order.create({ ...order, ...dashboardEvent('OrderCreated'), dashboardRevision: 1 }),
   updateDetails: (id, changes, sellerId, expectedOrder) =>
     Order.findOneAndUpdate(

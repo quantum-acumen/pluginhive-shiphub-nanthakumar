@@ -47,6 +47,7 @@ function detailList(rows: [string, string | number][]): string {
     `<div><dt>${escapeHtml(label)}</dt><dd>${escapeHtml(value)}</dd></div>`).join('')}</dl>`
 }
 
+// Label Print Step 07 -> Build a printable document whose Print button invokes the browser print dialog.
 function writeDocument(
   tab: Window,
   view: DocumentView,

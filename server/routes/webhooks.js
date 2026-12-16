@@ -19,6 +19,7 @@ export function createWebhookRouter(
     eventLimiter,
     authenticate,
     asyncHandler(async (request, response) => {
+      // Tracking Step 02 -> After webhook authentication, validate and enqueue the carrier event when SQS is configured.
       if (enqueueCarrierEvent) {
         const event = request.body
         if (
@@ -68,6 +69,7 @@ export function createWebhookRouter(
         response.status(202).json({ accepted: true, eventId: event.eventId, messageId: queued.messageId })
         return
       }
+      // Tracking Step 02B -> Without a queue, apply the carrier event synchronously and return its result.
       const result = await shipmentService.processCarrierEvent(
         request.body,
         request.params.carrierCode,

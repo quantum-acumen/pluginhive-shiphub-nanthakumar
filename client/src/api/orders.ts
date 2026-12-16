@@ -86,6 +86,7 @@ export function getOrder(id: string, revision = 0): Promise<ShippingOrder> {
   })
 }
 
+// Order Step 04A.1 -> Put idempotencyKey in the createOrder mutation variables sent to POST /graphql.
 export function createOrder(
   input: CreateOrderInput,
   idempotencyKey: string,
@@ -105,6 +106,7 @@ export function createOrder(
   ).then(({ createOrder }) => createOrder)
 }
 
+// Order Update Step 02 -> Submit the edited fields and order ID through GraphQL updateOrder.
 export function updateOrder(
   id: string,
   input: CreateOrderInput,
@@ -148,6 +150,7 @@ export function updateOrderStatus(
   ).then(({ updateOrderStatus }) => updateOrderStatus)
 }
 
+// Rate Comparison Step 02 -> POST dimensions to /api/v1/orders/:id/rates.
 export async function getCarrierRates(
   orderId: string,
   dimensions: PackageDimensions,
@@ -159,6 +162,7 @@ export async function getCarrierRates(
   return { rates: response.data, unavailableCarriers: response.unavailableCarriers ?? [] }
 }
 
+// Rate Selection Step 02 -> POST the quoted rate ID and dimensions to /api/v1/orders/:id/rate.
 export function selectCarrierRate(
   orderId: string,
   rateId: string,
@@ -180,6 +184,7 @@ export function getShipment(orderId: string): Promise<ShippingShipment | null> {
   )
 }
 
+// Label Print Step 02 -> Request the stored document preview through the authenticated order API.
 export function getShipmentDocument(
   orderId: string,
   type: 'label' | 'manifest',
@@ -189,6 +194,7 @@ export function getShipmentDocument(
   )
 }
 
+// Label Generation Step 02 -> POST /api/v1/orders/:id/shipments/labels using the authenticated request helper.
 export function createShippingLabel(
   orderId: string,
   sellerId: string
@@ -199,6 +205,7 @@ export function createShippingLabel(
   )
 }
 
+// Manifest Step 02 -> POST /api/v1/orders/:id/shipments/manifest for the selected order.
 export function createShipmentManifest(
   orderId: string,
 ): Promise<ShippingShipment> {
@@ -214,6 +221,7 @@ export interface ShipmentStatusUpdate {
   duplicate: boolean
 }
 
+// Pickup Step 02 -> PATCH /api/v1/orders/:id/shipment/status. Delivery uses the same endpoint.
 export function markShipmentStatus(
   orderId: string,
   status: 'PickedUp' | 'InTransit' | 'OutForDelivery' | 'Delivered',

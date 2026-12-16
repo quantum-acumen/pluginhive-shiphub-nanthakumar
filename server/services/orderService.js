@@ -79,6 +79,7 @@ export function releaseLabel(id, token, repository = orderRepository) {
   return repository.releaseLabel(id, token)
 }
 
+// Cancellation Step 03 -> Require an Admin, replay an existing cancellation, and check Pending status and label restrictions.
 export async function cancelOrder(id, auth, repository = orderRepository) {
   if (auth?.role !== 'admin' || !auth.userId) {
     throw new HttpError(403, 'FORBIDDEN', 'Admin access is required.')
@@ -102,6 +103,7 @@ export async function cancelOrder(id, auth, repository = orderRepository) {
     throw cancellationConflict(current)
   }
   const cancellation = { cancelledAt: new Date(), cancelledBy: auth.userId, previousStatus: current.status }
+  // Cancellation Step 04 -> Conditionally persist Cancelled status and actor together with the dashboard event.
   const cancelled = await repository.cancelBeforeLabel(id, cancellation)
   if (!cancelled) {
     const latest = await repository.findById(id, undefined, { includeLabel: true })
@@ -170,6 +172,7 @@ export async function selectOrderRate(
   if (!mongoose.isObjectIdOrHexString(id)) {
     throw new HttpError(400, 'INVALID_ORDER_ID', 'Order ID must be a valid identifier.')
   }
+  // Rate Selection Step 05 -> Save the quote conditionally against the expected order and report a conflict if eligibility changed.
   const order = await repository.selectRate(id, sellerId, selectedRate, expectedOrder)
   if (!order) {
     const existing = await repository.findById(id, sellerId)
@@ -189,15 +192,19 @@ export async function createOrder(
   repository = orderRepository,
   sellerId,
 ) {
+  // Order Step 09 -> Validate and normalize the create fields, then validate the optional key.
   const data = validateOrderInput(input)
   validateIdempotencyKey(idempotencyKey)
+  // Order Step 10 -> Fingerprint the normalized draft and effective seller so changed intent is detectable on retry.
   const hash = requestHash({ ...data, sellerId: sellerId ?? null })
   if (idempotencyKey) {
+    // Order Step 11 -> Look for a live order by key before inserting. The repository lookup is global.
     const existing = await repository.findByIdempotencyKey(idempotencyKey)
     if (existing) return replayResult(existing, hash)
   }
 
   try {
+    // Order Step 13 -> On a miss, insert the order, hash and key together. Omitting the key opts out of duplicate protection.
     const order = await repository.create({
       ...data,
       ...(sellerId ? { sellerId } : {}),
@@ -205,13 +212,16 @@ export async function createOrder(
         ? { idempotencyKey, requestHash: hash }
         : {}),
     })
+    // Order Step 15 -> Count only a successful insert. The stored order is the replay result.
     recordOrderCreated()
     return { order: toOrderResponse(order), replayed: false }
   } catch (error) {
+    // Order Step 14R -> A concurrent insert may win the unique key. Read the winner and apply the same replay check.
     if (error?.code === 11000 && idempotencyKey) {
       const existing = await repository.findByIdempotencyKey(idempotencyKey, sellerId)
       if (existing) return replayResult(existing, hash)
     }
+    // Order Failure -> Propagate an unresolved write error. A same-key retry can discover a write that already committed.
     throw error
   }
 }
@@ -230,6 +240,7 @@ export async function updateOrder(id, input, repository = orderRepository, selle
       'Only pending orders can be edited.',
     )
   }
+  // Order Update Step 04 -> Validate the replacement fields and conditionally update the same editable Pending order in MongoDB.
   const updated = await repository.updateDetails(id, validateOrderInput(input), sellerId, current)
   if (!updated) {
     const latest = await repository.findById(id, sellerId, { includeLabel: true })

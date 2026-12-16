@@ -104,6 +104,7 @@ function keepKnownLabel(current: ShippingOrder | null, updated: ShippingOrder): 
 }
 
 export default function SellerDashboard() {
+  // AuthContext -> Supply the signed-in identity and role used to display seller or Admin controls.
   const { user, role, getAccessToken, logout } = useAuth()
   const isAdmin = role === 'admin'
   const userId = user?.id
@@ -322,6 +323,7 @@ export default function SellerDashboard() {
     })
     socket.on('disconnect', handleOffline)
     socket.on('connect_error', handleOffline)
+    // Tracking Step 06B.1 -> Refresh the dashboard or selected order when its shipment notification arrives.
     socket.on('shipment:status', (event: { orderId?: string }) => {
       if (event.orderId) changedOrderIds.add(event.orderId)
       const now = performance.now()
@@ -373,6 +375,7 @@ export default function SellerDashboard() {
 
   const canEditOrder = selectedOrder?.status === 'Pending' && !selectedOrder.shippingLabelGenerated
 
+  // Order Update Step 05 -> Merge the saved order into the dashboard and close the editor.
   const finishOrderEdit = useCallback((updated: ShippingOrder) => {
     applyOrderUpdate(updated)
     setEditOrderOpen(false)
@@ -419,10 +422,12 @@ export default function SellerDashboard() {
 
   const changeOrderStatus = async (status: OrderStatus) => {
     if (!selectedOrder || status === selectedOrder.status) return
+    // Cancellation Step 01 -> Ask the Admin to confirm before submitting GraphQL updateOrderStatus.
     if (status === 'Cancelled' && !window.confirm(`Cancel order ${selectedOrder.orderNumber}?`)) return
     setAdminActionLoading(true)
     setDetailError(null)
     try {
+      // Cancellation Step 05 -> Apply the status returned by the mutation or show its error in the detail view.
       const updated = await updateOrderStatusRequest(selectedOrder.id, status)
       applyOrderUpdate(updated)
     } catch (cause) {
@@ -466,8 +471,10 @@ export default function SellerDashboard() {
     searchTimer.current = window.setTimeout(() => applySearch(text), searchDebounceMs)
   }
 
+  // Order Step 01 -> Submitting the create form runs this handler. The submit button is disabled while createLoading is true.
   const submitOrder = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
+    // Order Step 02 -> Report field errors locally and require an active seller selection for an Admin submission.
     const validationErrors = validateOrderForm(form)
     setFormErrors(validationErrors)
     if (isAdmin && !assignedSellerId) {
@@ -480,12 +487,15 @@ export default function SellerDashboard() {
     setCreateError(null)
 
     try {
+      // Order Step 03 -> Generate one UUID for this submission and retain it for a manual retry while the draft stays mounted.
       submissionKey.current ??= crypto.randomUUID()
+      // Order Step 04A -> Pass the UUID and validated draft to the GraphQL client.
       const order = await createOrderRequest(
         { ...form, productName: form.productName?.trim() || undefined },
         submissionKey.current,
         isAdmin ? assignedSellerId : undefined,
       )
+      // Order Step 16A.3 -> Track the returned ID while the dashboard catches up and show the new order in the unfiltered list.
       pendingCreatedOrders.current.set(order.id, order)
       if (!orderSearch) {
         setOrders((current) =>
@@ -507,12 +517,14 @@ export default function SellerDashboard() {
         setError(null)
       }
       setCreateOpen(false)
+      // Order Step 16A.4 -> Reset the successful draft and release its key for the next order.
       setForm(emptyOrderForm())
       submissionKey.current = null
 
       toast.success(`Order ${order.orderNumber} created successfully.`);
 
     } catch (cause: unknown) {
+      // Order Failure -> Display validation or request errors. An unchanged draft retains its key even if the response was lost.
       if (cause instanceof ApiError && cause.details) {
         setFormErrors(fieldErrorsFrom(cause.details))
       }

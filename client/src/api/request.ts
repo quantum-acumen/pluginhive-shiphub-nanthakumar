@@ -34,6 +34,7 @@ export async function request<T>(
   const token = skipAccessToken ? null : getAccessToken()
   const headers = new Headers(init.headers)
   if (init.body && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json')
+  // Order Step 04A.3 -> Attach the session JWT before fetch. The create form owns retries of this mutation.
   if (token && !headers.has('Authorization')) headers.set('Authorization', `Bearer ${token}`)
   const response = await fetch(`${apiBaseUrl}${path}`, { ...init, headers })
 

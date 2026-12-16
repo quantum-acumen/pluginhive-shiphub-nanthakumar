@@ -47,6 +47,7 @@ export function createShippingController(rateService, shipmentService, trackingC
         throw new HttpError(400, 'INVALID_DOCUMENT_TYPE', 'Document type must be label or manifest.')
       }
       const shipment = await shipmentService.getShipment(id, request.auth.sellerId)
+      // Label Print Step 03 -> Check order access before serving a local manifest preview or requesting a stored label.
       const preview = request.query.format === 'preview'
       if (preview) response.set('Cache-Control', 'private, no-store')
       if (preview && type === 'manifest') {
@@ -73,6 +74,7 @@ export function createShippingController(rateService, shipmentService, trackingC
       response.status(result.replayed ? 200 : 201).json(result.shipment)
     }),
     createManifest: asyncHandler(async (request, response) => {
+      // Manifest Step 02A -> Use the authenticated seller scope and propagate the correlation ID to the document event.
       const result = await shipmentService.createManifest(
         request.params.id,
         request.auth.sellerId,

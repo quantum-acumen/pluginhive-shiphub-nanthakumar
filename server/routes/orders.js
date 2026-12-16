@@ -20,6 +20,7 @@ export function createOrdersRouter({
     searchIndex,
   )
   const shippingController = createShippingController(rateService, shipmentService, trackingClient)
+  // Order Step 05B -> Authenticate the alternative REST create route and all order and fulfilment routes below.
   router.use(authenticate)
   router.get('/', controller.list)
   router.post('/', controller.create)

@@ -22,6 +22,7 @@ export function createCarrierWebhookAuth(secret = process.env.CARRIER_WEBHOOK_SE
       next(new HttpError(401, 'INVALID_WEBHOOK_SIGNATURE', 'Webhook signature is invalid.'))
       return
     }
+    // Tracking Step 01.1 -> Authenticate the webhook using the signature over its original request bytes.
     const expected = createHmac('sha256', secret).update(request.rawBody).digest()
     const actual = Buffer.from(supplied, 'hex')
     if (!timingSafeEqual(expected, actual)) {

@@ -107,7 +107,9 @@ export function createAuthService({
   }
 
   async function authenticate(authorization) {
+    // Order Step 06 -> Verify the bearer JWT and check the current MongoDB account, role and linked seller before admitting the request.
     const claims = verifyAccessToken(bearerToken(authorization), secret)
+    // Order Failure -> Reject a disabled account or claims that no longer match the stored identity.
     const user = await users.findById(claims.sub)
     if (
       !user ||

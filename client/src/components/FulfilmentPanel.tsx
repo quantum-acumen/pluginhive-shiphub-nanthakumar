@@ -165,6 +165,7 @@ function FulfilmentPanel({ order, onOrderUpdated, onLabelGenerated }: Fulfilment
     }
   }, [onOrderUpdated, order.id, shouldPoll])
 
+  // Rate Comparison Step 01 -> Start a quote request for this order and package dimensions.
   const requestRates = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     setRatesLoading(true)
@@ -173,6 +174,7 @@ function FulfilmentPanel({ order, onOrderUpdated, onLabelGenerated }: Fulfilment
     setUnavailableCarriers([])
     try {
       const result = await getCarrierRates(order.id, dimensions)
+      // Rate Comparison Step 07 -> Display quotes and identify carriers that could not return rates.
       setRates(result.rates)
       setUnavailableCarriers(result.unavailableCarriers.map(({ carrierCode }) => carrierCode))
       setHasRequestedRates(true)
@@ -183,12 +185,14 @@ function FulfilmentPanel({ order, onOrderUpdated, onLabelGenerated }: Fulfilment
     }
   }
 
+  // Rate Selection Step 01 -> Submit the user's chosen rate for server-side verification.
   const chooseRate = async (rateId: string) => {
     setSelectingRate(rateId)
     setError(null)
     try {
       const updated = await selectCarrierRate(order.id, rateId, dimensions , order.sellerId)
       onOrderUpdated(updated)
+      // Rate Selection Step 06 -> Finish selection after handing the saved order back to the dashboard.
       setChangingRate(false)
       setRates([])
     } catch (cause) {
@@ -198,6 +202,7 @@ function FulfilmentPanel({ order, onOrderUpdated, onLabelGenerated }: Fulfilment
     }
   }
 
+  // Label Generation Step 01 -> Open the printable tab in the user gesture and request a shipping label.
   const generateLabel = async () => {
     const labelTab = openShipmentDocumentTab('parcel-label')
     setLabelLoading(true)
@@ -207,6 +212,7 @@ function FulfilmentPanel({ order, onOrderUpdated, onLabelGenerated }: Fulfilment
       setShipment(created)
       onLabelGenerated(order.id)
       if (labelTab) {
+        // Label Generation Step 08 -> Display the printable label using the shipment returned by the API.
         renderShippingLabel(labelTab, order, created)
       } else {
         setError('Label generated. Allow pop-ups, then choose “Open printable label” to view it.')
@@ -227,6 +233,7 @@ function FulfilmentPanel({ order, onOrderUpdated, onLabelGenerated }: Fulfilment
     }
   }
 
+  // Manifest Step 01 -> Request a manifest and display the returned shipment, including replays.
   const generateManifest = async () => {
     setManifestLoading(true)
     setError(null)
@@ -239,12 +246,15 @@ function FulfilmentPanel({ order, onOrderUpdated, onLabelGenerated }: Fulfilment
     }
   }
 
+  // Pickup Step 01 -> Record a manual pickup or later milestone. Pickup is a status change, not a carrier booking.
   const markStatus = async (status: ManualShipmentStatus) => {
     setStatusLoading(true)
     setError(null)
     try {
+      // Delivery Step 01 -> Submit the chosen milestone, including Delivered, through the shared status endpoint.
       const result = await markShipmentStatus(order.id, status)
       setShipment(result.shipment)
+      // Delivery Step 04 -> Apply the returned order alongside the shipment status for a manual update.
       onOrderUpdated(result.order)
     } catch (cause) {
       setError(errorMessage(cause, 'Unable to update shipment status.'))
@@ -253,6 +263,7 @@ function FulfilmentPanel({ order, onOrderUpdated, onLabelGenerated }: Fulfilment
     }
   }
 
+  // Label Print Step 01 -> Open a browser tab for the label or manifest and request its preview.
   const openDocument = async (type: 'label' | 'manifest') => {
     if (!shipment) return
     const tab = openShipmentDocumentTab(type === 'label' ? 'stored-label' : 'manifest')
@@ -266,6 +277,7 @@ function FulfilmentPanel({ order, onOrderUpdated, onLabelGenerated }: Fulfilment
       const document = await getShipmentDocument(order.id, type)
       if (tab.closed) return
       if (type === 'label') {
+        // Label Print Step 06 -> Render the stored label in the printable tab.
         renderStoredShippingLabel(tab, order, shipment, document)
       } else {
         renderShipmentManifest(tab, order, shipment, document)

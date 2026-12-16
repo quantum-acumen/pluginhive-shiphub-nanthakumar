@@ -60,6 +60,7 @@ const orderSchema = new mongoose.Schema(
 
 orderSchema.index(
   { idempotencyKey: 1 },
+  // Idempotency Check -> MongoDB enforces one order per supplied key across sellers. Unkeyed orders may coexist.
   { unique: true, sparse: true, name: 'unique_idempotency_key' },
 )
 orderSchema.index({ createdAt: -1 })

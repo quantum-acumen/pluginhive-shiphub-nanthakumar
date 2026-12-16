@@ -62,6 +62,7 @@ export function createApp({
     })
     next()
   })
+  // Tracing -> Carry request context into the Order Service for correlated spans.
   app.use(httpTracingMiddleware('order-service'))
   app.use((request, response, next) => {
     response.once('finish', () => {
@@ -106,6 +107,7 @@ export function createApp({
     response.type('text/plain; version=0.0.4; charset=utf-8').send(renderMetrics())
   })
   app.post(
+    // Order Step 05A -> Dispatch POST /graphql to the schema and resolver with authentication available in context.
     '/graphql',
     createGraphqlHandler({
       orderService,

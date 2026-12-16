@@ -26,6 +26,7 @@ export function createShipmentService({
       logger.info('Tracking event published', { outcome: 'tracking_event_published', eventId: message.eventId, correlationId: message.correlationId ?? null })
     } catch (error) {
       logger.error('Tracking event publish failed', { outcome: 'tracking_event_publish_failed', eventId: message.eventId, correlationId: message.correlationId ?? null, error })
+      // Document failure -> Label or manifest data is already saved. Retrying can publish its stable event ID again.
       throw new HttpError(503, 'TRACKING_QUEUE_UNAVAILABLE', 'Shipment was saved, but its tracking document event could not be queued. Retry the request.')
     }
   }
@@ -74,6 +75,7 @@ export function createShipmentService({
     },
     async createLabel(orderId, sellerId, correlationId) {
       validateOrderId(orderId)
+      // Label Generation Step 03 -> Load the seller-scoped order. A saved shipment can replay its document event.
       const { order, generatedLabel } = await orderService.getOrderForLabel(orderId, sellerId)
       requireOpenOrder(order)
       const owningSellerId = sellerId ?? order.sellerId
@@ -92,6 +94,7 @@ export function createShipmentService({
             'Select a carrier rate before generating a shipping label.',
           )
         }
+        // Label Generation Step 04 -> Reserve the Pending order before checking the selected carrier's current permissions.
         const labelToken = await orderService.reserveLabel(order)
         let labelReturned = false
         try {
@@ -103,6 +106,7 @@ export function createShipmentService({
           if (!carrierCodes.includes(carrierCode)) {
             throw new HttpError(409, 'CARRIER_INTEGRATION_UNAVAILABLE', 'The selected carrier has no shipping integration configured. Choose another carrier rate.')
           }
+          // Label Generation Step 05 -> Request the carrier label using the selected rate and stored shipping details.
           const label = await carrierClient.createLabel({
             orderNumber: order.orderNumber,
             clientOrderId: order.id,
@@ -118,6 +122,7 @@ export function createShipmentService({
             throw new HttpError(502, 'INVALID_CARRIER_RESPONSE', 'The carrier returned a label for a different carrier.')
           }
           // Save the carrier result and edit lock together against the order used for the label.
+          // Label Generation Step 06 -> Persist the returned label against the reservation to lock edits and support retries.
           savedLabel = await orderService.saveGeneratedLabel(order, {
             document: label,
             shipment: {
@@ -142,6 +147,7 @@ export function createShipmentService({
       const { shipment: shipmentData, document: label } = savedLabel
       try {
         if (typeof repository.createIfMissingForOrder === 'function') {
+          // Label Generation Step 07 -> Upsert one shipment per order and publish its stable label event when SQS is configured.
           const result = await repository.createIfMissingForOrder(shipmentData)
           await publishLabelEvent(result.shipment, label, correlationId)
           return {
@@ -173,6 +179,7 @@ export function createShipmentService({
         throw error
       }
     },
+    // Manifest Step 02B -> Validate ownership and the saved shipment, then reuse an existing manifest on retry.
     async createManifest(orderId, sellerId, correlationId) {
       validateOrderId(orderId)
       const order = await orderService.getOrder(orderId, undefined, sellerId)
@@ -192,8 +199,10 @@ export function createShipmentService({
         )
       }
 
+      // Manifest Step 03 -> Generate a reference for an eligible labelled shipment after handling existing-manifest replays.
       const manifestReference = `MAN-${randomUUID().slice(0, 12).toUpperCase()}`
       const manifestCreatedAt = new Date()
+      // Manifest Step 04 -> Atomically mark the shipment Manifested and record the manifest event in MongoDB.
       const manifested = await repository.markManifested(
         shipment._id ?? shipment.id,
         manifestReference,
@@ -207,6 +216,7 @@ export function createShipmentService({
         },
       )
       if (manifested) {
+        // Manifest Step 05 -> Queue the persisted manifest for document storage before returning the shipment.
         await publishManifestEvent(manifested, correlationId)
         return { shipment: toResponse(manifested), replayed: false }
       }
@@ -244,6 +254,7 @@ export function createShipmentService({
       if (shipment.status === input.status) {
         return { shipment: toResponse(shipment), order, duplicate: true }
       }
+      // Pickup Step 03 -> Require a manifest before recording manual pickup and enforce the transition table.
       if (input.status === 'PickedUp' && !shipment.manifestReference) {
         throw new HttpError(
           409,
@@ -268,6 +279,7 @@ export function createShipmentService({
       }
 
       const occurredAt = new Date()
+      // Pickup Step 04 -> Conditionally append the manual milestone, synchronize the order status and return both records.
       const result = await repository.applyEvent(
         shipment._id ?? shipment.id,
         allowedStatuses,
@@ -287,6 +299,7 @@ export function createShipmentService({
         )
       }
 
+      // Delivery Step 02 -> Derive the order update from the accepted manual shipment milestone.
       const nextOrderStatus = orderStatusForShipment(result.shipment.status)
       const updatedOrder = nextOrderStatus
         ? await orderService.updateOrderStatus(
@@ -302,6 +315,7 @@ export function createShipmentService({
         duplicate: result.duplicate,
       }
     },
+    // Tracking Step 06 -> Match the carrier and tracking number, deduplicate events and synchronize the order status.
     async processCarrierEvent(input, carrierCode) {
       if (
         !input ||

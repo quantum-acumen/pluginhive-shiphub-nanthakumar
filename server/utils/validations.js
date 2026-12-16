@@ -41,6 +41,7 @@ export  function validateOrderStatusInput(input) {
 
 
 
+// Order Step 09.1 -> Reject malformed keys before the database lookup. REST callers can omit the header.
 export function validateIdempotencyKey(key) {
   if (key === undefined) return
   if (

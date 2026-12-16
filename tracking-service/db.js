@@ -32,6 +32,7 @@ export function createTrackingDatabase({ connectionString, connectionTimeoutMs =
         );
       `)
     },
+    // Tracking Step 04.1 -> Completed IDs skip processing. Concurrent deliveries of an unfinished ID can both proceed.
     async beginEvent(message) {
       const result = await pool.query(`
         INSERT INTO tracking_events (event_id, event_type, version, correlation_id, status, payload)

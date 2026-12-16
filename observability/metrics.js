@@ -32,6 +32,7 @@ function increment(map, name, labels = {}, amount = 1) {
   map.set(name, metric)
 }
 
+// Order Step 15.1 -> Increment the creation counter on the insert path. Matching retries return before this call.
 export function recordOrderCreated() {
   increment(counters, 'shiphub_order_creations_total')
 }

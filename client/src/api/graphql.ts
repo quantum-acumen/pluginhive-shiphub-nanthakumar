@@ -37,11 +37,13 @@ export async function graphqlRequest<TData, TVariables extends object>(
   variables: TVariables,
 ): Promise<TData> {
   const token = getAccessToken()
+  // Order Step 04A.2 -> Send the mutation and variables together in the JSON request body.
   const response = await request<GraphQLResponse<TData>>('/graphql', {
     method: 'POST',
     body: JSON.stringify({ query, variables }),
   })
 
+  // Order Failure -> Surface GraphQL execution errors, including IDEMPOTENCY_CONFLICT, even on HTTP 200.
   if (response.errors?.length) {
     const firstError = response.errors[0]
     const error = new ApiError(firstError.message)
