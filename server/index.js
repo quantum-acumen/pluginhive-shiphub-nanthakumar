@@ -10,12 +10,10 @@ import { createReferenceRepository } from './repositories/referenceRepository.js
 import { userRepository } from './repositories/userRepository.js'
 import { createReferenceService } from './services/referenceService.js'
 import { createUserService } from './services/userService.js'
-import { createPasswordResetDelivery } from './services/passwordResetDelivery.js'
-import { createPasswordResetService } from './services/passwordResetService.js'
 import { createAuthService } from './services/authService.js'
 import { createCarrierClient } from './services/carrierClient.js'
-import { createRateConfigurationRepository } from './repositories/rateConfigurationRepository.js'
-import { createRateConfigurationService } from './services/rateConfigurationService.js'
+import { createCarrierBaseRateService } from './services/carrierBaseRateService.js'
+import { createCarrierRateCardRepository } from './repositories/carrierRateCardRepository.js'
 import { createRateService } from './services/rateService.js'
 import { createShipmentService } from './services/shipmentService.js'
 import * as orderService from './services/orderService.js'
@@ -41,11 +39,6 @@ export async function startServer() {
     config.carrierMockApiKey,
     config.carrierWebhookSecret,
   ])
-  const notifySeller = createPasswordResetDelivery({
-    endpoint: process.env.PASSWORD_RESET_MAIL_URL,
-    key: process.env.PASSWORD_RESET_MAIL_KEY,
-    clientOrigin: config.clientOrigin,
-  })
   const pool = createPostgresPool(
     config.databaseUrl,
     config.postgresConnectionTimeoutMs,
@@ -99,11 +92,7 @@ export async function startServer() {
     createReferenceRepository(pool),
     { invalidateRates: () => rateCache.invalidate() },
   )
-  const rateConfigurations = createRateConfigurationService({
-    repository: createRateConfigurationRepository(pool),
-    referenceService,
-    invalidateRates: () => rateCache.invalidate(),
-  })
+  const baseRates = createCarrierBaseRateService({ referenceService, repository: createCarrierRateCardRepository() })
   const carrierClient = createCarrierClient({
     baseUrl: config.carrierApiUrl,
     apiKey: config.carrierMockApiKey,
@@ -136,15 +125,9 @@ export async function startServer() {
     referenceService,
     userService,
     authService,
-    rateConfigurations,
-    passwordResets: createPasswordResetService({
-      referenceService,
-      notifySeller,
-      notifyAdmin: () => io.to('admins').emit('password-reset:requested'),
-      invalidateSessions: (userId) => io.in(`user:${userId}`).disconnectSockets(true),
-    }),
+    baseRates,
     rateService: createRateService({
-      orderService, carrierClient, rateConfigurations, cache: rateCache, listPermittedCarriers: referenceService.listPermittedCarriers,
+      orderService, carrierClient, baseRates, cache: rateCache, listPermittedCarriers: referenceService.listPermittedCarriers,
     }),
     shipmentService,
     trackingClient,

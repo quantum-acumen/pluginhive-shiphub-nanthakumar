@@ -462,7 +462,7 @@ export default function SellerDashboard() {
       submissionKey.current ??= crypto.randomUUID()
       // Order Step 04A -> Pass the UUID and validated draft to the GraphQL client.
       const order = await createOrderRequest(
-        { ...form, productName: form.productName?.trim() || undefined },
+        { ...form, productName: form.productName?.trim() || undefined, productCategory: form.productCategory?.trim() || undefined },
         submissionKey.current,
         isAdmin ? assignedSellerId : undefined,
       )
@@ -626,6 +626,7 @@ export default function SellerDashboard() {
                   </div>
                   <dl className="detail-grid">
                     <div><dt>Customer</dt><dd>{selectedOrder.customerName}</dd></div>
+                    {selectedOrder.productCategory && <div><dt>Product category</dt><dd>{selectedOrder.productCategory}</dd></div>}
                     <div><dt>Shipment date</dt><dd>{formatOrderDate(selectedOrder.shipmentDate)}</dd></div>
                     <div><dt>Estimated delivery</dt><dd>{formatOrderDate(selectedOrder.estimatedDelivery)}</dd></div>
                     <div><dt>Packages</dt><dd>{selectedOrder.packageCount}</dd></div>
@@ -753,7 +754,7 @@ export default function SellerDashboard() {
                 event.preventDefault()
                 applySearch(searchText)
               }}>
-                <label htmlFor="customer-search">Search by customer or product</label>
+                {/* <label htmlFor="customer-search">Search by customer or product</label> */}
                 <div className="search-controls">
                   <input
                     id="customer-search"
@@ -778,7 +779,7 @@ export default function SellerDashboard() {
                 </div>
               </form>
               <div className="order-status-filter">
-                <label htmlFor="order-status-filter">Order status</label>
+                {/* <label htmlFor="order-status-filter">Order status</label> */}
                 <select
                   id="order-status-filter"
                   value={orderStatusFilter ?? ''}
@@ -885,6 +886,13 @@ export default function SellerDashboard() {
                       onChange={(event) => updateForm({ productName: event.target.value })}
                     />
                     {formErrors.productName && <span className="field-error" id="product-name-error">{formErrors.productName}</span>}
+                  </label>
+                  <label htmlFor="order-product-category">Product category (optional)
+                    <input id="order-product-category" maxLength={120} value={form.productCategory ?? ''}
+                      aria-invalid={Boolean(formErrors.productCategory)}
+                      aria-describedby={formErrors.productCategory ? 'product-category-error' : undefined}
+                      onChange={(event) => updateForm({ productCategory: event.target.value })} />
+                    {formErrors.productCategory && <span className="field-error" id="product-category-error">{formErrors.productCategory}</span>}
                   </label>
                   <label htmlFor="order-origin">
                     Origin

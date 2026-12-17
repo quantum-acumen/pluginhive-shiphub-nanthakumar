@@ -14,7 +14,6 @@ export function attachSocketServer(server, { clientOrigin, authService }) {
   })
   io.on('connection', (socket) => {
     const identity = socket.data.identity
-    if (identity.userId) socket.join(`user:${identity.userId}`)
     if (identity.role === 'seller' && identity.sellerId) socket.join(`seller:${identity.sellerId}`)
     if (identity.role === 'admin') socket.join('admins')
   })

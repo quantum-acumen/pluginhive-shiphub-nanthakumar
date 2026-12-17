@@ -87,7 +87,6 @@ Each task has a distinct execution role and task role. The execution role reads 
 | `ADMIN_EMAIL`, `ADMIN_NAME` | Local bootstrap account. The name defaults to ShipHub Admin. | Email **Open**. The application uses the same default name. |
 | `JWT_SECRET`, `ADMIN_PASSWORD`, `USER_ADMIN_API_KEY` | Supply locally through ignored environment configuration or a supported `_FILE` setting. | **Open** · SSM `/shiphub/prod/api/jwt-secret`, `/shiphub/prod/api/admin-password`, and `/shiphub/prod/api/user-admin-api-key`, respectively. |
 | `INTERNAL_EVENT_SECRET`, `CARRIER_MOCK_API_KEY`, `CARRIER_WEBHOOK_SECRET` | Shared across the relevant local processes. | **Open** · SSM `/shiphub/prod/shared/internal-event-secret`, `/shiphub/prod/shared/carrier-mock-api-key`, and `/shiphub/prod/shared/carrier-webhook-secret`, respectively. |
-| `PASSWORD_RESET_MAIL_URL`, `PASSWORD_RESET_MAIL_KEY` | Optional local relay. Keep its key in local configuration. | **Open**. Both are omitted from the current task definition. If approved, use SSM `/shiphub/prod/api/password-reset-mail-key` and add an API execution-role grant. This parameter is reserved in the plan and is yet to be provisioned. |
 | `AWS_REGION`, `AWS_DEFAULT_REGION`, `AWS_ACCOUNT_ID` | Use the selected development account and region when exercising AWS integrations. The API accepts `AWS_DEFAULT_REGION` as a fallback. | **Open**. The deployment requires an explicit `AWS_REGION` and account ID. The region in the cost estimate is for pricing only. |
 | `AWS_PROFILE`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN` | When local AWS tests are needed, use an authenticated local AWS profile or temporary credentials outside Git. Compose accepts the credential variables when needed. | Omit these variables from task definitions and GitHub configuration. ECS uses task roles and the deploy workflow uses GitHub OIDC. |
 | `TRACKING_QUEUE_URL`, `TRACKING_DLQ_URL`, `TRACKING_DOCUMENTS_BUCKET` | Use development resources when running the tracking worker or the full Compose stack. | **Open**. Supply distinct SQS queue URLs and a private S3 bucket. |
@@ -139,7 +138,6 @@ Owners are proposed roles. Target date assumes the next class day is 2026-12-17.
 | Database providers and credentials | RDS PostgreSQL for two logical databases, managed MongoDB with TLS, separate migration identities, network-isolated Redis and supported private search. | Database owner | 2026-12-17 |
 | OIDC trust, GitHub reviewers, and SSM keys | Main-only production environment, protected workflow changes, scoped deploy role, and dedicated SSM secrets. | Security owner | 2026-12-17 |
 | Metrics, traces, and alarms | Add a private collector after budgets and sampling are reviewed. Route deployment failures and DLQ alarms to the operator. | Observability owner | 2026-12-17 |
-| Password reset relay | Leave mail delivery disabled for the Day 41 class environment pending provider and data handling approval. | Application owner | 2026-12-17 |
 
 ## PR description
 

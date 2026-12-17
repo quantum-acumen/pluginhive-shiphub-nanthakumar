@@ -202,7 +202,7 @@ flowchart TD
     Eligible -->|Yes| QuoteService --> Cache
     CarrierWrite -.->|"Best-effort invalidation"| Cache
     SellerWrite -.->|"Best-effort invalidation"| Cache
-    Quotes --> ApplyPricing --> Select
+    Quotes --> Select
 
     subgraph CARRIER["16 · External Carrier API Boundary"]
         CarrierAPI["Carrier Mock<br/>POST /rates · POST /labels · POST /events"]
@@ -313,21 +313,19 @@ flowchart TD
 
     subgraph CONFIGURATION["20 · Rate Configuration"]
         RateEdit["Carriers → Rate integration pencil<br/>RateConfigurationDialog"]
-        RateGuard{"Admin JWT and valid carrier, seller assignment, service, currency and amounts?"}
-        RateWrite["Save rate and audit revision in one PostgreSQL transaction"]
+        RateGuard{"Admin JWT and valid carrier, service, currency and prices?"}
+        RateWrite["Save rate and revision in MongoDB"]
         RateError["Show invalid, duplicate, stale revision or storage error"]
-        RateRules[("rate_configurations · rate_configuration_history")]
-        ApplyPricing["Read active rates for the current seller and carrier<br/>Apply markup, additional shipping charge and surcharge"]
+        RateRules[("carrier_rate_cards")]
+        PriceRates["Calculate service rates for assigned carriers"]
         RateEdit --> RateGuard
         RateGuard -->|Yes| RateWrite --> RateRules
         RateGuard -->|No| RateError
         RateWrite -->|"Duplicate or stale write, or storage failure"| RateError
-        RateRules --> ApplyPricing
+        RateRules --> PriceRates
     end
     Admin --> RateEdit
-    RateWrite -.->|"Best-effort cache invalidation after commit"| Cache
-    ApplyPricing -->|"Final price only"| SellerOrders
-    ApplyPricing -->|"Pricing read unavailable"| RecoverRate
+    PriceRates --> Quotes
 
     subgraph FILTERS["21 · Dashboard Filtering"]
         FilterForm["Debounced order search and order status dropdown<br/>Changing the status resets pagination"]
@@ -352,36 +350,6 @@ flowchart TD
     ReferenceRows --> Refs
     ReferenceRows --> Users
 
-    subgraph RECOVERY["22 · Seller Password Recovery"]
-        Forgot["API client → POST /api/v1/auth/password/reset/request"]
-        Requested{"Rate limit and eligible linked seller?"}
-        PendingReset["Record one Pending request<br/>Generic 202 and notify connected admins"]
-        ResetReview{"Admin JWT and verified seller review?"}
-        RejectedReset["Record rejection and reason<br/>Send registered email"]
-        ApprovedReset["Store Approved state, token digest and expiry<br/>Send link to registered email"]
-        ResetMail["Configured HTTPS mail relay"]
-        ResetValidation{"Valid single-use link, matching strong password and current account?"}
-        ResetCommit["Atomically hash password, complete request and consume token<br/>Rotate JWT version and disconnect active seller sockets"]
-        ResetFailure["Show invalid, expired, unavailable or storage error"]
-        Forgot --> Requested
-        Requested -->|"Eligible"| PendingReset --> ResetReview
-        Requested -->|"Ineligible"| GenericReset["Return generic 202"]
-        Requested -->|"Invalid input or rate limit"| ResetFailure
-        ResetReview -->|Approve| ApprovedReset --> ResetMail
-        ResetReview -->|Reject| RejectedReset --> ResetMail
-        ResetReview -->|"Invalid or unauthorized"| ResetFailure
-        ResetMail -->|"Link opened"| ResetValidation
-        ResetMail -->|"Delivery failure"| ResetRetry["Show delivery failure and permit admin resend"]
-        ResetValidation -->|Yes| ResetCommit
-        ResetValidation -->|No| ResetFailure
-    end
-    ResetAdmin["Admin API client"] --> ResetReview
-    PendingReset --> Users
-    RejectedReset --> Users
-    ApprovedReset --> Users
-    ResetCommit --> Users
-    ResetCommit --> Start
-
     subgraph FUTURE["Proposed extensions"]
         Enforce["Enforce Admin-only seller provisioning"]
         RealCarrier["Production carrier adapter<br/>Pickup booking and carrier void support"]
@@ -393,7 +361,7 @@ flowchart TD
     class Refs,TrackingDB,Users,Source,View,Cache,RateRules data
     class Main,Bucket,DLQ aws
     class Observation,Watch monitor
-    class Denied,APIError,Fix,Rollback,RecoverRate,RecoverLabel,Retry,Operator,RetryProducer,RateError,ResetFailure,ResetRetry danger
+    class Denied,APIError,Fix,Rollback,RecoverRate,RecoverLabel,Retry,Operator,RetryProducer,RateError danger
     class Enforce,RealCarrier proposed
     classDef browser fill:#dbeafe,stroke:#2563eb,color:#172554
     classDef data fill:#ede9fe,stroke:#7c3aed,color:#2e1065
@@ -549,22 +517,13 @@ Sources. [Order PostgreSQL schema](../server/db/postgres-schema.sql), [tracking 
 
 | Screen | API and execution path |
 | --- | --- |
-| Carrier rate editor | `GET/POST /api/v1/carriers/:id/rate-configurations` and `PATCH /api/v1/carriers/:id/rate-configurations/:configurationId` call `rateConfigurationService.list/save`. Admins can filter by seller, shipping service, status, and markup type. `GET …/:configurationId/history` pages the recorded revisions. All four routes require an admin JWT. |
+| Carrier rate editor | The administrator dialog uses `/api/v1/carriers/:id/rate-card` and its `/configurations` routes to manage carrier service rates and read their revisions. |
 | Order status and search | The Orders screen filters by order status and offers customer or product search. Both use `GET /api/v1/search/orders`, which calls `orderService.searchOrders`. The API also accepts order ID or order number, tracking number, shipment status, seller ID, carrier, service, customer, product, created and shipment date ranges, sort, and pagination. The seller ID for seller requests comes from the authenticated session. Text queries retain the existing OpenSearch candidate window of 1,000 before MongoDB validates ownership and applies the filters. A search outage returns `503` for text queries. |
 | Seller and carrier directories | `GET /api/v1/sellers?page=…` and `GET /api/v1/carriers?page=…` call the paginated reference service. Existing unpaged reads continue to serve selectors. Seller account status prefers the linked MongoDB login and falls back to the PostgreSQL reference record. |
 
-Fixed markups and charges use the configured quote currency. A percentage markup applies to the carrier price before the two additional charges. An active seller-specific rule wins over the carrier default for the same shipping service and currency. With no applicable rule, the base carrier price is returned. Only one rule may occupy a carrier, service, currency, and seller scope. Edit conflicts return `409` and prompt a reload.
+Redis caches raw quotes from Carrier Mock. For carriers with saved service configurations, the Order Service calculates quotes from the current MongoDB rates. Selection rechecks available rates and persists the selected amount and rate identifier for label generation. Existing selected rates and shipments retain their saved amounts.
 
-Redis caches raw carrier quotes. `rateService.authorizedRates` reads applicable rules from PostgreSQL after the permission recheck, prices and sorts the quotes, and returns the final amount. A rate rule revision changes the seller-facing quote identifier. Selection validates that identifier again and persists the final amount with the original carrier identifier needed for label generation. Existing selected rates and shipments retain their saved amounts. If Redis invalidation fails, normal comparison still uses the latest database rules.
-
-### Seller password recovery
-
-- `POST /api/v1/auth/password/reset/request` accepts a seller email and returns a generic `202`. It limits submissions to five per IP over 15 minutes and uses a conditional MongoDB write with a per-account cooldown. Pending requests expire after 48 hours. An admin Socket.IO notification carries no seller data.
-- `GET /api/v1/admin/password-resets` pages requests by status. `PATCH /api/v1/admin/password-resets/:id` requires an admin JWT and either verified approval, a rejection reason, or a resend. The current request, token digest, and its recent audit events live with the seller user document. Application logs record requests, decisions, delivery failures, and completions.
-- Set `PASSWORD_RESET_MAIL_URL` and `PASSWORD_RESET_MAIL_KEY` to enable delivery. The configured HTTPS relay receives a bearer-authenticated JSON POST with `to`, `subject`, `text`, and `requestId`. ShipHub sends to the registered address recorded in the request after checking it still matches the account. When no relay is configured, review returns `503` and the request stays pending. A relay failure after review leaves the recorded decision visible and allows resend after one minute. Resending an approved link replaces its previous token digest.
-- The approval link expires after 30 minutes and carries the token in the browser URL fragment. `GET /api/v1/auth/password/reset/validate` checks the Bearer token. `POST /api/v1/auth/password/reset/complete` checks the token again and receives the two RSA-OAEP encrypted password fields. The credential update consumes the token, writes the password hash, rotates the seller's session version, and records completion atomically. The seller returns to sign in.
-
-Sources. [Rate validation and application](../server/services/rateConfigurationService.js), [order search](../server/services/orderService.js), [reference filters](../server/services/referenceFilters.js), [password reset routes](../server/routes/passwordResets.js), [password reset state transitions](../server/services/passwordResetService.js), [OWASP forgot password guidance](https://cheatsheetseries.owasp.org/cheatsheets/Forgot_Password_Cheat_Sheet.html).
+Sources. [Carrier rate calculation](../server/services/carrierBaseRateService.js), [order search](../server/services/orderService.js), [reference filters](../server/services/referenceFilters.js).
 
 ### SQS envelope and document lifecycle
 
@@ -622,13 +581,115 @@ Sources. [Tracing instrumentation](../observability/tracing.js), [metrics implem
 5. Add a projection-lag panel and alert, API duration histograms, an operator-facing failed-event report, and explicit CloudWatch notification actions. Test those alerts with controlled local or sandbox failures.
 6. Add ongoing Socket.IO session revalidation and connect manual and queue-disabled status updates to a common authorized notification path. Instrument the internal callback explicitly where trace coverage is needed.
 
-## 17. Rate, filtering, and recovery change inventory
+## 17. Rate and filtering change inventory
 
 | Area | Added | Updated |
 | --- | --- | --- |
 | React screens | `RateConfigurationDialog.tsx`, `ReferencePagination.tsx`, `hooks/useReferencePage.ts` | `App.tsx`, `App.css`, `ReferenceManager.tsx`, `AdminSellersPanel.tsx`, `SellerDashboard.tsx`, `SellerLogin.tsx`, `SetSellerPassword.tsx`, `auth/AuthProvider.tsx` |
 | Frontend API | `rateConfigurations.ts` | `auth.ts`, `orders.ts`, `references.ts` |
-| API and application | `routes/passwordResets.js` | `app.js`, `index.js`, `realtime.js`, `routes/carriers.js`, `routes/sellers.js` |
-| Services | `rateConfigurationService.js`, `referenceFilters.js`, `passwordResetService.js`, `passwordResetDelivery.js` | `authService.js`, `orderService.js`, `rateService.js`, `referenceService.js`, `userService.js`, `constants/carrierCodes.js`, `utils/validations.js` |
-| Data | `repositories/rateConfigurationRepository.js` | `db/postgres-schema.sql`, `models/Order.js`, `models/Shipment.js`, `models/users.js`, `repositories/orderRepository.js`, `repositories/referenceRepository.js`, `repositories/userRepository.js` |
+| API and application | | `app.js`, `index.js`, `realtime.js`, `routes/carriers.js`, `routes/sellers.js` |
+| Services | `referenceFilters.js` | `authService.js`, `orderService.js`, `rateService.js`, `referenceService.js`, `userService.js`, `constants/carrierCodes.js`, `utils/validations.js` |
+| Data | `repositories/carrierRateCardRepository.js` | `db/postgres-schema.sql`, `models/Order.js`, `models/Shipment.js`, `models/users.js`, `repositories/orderRepository.js`, `repositories/referenceRepository.js`, `repositories/userRepository.js` |
 | Verification and configuration | | `server/scripts/validate-postgres-schema.js`, `server/test/integration/database.integration.test.js`, `.env.example`, `docker-compose.yml`, `docs/endtoend.md` |
+
+## Carrier base rate configuration
+
+In **Carriers**, open a carrier’s rate configuration dialog. Administrators can manage service base rates in this dialog. Sellers get only calculated quotes for their assigned, active carriers through the existing order endpoints.
+
+The Order Service stores service configurations and their revision snapshots in the existing MongoDB `carrier_rate_cards` collection. It adds a unique carrier code index and extends each carrier document with `configurations`, `configurationHistory`, and an optimistic concurrency version. The MongoDB startup or one-shot deployment migration creates the index. Existing rate cards continue to provide the default for a carrier until its first service configuration is saved.
+
+A zone names a service’s configured origin and destination restrictions. Enter a location or product category per line to require a case-insensitive exact match with the order. Empty lists allow all values. A category restriction requires an order category. Quote dates use the current UTC day, and both effective-date endpoints are inclusive. If a service matches several zones, the service chooses the configuration with the most restrictions, then uses zone name to break ties. There is one quote per service and no currency conversion. Availability is checked before a quote is returned.
+
+### API
+
+Use an administrator bearer token for the configuration endpoints.
+
+| Method and path | Purpose |
+| --- | --- |
+| `GET /api/v1/carriers/:id/rate-card` | Read the existing default rate card for the modal. |
+| `GET /api/v1/carriers/:id/rate-card/configurations` | List current service configurations and supported ISO currency codes. |
+| `POST /api/v1/carriers/:id/rate-card/configurations` | Create a service configuration. |
+| `PATCH /api/v1/carriers/:id/rate-card/configurations/:configurationId` | Replace a service configuration using its current revision. |
+| `PATCH /api/v1/carriers/:id/rate-card/configurations/:configurationId/status` | Activate or deactivate with `isActive` and the current `revision`. |
+| `GET /api/v1/carriers/:id/rate-card/configurations/:configurationId/history?page=1&pageSize=10` | Read newest-first revision snapshots with timestamps and actors. |
+| `POST /api/v1/carriers/:id/rate-card/configurations/preview` | Preview a draft with `configuration`, `shipment`, and optional UTC `shipDate`. |
+| `POST /api/v1/orders/:id/rates` | Calculate quotes from the stored, authorized order and supplied dimensions. Ineligible services appear in `unavailableCarriers` with a reason and optional service name. |
+| `POST /api/v1/orders/:id/rate` | Recalculate and confirm a quote by its rate ID. Persist the pricing breakdown on the order. |
+
+Example configuration request:
+
+```json
+{
+  "serviceName": "Priority",
+  "zone": "Regional",
+  "currency": "USD",
+  "pricingType": "linear",
+  "basePrice": 15,
+  "pricePerKg": 3,
+  "minimumWeightKg": 0.5,
+  "maximumWeightKg": 20,
+  "volumetricDivisor": 5000,
+  "roundingIncrementKg": 0.5,
+  "maximumDimensions": { "lengthCm": 120, "widthCm": 90, "heightCm": 90 },
+  "origins": ["Austin"],
+  "destinations": ["Dallas"],
+  "productCategories": ["Books"],
+  "deliveryDays": 2,
+  "effectiveStart": "2026-12-01",
+  "effectiveEnd": null,
+  "isActive": true
+}
+```
+
+A successful create returns the configuration, its ID, revision 1, creator and updater IDs, and timestamps. For slab pricing, use `"pricingType": "slab"` and supply `"slabs": [{"fromKg": 0, "toKg": 0.5, "price": 5}, {"fromKg": 0.5, "toKg": 1, "price": 8}]`. Each interval uses `fromKg < weight <= toKg`. Gaps are permitted and return `no_matching_slab` when reached after rounding. Duplicate or overlapping active rates for the same carrier, service, and zone return HTTP 409.
+
+Preview wraps the configuration above with a shipment such as `{"origin":"Austin","destination":"Dallas","productCategory":"Books","weightKg":5,"dimensions":{"lengthCm":20,"widthCm":20,"heightCm":10}}` and optional `"shipDate":"2026-12-20"`. The response contains the calculated carrier rate.
+
+```json
+{
+  "price": 30,
+  "currency": "USD",
+  "chargeableWeightKg": 5,
+  "volumetricWeightKg": 0.8
+}
+```
+
+When no quote is available, preview returns a reason such as `{"reason":"unsupported_weight"}`. Configured seller quotes include the calculated price and the service rate revision.
+
+### Calculation flow
+
+```mermaid
+flowchart TD
+  A[Admin saves service base rate] --> B[Validate fields, dates and prices]
+  B --> C[Check overlapping active configurations]
+  C --> D[Save configuration and revision atomically in MongoDB]
+  E[Seller requests rates for their order] --> F[Authorize order and active carrier assignments]
+  F --> G{Carrier has configured service rates}
+  G -->|No| H[Request legacy quote from Carrier Mock]
+  G -->|Yes| I[Check effective dates, route, category and dimensions]
+  I --> J[Calculate actual and volumetric weight, then apply minimum and rounding]
+  J --> K[Check maximum weight and calculate linear or slab price]
+  K --> L[Check carrier transport availability]
+  I -->|Ineligible| M[Return service reason]
+  J -->|Weight exceeds limit| M
+  K -->|Slab gap| M
+  H --> O[Group quotes by currency and return]
+  L --> O
+  O --> P[Recalculate when seller selects a rate]
+  P --> Q[Save selected price and breakdown on the order]
+  Q --> R[Generate label using the confirmed quote]
+```
+
+Configured quotes calculate money in ISO currency minor units. A confirmed quote uses its stored price and revision for label generation. Legacy quotes retain their existing volumetric factor and route multiplier.
+
+### Implementation files
+
+| Area | Files |
+| --- | --- |
+| MongoDB schema | `server/models/CarrierRateCard.js`, `server/models/Order.js`, `server/db/mongo.js` |
+| Rate storage and calculation | `server/repositories/carrierRateCardRepository.js`, `server/repositories/orderRepository.js`, `server/services/carrierBaseRateService.js`, `server/services/carrierRatePricing.js`, `server/services/rateMoney.js`, `server/services/rateService.js` |
+| API, auth wiring and shipment integration | `server/app.js`, `server/index.js`, `server/routes/carriers.js`, `server/routes/webhooks.js`, `server/graphql/schema.graphql`, `server/utils/commons.js`, `server/utils/validations.js`, `server/services/carrierClient.js`, `server/services/shipmentService.js` |
+| Carrier Mock | `carrier-mock/rates.js`, `carrier-mock/server.js` |
+| Admin and seller UI | `client/src/components/RateConfigurationDialog.tsx`, `client/src/components/CarrierBaseRatePanel.tsx`, `client/src/components/FulfilmentPanel.tsx`, `client/src/components/SellerDashboard.tsx`, `client/src/components/AdminOrderEditForm.tsx`, `client/src/App.css` |
+| Client API and formatting | `client/src/api/rateConfigurations.ts`, `client/src/api/orders.ts`, `client/src/types/order.ts`, `client/src/utils/rateDisplay.ts`, `client/src/utils/errorHandler.ts` |
+| Tests and documentation | `server/test/unit/carrierBaseRates.test.js`, `server/test/integration/database.integration.test.js`, `carrier-mock/test/server.test.js`, `docs/endtoend.md` |

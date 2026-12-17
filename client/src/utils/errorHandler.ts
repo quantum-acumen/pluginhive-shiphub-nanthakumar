@@ -14,6 +14,16 @@ const statusMessages: Readonly<Partial<Record<number, string>>> = {
 }
 
 const businessErrors = new Map<string, readonly [number, string?]>([
+  ['INVALID_CARRIER_RATE_CONFIGURATION', [400, 'Check the service, zone, weight limits, and rate settings.']],
+  ['INVALID_RATE_CURRENCY', [400, 'Select a supported ISO currency.']],
+  ['INVALID_VOLUMETRIC_DIVISOR', [400, 'Enter a volumetric divisor between 1 and 1,000,000.']],
+  ['INVALID_RATE_DATES', [400, 'Select valid effective dates with the end on or after the start.']],
+  ['INVALID_RATE_PRICE', [400, 'Enter non-negative amounts using the selected currency’s precision.']],
+  ['INVALID_WEIGHT_SLAB', [400, 'Enter at least one weight slab with a lower and upper limit within the service weight range.']],
+  ['OVERLAPPING_WEIGHT_SLABS', [400, 'Weight slabs overlap. Adjust the ranges before saving.']],
+  ['INVALID_RATE_SHIPMENT', [400, 'Check the shipment locations, weight, and package dimensions.']],
+  ['DUPLICATE_CARRIER_RATE', [409, 'An active rate for this service and zone already covers these dates.']],
+  ['CARRIER_RATE_CHANGED', [409, 'This rate changed. Reopen the configuration and try again.']],
   ['INVALID_SELLER_BUSINESS_CATEGORIES', [400, 'Choose valid business categories. If Other is selected, enter a new category of 1 to 80 characters.']],
   ['VALIDATION_ERROR', [400]],
   ['BAD_USER_INPUT', [400]],
@@ -28,14 +38,9 @@ const businessErrors = new Map<string, readonly [number, string?]>([
   ['DATABASE_UNAVAILABLE', [503]],
   ['INVALID_CREDENTIALS', [401, 'Email or password is incorrect.']],
   ['LOGIN_UNAVAILABLE', [503, 'Sign-in is busy. Please try again later.']],
-  ['INVALID_EMAIL', [400, 'Enter a valid email address.']],
   ['WEAK_PASSWORD', [400, 'Choose a less predictable passphrase of 15 to 128 characters.']],
   ['PASSWORD_MISMATCH', [400, 'The passwords do not match.']],
   ['PASSWORD_UNCHANGED', [400, 'Choose a different password.']],
-  ['INVALID_RESET_LINK', [400, 'This password reset link is invalid or has expired. Request a new link.']],
-  ['INVALID_REVIEW', [400, 'Verify the seller before approval, or enter a rejection reason.']],
-  ['RESET_REQUEST_CHANGED', [409, 'This request changed. Refresh the list and try again.']],
-  ['RESET_DELIVERY_UNAVAILABLE', [503, 'Password reset email delivery is temporarily unavailable.']],
   ['DUPLICATE_USER', [409, 'An account with this email already exists.']],
   ['DUPLICATE_RECORD', [409, 'A record with these details already exists.']],
   ['INVALID_REFERENCE', [400, 'A selected record is no longer available. Refresh and try again.']],
@@ -67,9 +72,6 @@ const businessErrors = new Map<string, readonly [number, string?]>([
   ['ORDER_SEARCH_UNAVAILABLE', [503, 'Order search is temporarily unavailable.']],
   ['INVALID_SEARCH', [400, 'Check the search text, dates, and filters.']],
   ['INVALID_FILTER', [400, 'Check the selected filters.']],
-  ['INVALID_CONFIGURATION', [400, 'Enter a shipping service, a three-letter currency, and valid charges with up to two decimal places.']],
-  ['RATE_CONFIGURATION_CHANGED', [409, 'This configuration changed. Reload it and try again.']],
-  ['DUPLICATE_RATE_CONFIGURATION', [409, 'A rate configuration already exists for this carrier, service, currency, and seller scope.']],
 ])
 
 // Reconstruct field feedback from known fields. The server's raw text never becomes UI copy.
@@ -78,6 +80,7 @@ const validationFields = new Map([
   ['origin', 'Enter an origin of up to 120 characters.'],
   ['destination', 'Enter a destination of up to 120 characters.'],
   ['productName', 'Enter a product name of up to 120 characters.'],
+  ['productCategory', 'Enter a product category of up to 120 characters.'],
   ['shipmentDate', 'Enter a valid shipment date.'],
   ['estimatedDelivery', 'Enter a valid delivery date on or after the shipment date.'],
   ['packageCount', 'Enter at least one package.'],

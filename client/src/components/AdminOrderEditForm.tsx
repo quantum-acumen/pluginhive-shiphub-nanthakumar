@@ -20,6 +20,7 @@ function AdminOrderEditForm({
 }: AdminOrderEditFormProps) {
   const [form, setForm] = useState<CreateOrderInput>({
     customerName: order.customerName,
+    productCategory: order.productCategory ?? '',
     origin: order.origin,
     destination: order.destination,
     shipmentDate: order.shipmentDate,
@@ -54,7 +55,7 @@ function AdminOrderEditForm({
     setSaving(true)
     try {
       // Order Update Step 01 -> Submit the edited draft and hand the server's saved order back to the dashboard.
-      onUpdated(await updateOrder(order.id, form))
+      onUpdated(await updateOrder(order.id, { ...form, productCategory: form.productCategory?.trim() || null }))
     } catch (cause) {
       if (cause instanceof ApiError && cause.code === 'ORDER_LABEL_ALREADY_GENERATED') {
         onLabelGenerated(order.id)
@@ -71,19 +72,19 @@ function AdminOrderEditForm({
     key: keyof CreateOrderInput,
     label: string,
     type: 'text' | 'date' | 'number' = 'text',
-    options: { min?: string; step?: string; maxLength?: number } = {},
+    options: { min?: string; step?: string; maxLength?: number; optional?: boolean } = {},
   ) => (
     <label key={key} htmlFor={`edit-${order.id}-${key}`}>
       {label}
       <input
         id={`edit-${order.id}-${key}`}
         type={type}
-        required
+        required={!options.optional}
         min={options.min}
         step={options.step}
         maxLength={options.maxLength}
         aria-invalid={Boolean(errors[key])}
-        value={form[key]}
+        value={form[key] ?? ''}
         onChange={(event) => {
           const value =
             type === 'number' ? Number(event.target.value) : event.target.value
@@ -100,6 +101,7 @@ function AdminOrderEditForm({
       <h2>Edit order details</h2>
       <div className="form-grid">
         {field('customerName', 'Customer name', 'text', { maxLength: 120 })}
+        {field('productCategory', 'Product category', 'text', { maxLength: 120, optional: true })}
         {field('origin', 'Origin', 'text', { maxLength: 120 })}
         {field('destination', 'Destination', 'text', { maxLength: 120 })}
         {field('shipmentDate', 'Shipment date', 'date')}

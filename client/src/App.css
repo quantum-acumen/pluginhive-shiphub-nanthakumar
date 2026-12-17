@@ -1156,6 +1156,10 @@ td {
   margin: 0;
 }
 
+.rate-dialog:has(.carrier-rate-form) .carrier-rate-summary {
+  display: none;
+}
+
 .rate-dialog .table-scroll {
   margin-top: 1rem;
 }

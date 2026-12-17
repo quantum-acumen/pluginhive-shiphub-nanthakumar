@@ -3,7 +3,7 @@ import { createServer } from 'node:http'
 import { loadCarrierConfig } from './config.js'
 import { createFaultRegistry, faultLimits } from './faults.js'
 import { configureLogger, logger } from './logger.js'
-import { carrierProfiles, calculateRates, createMockLabel } from './rates.js'
+import { carrierProfiles, calculateRates, createMockLabel, validateShipment } from './rates.js'
 import { deliverWebhook } from './webhooks.js'
 
 const config = loadCarrierConfig()
@@ -238,13 +238,21 @@ const server = createServer(async (request, response) => {
       if (await injectFault('rates')) return
       const available = []
       const unavailableCarriers = []
-      const requestedRates = calculateRates(input).filter(
-        (rate) => input?.carrierCode === undefined || input.carrierCode === rate.carrierCode,
-      )
       if (input?.carrierCode !== undefined && !carrierProfiles.some((carrier) => carrier.code === input.carrierCode)) {
         send(response, 400, { error: { code: 'INVALID_CARRIER', message: 'Carrier code is invalid.' } })
         return
       }
+      if (input?.availabilityOnly === true && input.carrierCode) {
+        // Configured services have their own weight and route limits. Probe transport availability only.
+        validateShipment(input)
+        const rule = config.faultsEnabled ? faults.match({ endpoint: 'rates', carrierCode: input.carrierCode }) : undefined
+        if (rule?.mode === 'slow') await faults.delay(rule.delayMs, response)
+        if (!response.destroyed) send(response, 200, { available: !rule || rule.mode === 'slow' })
+        return
+      }
+      const requestedRates = calculateRates(input).filter(
+        (rate) => input?.carrierCode === undefined || input.carrierCode === rate.carrierCode,
+      )
       for (const rate of requestedRates) {
         // Carrier-specific rules model a partial outage: that carrier simply
         // does not return a quote (or is slow), the others still answer.

@@ -12,6 +12,7 @@ const stringFields = ['customerName', 'origin', 'destination'];
 const orderFields = new Set([
   ...stringFields,
   'productName',
+  'productCategory',
   'shipmentDate',
   'estimatedDelivery',
   'packageCount',
@@ -83,6 +84,11 @@ export function validateOrderInput(input) {
       (typeof input.productName !== 'string' || !input.productName.trim() || input.productName.trim().length > 120)) {
     errors.push('productName must be a non-empty string of at most 120 characters.')
   }
+  if (input.productCategory != null &&
+      (typeof input.productCategory !== 'string' || !input.productCategory.trim() || input.productCategory.trim().length > 120 ||
+        [...input.productCategory.trim()].some((character) => character.charCodeAt(0) < 32))) {
+    errors.push('productCategory must be a non-empty string of at most 120 characters.')
+  }
 
   for (const field of ['shipmentDate', 'estimatedDelivery']) {
     if (!isValidDate(input[field])) {
@@ -115,6 +121,7 @@ export function validateOrderInput(input) {
   return {
     customerName: input.customerName.trim(),
     ...(input.productName === undefined ? {} : { productName: input.productName.trim() }),
+    ...(input.productCategory === undefined ? {} : { productCategory: input.productCategory?.trim() ?? null }),
     origin: input.origin.trim(),
     destination: input.destination.trim(),
     shipmentDate: new Date(`${input.shipmentDate}T00:00:00.000Z`),

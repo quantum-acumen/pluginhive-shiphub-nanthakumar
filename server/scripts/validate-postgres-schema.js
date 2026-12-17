@@ -19,14 +19,14 @@ try {
   await client.query(schema)
   const transactionTables = await client.query(`
     SELECT table_name FROM information_schema.tables
-    WHERE table_schema = current_schema() AND table_name IN ('carriers', 'sellers', 'seller_carriers', 'rate_configurations', 'rate_configuration_history')
+    WHERE table_schema = current_schema() AND table_name IN ('carriers', 'sellers', 'seller_carriers')
   `)
-  if (transactionTables.rowCount !== 5) throw new Error('Schema did not create the reference tables and carrier assignments.')
+  if (transactionTables.rowCount !== 3) throw new Error('Schema did not create the reference tables and carrier assignments.')
   await client.query('ROLLBACK')
 
   const afterRollback = await client.query(`
     SELECT table_name FROM information_schema.tables
-    WHERE table_schema = current_schema() AND table_name IN ('carriers', 'sellers', 'seller_carriers', 'rate_configurations', 'rate_configuration_history')
+    WHERE table_schema = current_schema() AND table_name IN ('carriers', 'sellers', 'seller_carriers')
   `)
   if (afterRollback.rowCount !== 0) throw new Error('Schema rollback left reference tables behind.')
 

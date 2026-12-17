@@ -8,7 +8,7 @@ import { carrierCodes } from '../../constants/carrierCodes.js'
 import { createApp } from '../../app.js'
 import { HttpError } from '../../errors.js'
 import { createCarrierClient } from '../../services/carrierClient.js'
-import { createRateConfigurationService } from '../../services/rateConfigurationService.js'
+import { createCarrierBaseRateService } from '../../services/carrierBaseRateService.js'
 import { createRateService } from '../../services/rateService.js'
 import { createShipmentService } from '../../services/shipmentService.js'
 import * as orders from '../../services/orderService.js'
@@ -184,13 +184,13 @@ describe('shipping workflow with the real mock carrier', () => {
         return abcCarrier
       },
     }
-    const rateConfigurations = createRateConfigurationService({ repository: {}, referenceService })
+    const baseRates = createCarrierBaseRateService({ repository: { get: async () => null }, referenceService })
     appWithoutCarrier = createApp({
       orderService,
       referenceService,
       userService: { getSellerAccount: async () => ({ isActive: true }) },
       authService,
-      rateConfigurations,
+      baseRates,
       rateService,
       shipmentService,
       carrierWebhookSecret: webhookSecret,
@@ -237,7 +237,7 @@ describe('shipping workflow with the real mock carrier', () => {
       referenceService,
       userService: { getSellerAccount: async () => ({ isActive: true }) },
       authService,
-      rateConfigurations,
+      baseRates,
       rateService: createRateService({ orderService, carrierClient: liveClient, listPermittedCarriers }),
       shipmentService,
       carrierWebhookSecret: webhookSecret,

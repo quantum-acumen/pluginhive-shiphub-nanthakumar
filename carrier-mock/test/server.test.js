@@ -101,6 +101,24 @@ describe('fault simulation disabled (default)', () => {
     assert.deepEqual(body.rates.map(({ carrierCode }) => carrierCode).sort(), mockCarrierCodes)
     assert.equal(body.unavailableCarriers, undefined)
   })
+
+  it('probes configured transport without legacy weight limits and labels a confirmed service', async () => {
+    const carrierCode = 'parcelpost'
+    const heavy = { ...shipment, weightKg: 50 }
+    const legacy = await post(carrier.base, '/rates', { ...heavy, carrierCode })
+    assert.deepEqual((await legacy.json()).rates, [])
+    const probe = await post(carrier.base, '/rates', { ...heavy, carrierCode, availabilityOnly: true })
+    assert.deepEqual(await probe.json(), { available: true })
+    const configuredService = { carrierCode, serviceName: 'Configured Freight' }
+    const input = { ...heavy, configuredService, orderNumber: 'SH-2026-ABCD1234', rateId: 'RATE-0123456789abcdef' }
+    const unauthenticated = await post(carrier.base, '/labels', input, { 'content-type': 'application/json' })
+    assert.equal(unauthenticated.status, 401)
+    const response = await post(carrier.base, '/labels', input)
+    assert.equal(response.status, 201)
+    const label = await response.json()
+    assert.equal(label.serviceName, configuredService.serviceName)
+    assert.equal(label.rateId, input.rateId)
+  })
 })
 
 describe('configuration', () => {

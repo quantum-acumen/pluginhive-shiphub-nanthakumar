@@ -1,6 +1,4 @@
 import ErrorMessage from './common/ErrorMessage'
-import ErrorBoundary from './common/ErrorBoundary'
-import PasswordResetRequests from './PasswordResetRequests'
 import { errorMessage } from '../utils/errorHandler'
 import { ReferencePagination } from './ReferencePagination'
 import { useReferencePage } from '../hooks/useReferencePage'
@@ -95,7 +93,6 @@ function AdminSellersPanel({
   const [newCategories, setNewCategories] = useState(emptyBusinessCategories)
   const [editCategories, setEditCategories] = useState(emptyBusinessCategories)
   const [savingSeller, setSavingSeller] = useState(false)
-  const [showResetRequests, setShowResetRequests] = useState(false)
   const rateCarriers = carriers?.filter((carrier) => carrier.isActive && carrier.hasRateIntegration) ?? []
 
   useEffect(() => {
@@ -207,10 +204,6 @@ function AdminSellersPanel({
           <h1 id="sellers-heading">Seller accounts</h1>
         </div>
         <div className="reference-actions">
-          <button className="secondary-button" type="button" aria-expanded={showResetRequests}
-            onClick={() => setShowResetRequests((visible) => !visible)}>
-            {showResetRequests ? 'Hide reset requests' : 'Password reset requests'}
-          </button>
           <button
             className="secondary-button"
             type="button"
@@ -229,7 +222,6 @@ function AdminSellersPanel({
         </div>
       </div>
 
-      {showResetRequests && <ErrorBoundary><PasswordResetRequests /></ErrorBoundary>}
       <form className="create-form" onSubmit={createAccount}>
         <h2>Create a seller account</h2>
         <div className="form-grid">

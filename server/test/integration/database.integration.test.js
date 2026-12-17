@@ -1,8 +1,9 @@
-import { createHash, randomUUID } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
 import mongoose from 'mongoose'
 import request from 'supertest'
 import { setTimeout as wait } from 'node:timers/promises'
 import { Order } from '../../models/Order.js'
+import { CarrierRateCard } from '../../models/CarrierRateCard.js'
 import { OrderStatusView } from '../../models/OrderStatusView.js'
 import { applyDashboardEvent, startDashboardProjection } from '../../services/dashboardProjection.js'
 import { HttpError } from '../../errors.js'
@@ -12,14 +13,15 @@ import { createPostgresPool, initializePostgres } from '../../db/postgres.js'
 import { orderRepository } from '../../repositories/orderRepository.js'
 import { shipmentRepository } from '../../repositories/shipmentRepository.js'
 import { createReferenceRepository } from '../../repositories/referenceRepository.js'
+import { createCarrierRateCardRepository } from '../../repositories/carrierRateCardRepository.js'
+import { createCarrierBaseRateService } from '../../services/carrierBaseRateService.js'
+import { createShipmentService } from '../../services/shipmentService.js'
+import { createMockLabel } from '../../../carrier-mock/rates.js'
 
-import { createRateConfigurationRepository } from '../../repositories/rateConfigurationRepository.js'
 import { createReferenceService } from '../../services/referenceService.js'
-import { createRateConfigurationService } from '../../services/rateConfigurationService.js'
 import { createRateService } from '../../services/rateService.js'
-import { createPasswordResetService } from '../../services/passwordResetService.js'
 import { createAuthService } from '../../services/authService.js'
-import { createUserService, hashUserPassword, verifyUserPassword } from '../../services/userService.js'
+import { createUserService } from '../../services/userService.js'
 import { userRepository } from '../../repositories/userRepository.js'
 import { User } from '../../models/users.js'
 
@@ -42,6 +44,87 @@ integration('database integration boundaries (dedicated test databases only)', (
     await mongoose.connection.dropDatabase()
     await mongoose.disconnect()
     await pool.end()
+  })
+
+  test('admin-managed base rates protect overlapping zones and preserve a selected order quote', async () => {
+    await CarrierRateCard.init()
+    const carrier = (await references.listCarriers()).find(({ code }) => code === 'swiftship')
+    const seller = await references.createSeller({ name: 'Base rate seller', email: `${randomUUID()}@example.test` },
+      { ids: [carrier.id], assignedBy: 'admin' })
+    const referenceService = createReferenceService(references)
+    const baseRates = createCarrierBaseRateService({
+      referenceService, repository: createCarrierRateCardRepository(), now: () => new Date('2026-12-20T10:00:00Z'),
+    })
+    const carrierClient = {
+      async checkCarrierAvailability() {},
+      async createLabel(input) { return createMockLabel(input) },
+    }
+    const services = { orderService, carrierClient, listPermittedCarriers: referenceService.listPermittedCarriers }
+    const app = createApp({
+      orderService, referenceService, userService: {}, baseRates,
+      rateService: createRateService({ ...services, baseRates }),
+      shipmentService: createShipmentService(services),
+      authService: { async authenticate(header) {
+        if (header === 'Bearer admin') return { role: 'admin', userId: 'base-rates-admin' }
+        if (header === 'Bearer seller') return { role: 'seller', sellerId: seller.id }
+        throw new HttpError(401, 'UNAUTHORIZED', 'Sign in.')
+      } },
+    })
+    const api = request(app)
+    const admin = 'Bearer admin'
+    const sellerToken = 'Bearer seller'
+    const path = `/api/v1/carriers/${carrier.id}/rate-card/configurations`
+    const input = {
+      serviceName: 'Regional Priority', zone: 'Texas', currency: 'USD', pricingType: 'linear',
+      basePrice: 15, pricePerKg: 3, minimumWeightKg: 0, maximumWeightKg: 20, volumetricDivisor: 5000,
+      roundingIncrementKg: 0.01, deliveryDays: 2, effectiveStart: '2026-12-01', effectiveEnd: '2026-12-31',
+      isActive: true, origins: ['Austin'], destinations: ['Dallas'], productCategories: ['Books'],
+    }
+    await api.post(path).set('Authorization', sellerToken).send(input).expect(403)
+    await api.get(path).set('Authorization', sellerToken).expect(403)
+    await api.post(path + '/preview').set('Authorization', sellerToken).send({}).expect(403)
+    const results = await Promise.all(Array.from({ length: 2 }, () => api.post(path).set('Authorization', admin).send(input)))
+    expect(results.map(({ status }) => status).sort()).toEqual([201, 409])
+    const saved = results.find(({ status }) => status === 201).body
+    await api.post(path).set('Authorization', admin).send({ ...input, serviceName: 'National Economy', currency: 'EUR' }).expect(201)
+    await api.post(path).set('Authorization', admin).send({ ...input, currency: 'EUR' }).expect(409)
+    const { body: list } = await api.get(path).set('Authorization', admin).expect(200)
+    expect(list.data).toHaveLength(2)
+    expect(list.currencies).toEqual(expect.arrayContaining(['USD', 'INR', 'EUR', 'GBP']))
+    const dimensions = { lengthCm: 10, widthCm: 10, heightCm: 10 }
+    const preview = await api.post(path + '/preview').set('Authorization', admin).send({
+      configuration: input, shipment: { origin: 'Austin', destination: 'Dallas', weightKg: 5, dimensions, productCategory: 'Books' },
+    }).expect(200)
+    expect(preview.body).toMatchObject({ price: 30, chargeableWeightKg: 5 })
+    const makeOrder = (productCategory) => Order.create({
+      sellerId: seller.id, customerName: 'Book shop', productCategory, origin: 'Austin', destination: 'Dallas',
+      shipmentDate: new Date('2026-12-20'), estimatedDelivery: new Date('2026-12-22'), packageCount: 1, weightKg: 5,
+    })
+    const order = await makeOrder('Books')
+    const unsupported = await makeOrder('Electronics')
+    const shop = (id) => api.post(`/api/v1/orders/${id}/rates`).set('Authorization', sellerToken).send({ dimensions })
+    const { body: unavailable } = await shop(unsupported.id).expect(200)
+    expect(unavailable.data).toEqual([])
+    expect(unavailable.unavailableCarriers).toHaveLength(2)
+    expect(unavailable.unavailableCarriers.every(({ reason }) => reason === 'unsupported_product_category')).toBe(true)
+    const { body: quotes } = await shop(order.id).expect(200)
+    expect(quotes.data.map(({ currency, price }) => ({ currency, price }))).toEqual([{ currency: 'EUR', price: 30 }, { currency: 'USD', price: 30 }])
+    const selected = quotes.data[1]
+    await api.post(`/api/v1/orders/${order.id}/rate`).set('Authorization', sellerToken)
+      .send({ rateId: selected.rateId, dimensions }).expect(200)
+    const ratePath = path + '/' + saved.id
+    await api.patch(ratePath).set('Authorization', admin).send({ ...input, revision: saved.revision, basePrice: 24 }).expect(200)
+    await api.patch(ratePath + '/status').set('Authorization', admin).send({ revision: saved.revision, isActive: false }).expect(409)
+    await api.patch(ratePath + '/status').set('Authorization', admin).send({ revision: 2, isActive: false }).expect(200)
+    const { body: history } = await api.get(ratePath + '/history').set('Authorization', admin).expect(200)
+    expect(history.data.map(({ revision, after }) => [revision, after.basePrice, after.isActive]))
+      .toEqual([[3, 24, false], [2, 24, true], [1, 15, true]])
+    const { body: confirmed } = await api.get(`/api/v1/orders/${order.id}`).set('Authorization', sellerToken).expect(200)
+    expect(confirmed.selectedRate).toMatchObject({ price: 30, currency: 'USD', serviceName: input.serviceName,
+      pricingBreakdown: { revision: 1, baseRate: 30, total: 30 } })
+    const { body: label } = await api.post(`/api/v1/orders/${order.id}/shipments/labels`).set('Authorization', sellerToken).expect(201)
+    expect(label).toMatchObject({ price: 30, currency: 'USD', serviceName: input.serviceName })
+    await api.put(`/api/v1/orders/${order.id}`).set('Authorization', admin).send({}).expect(409)
   })
 
   test('stores and filters admin-managed seller business categories with carrier assignments', async () => {
@@ -101,144 +184,45 @@ integration('database integration boundaries (dedicated test databases only)', (
     expect(other.body.data.map(({ id }) => id)).toEqual([alternate.id])
   })
 
-  test('applies current seller pricing on cache hits, rejects stale quotes and preserves the carrier label ID', async () => {
+  test('uses the original carrier price on cache hits and serves reference filters', async () => {
     const carrier = (await references.listCarriers()).find(({ code }) => code === 'swiftship')
     const token = randomUUID()
     const seller = await references.createSeller({ name: 'Pricing Test', email: `${token}@example.test` }, { ids: [carrier.id], assignedBy: 'admin' })
-    const other = await references.createSeller({ name: 'Other Pricing Test', email: `other-${token}@example.test` }, { ids: [carrier.id], assignedBy: 'admin' })
     const referenceService = createReferenceService(references)
-    const repository = createRateConfigurationRepository(pool)
-    const rateConfigurations = createRateConfigurationService({
-      referenceService, repository,
-      invalidateRates: async () => { throw new Error('Redis unavailable') },
-    })
     const rawRate = { rateId: 'RATE-0123456789abcdef', carrierCode: carrier.code, carrierName: carrier.name,
       serviceName: 'Express', currency: 'USD', price: 100, estimatedDeliveryDays: 2 }
     const rateService = createRateService({
-      orderService, rateConfigurations, listPermittedCarriers: referenceService.listPermittedCarriers,
+      orderService, listPermittedCarriers: referenceService.listPermittedCarriers,
       cache: { available: true, async get() { return { rates: [rawRate] } } },
     })
     const api = request(createApp({
-      referenceService, orderService, rateConfigurations, rateService,
+      referenceService, orderService, rateService,
       userService: { getSellerStatuses: async () => [{ sellerId: seller.id, isActive: false }] },
       authService: {
         async authenticate(authorization) {
           return authorization === 'Bearer admin' ? { role: 'admin', userId: 'admin-test' }
-            : { role: 'seller', sellerId: authorization === 'Bearer other' ? other.id : seller.id }
+            : { role: 'seller', sellerId: seller.id }
         },
       },
     }))
     const path = `/api/v1/carriers/${carrier.id}/rate-configurations`
-    const rule = { sellerId: seller.id, service: 'Express', currency: 'USD', markupType: 'percentage',
-      markup: 10, shippingCharge: 2, surcharge: 3, isActive: true }
     const dimensions = { lengthCm: 12, widthCm: 11, heightCm: 10 }
     try {
-      await api.post(path).set('Authorization', 'Bearer seller').send(rule).expect(403)
-      const { body: saved } = await api.post(path).set('Authorization', 'Bearer admin').send(rule).expect(201)
-      const { body: rules } = await api.get(path + '?status=active&service=express&markupType=percentage')
-        .set('Authorization', 'Bearer admin').expect(200)
-      expect(rules.data).toMatchObject([{ id: saved.id, sellerId: seller.id }])
       const { body: sellerPage } = await api.get(`/api/v1/sellers?page=1&status=inactive&carrierId=${carrier.id}&name=Pricing%20Test`)
         .set('Authorization', 'Bearer admin').expect(200)
       expect(sellerPage.data).toMatchObject([{ id: seller.id, isActive: false }])
       const { body: carrierPage } = await api.get(`/api/v1/carriers?page=1&status=active&sellerId=${seller.id}&service=Express`)
         .set('Authorization', 'Bearer admin').expect(200)
       expect(carrierPage.data).toMatchObject([{ id: carrier.id }])
-      await api.post(path).set('Authorization', 'Bearer admin').send({ ...rule, service: 'express' }).expect(409)
-      const newOrder = (sellerId) => Order.create({ sellerId, customerName: 'Pricing test', origin: 'A', destination: 'B',
+      await api.get(path).set('Authorization', 'Bearer admin').expect(404)
+      await api.post(path).set('Authorization', 'Bearer admin').send({}).expect(404)
+      const order = await Order.create({ sellerId: seller.id, customerName: 'Pricing test', origin: 'A', destination: 'B',
         shipmentDate: new Date(), estimatedDelivery: new Date(), packageCount: 1, weightKg: 1 })
-      const order = await newOrder(seller.id)
-      const otherOrder = await newOrder(other.id)
       const { body: quote } = await api.post(`/api/v1/orders/${order.id}/rates`).send({ dimensions }).expect(200)
-      expect(quote.data).toEqual([{ ...rawRate, price: 115, rateId: expect.stringMatching(/^RATE-[0-9a-f]{16}$/) }])
-      expect(quote.data[0].rateId).not.toBe(rawRate.rateId)
-      const { body: otherQuote } = await api.post(`/api/v1/orders/${otherOrder.id}/rates`).set('Authorization', 'Bearer other')
-        .send({ dimensions }).expect(200)
-      expect(otherQuote.data).toEqual([rawRate])
-      const editPath = `${path}/${saved.id}`
-      await api.patch(editPath).set('Authorization', 'Bearer admin').send({ ...rule, markup: 20, revision: 1 }).expect(200)
-      await api.patch(editPath).set('Authorization', 'Bearer admin').send({ ...rule, revision: 1 }).expect(409)
-      await expect(rateService.selectRate(order.id, { dimensions, rateId: quote.data[0].rateId }, seller.id))
-        .rejects.toMatchObject({ code: 'RATE_UNAVAILABLE' })
-      const current = (await rateService.getRates(order.id, dimensions, seller.id)).rates[0]
-      expect(current.price).toBe(125)
-      expect((await rateService.selectRate(order.id, { dimensions, rateId: current.rateId }, seller.id)).selectedRate)
-        .toMatchObject({ rateId: rawRate.rateId, price: 125 })
-      const { body: history } = await api.get(`${editPath}/history`).set('Authorization', 'Bearer admin').expect(200)
-      expect(history.data).toMatchObject([{ revision: 2, actor: 'admin-test' }, { revision: 1, actor: 'admin-test' }])
-      const global = { ...rule, sellerId: null, markupType: 'fixed', markup: 4 }
-      const { body: baseRule } = await api.post(path).set('Authorization', 'Bearer admin').send(global).expect(201)
-      try {
-        expect((await rateService.getRates(order.id, dimensions, seller.id)).rates[0].price).toBe(125)
-        expect((await rateService.getRates(otherOrder.id, dimensions, other.id)).rates[0].price).toBe(109)
-        await api.patch(editPath).set('Authorization', 'Bearer admin').send({ ...rule, isActive: false, revision: 2 }).expect(200)
-        expect((await rateService.getRates(order.id, dimensions, seller.id)).rates[0].price).toBe(109)
-        expect((await orderService.getOrder(order.id, undefined, seller.id)).selectedRate.price).toBe(125)
-      } finally {
-        await pool.query('DELETE FROM rate_configurations WHERE id = $1', [baseRule.id])
-      }
+      expect(quote.data).toEqual([rawRate])
+      const selected = await rateService.selectRate(order.id, { dimensions, rateId: rawRate.rateId }, seller.id)
+      expect(selected.selectedRate).toMatchObject({ rateId: rawRate.rateId, price: rawRate.price })
     } finally {
-      await references.deleteSeller(seller.id)
-      await references.deleteSeller(other.id)
-    }
-  })
-
-  test('requires admin approval, hashes reset links, consumes them once and invalidates old credentials', async () => {
-    const email = `reset-${randomUUID()}@example.test`
-    const seller = await references.createSeller({ name: 'Recovery Test', email })
-    const original = 'Original integration passphrase'
-    const user = await User.create({ name: seller.name, email, sellerId: seller.id, role: 'seller', password: await hashUserPassword(original) })
-    const referenceService = createReferenceService(references)
-    const authService = createAuthService({ referenceService, secret: randomUUID() + randomUUID() })
-    const oldSession = await authService.login({ email, password: original })
-    const delivered = []
-    const invalidated = []
-    let notifications = 0
-    const passwordResets = createPasswordResetService({
-      referenceService, notifySeller: async (message) => delivered.push(message),
-      notifyAdmin: () => { notifications += 1 }, invalidateSessions: (id) => invalidated.push(id),
-    })
-    const api = request(createApp({ referenceService, authService: {
-      authenticate: (header) => header === 'Bearer admin' ? { role: 'admin', userId: 'admin-test' } : authService.authenticate(header),
-    }, passwordResets }))
-    try {
-      const path = '/api/v1/auth/password/reset/request'
-      const [first, duplicate, missing] = await Promise.all([
-        api.post(path).send({ email }).expect(202), api.post(path).send({ email }).expect(202),
-        api.post(path).send({ email: `missing-${email}` }).expect(202),
-      ])
-      expect(first.body).toEqual(duplicate.body)
-      expect(first.body).toEqual(missing.body)
-      expect(notifications).toBe(1)
-      const adminPath = '/api/v1/admin/password-resets'
-      const { body: pending } = await api.get(adminPath).set('Authorization', 'Bearer admin').expect(200)
-      const reset = pending.data.find((item) => item.sellerId === seller.id)
-      expect(reset).toMatchObject({ status: 'Pending' })
-      await api.patch(`${adminPath}/${reset.id}`).set('Authorization', `Bearer ${oldSession.token}`)
-        .send({ decision: 'approve', verified: true }).expect(403)
-      await api.patch(`${adminPath}/${reset.id}`).set('Authorization', 'Bearer admin')
-        .send({ decision: 'approve', verified: false }).expect(400)
-      expect(delivered).toHaveLength(0)
-      const { body: approved } = await api.patch(`${adminPath}/${reset.id}`).set('Authorization', 'Bearer admin')
-        .send({ decision: 'approve', verified: true }).expect(200)
-      expect(approved).toMatchObject({ status: 'Approved', delivery: 'Sent' })
-      expect(approved).not.toHaveProperty('tokenHash')
-      const { token: resetToken } = delivered[0]
-      const stored = await User.findById(user.id).select('+passwordReset').lean()
-      expect(stored.passwordReset.tokenHash).toBe(createHash('sha256').update(resetToken).digest('hex'))
-      await api.get('/api/v1/auth/password/reset/validate').set('Authorization', `Bearer ${resetToken}`).expect(204)
-      const password = 'Replacement integration passphrase'
-      const attempts = await Promise.allSettled([
-        passwordResets.complete(resetToken, { password, confirmation: password }),
-        passwordResets.complete(resetToken, { password, confirmation: password }),
-      ])
-      expect(attempts.filter(({ status }) => status === 'fulfilled')).toHaveLength(1)
-      expect(invalidated).toEqual([user.id])
-      expect(await verifyUserPassword(password, (await User.findById(user.id).select('+password').lean()).password)).toBe(true)
-      await expect(authService.authenticate(`Bearer ${oldSession.token}`)).rejects.toMatchObject({ status: 401 })
-      await api.get('/api/v1/auth/password/reset/validate').set('Authorization', `Bearer ${resetToken}`).expect(400)
-    } finally {
-      await User.findByIdAndDelete(user.id)
       await references.deleteSeller(seller.id)
     }
   })
