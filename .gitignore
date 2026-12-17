@@ -7,6 +7,10 @@ client/dist/
 client/.env
 client/.env.*
 !client/.env.example
+.aws/
+secrets/
+*.pem
+*.key
 npm-debug.log*
 *.log
 .DS_Store

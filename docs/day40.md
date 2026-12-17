@@ -61,33 +61,52 @@ Each task has a distinct execution role and task role. The execution role reads 
 
 ### Laptop versus AWS settings
 
-`OPEN` is a decision or value to supply on Day 41. The checked-in settings example names those values explicitly. Store the completed, nonsecret JSON object in the GitHub production environment variable `SHIPHUB_DEPLOY_SETTINGS`. Its network field is a JSON string containing `awsvpcConfiguration` and private subnet/security group IDs. Store secrets as SSM `SecureString` parameters and supply them through task references. The deployment workflow uses OIDC and the scoped deployment role. [Settings template](../infra/aws/day-40/settings.example.json)
+**Open** means the AWS value has yet to be supplied or approved. The deployment settings template uses the literal `OPEN` for those values. Fixed AWS values in the table come from the task definitions or application defaults. Store completed nonsecret settings in the GitHub production environment variable `SHIPHUB_DEPLOY_SETTINGS`. Each SSM path below is a parameter name. Store secrets as Parameter Store `SecureString` parameters and inject them through ECS task secret references. [Laptop examples](../.env.example) · [Frontend examples](../client/.env.example) · [Compose](../docker-compose.yml) · [AWS settings template](../infra/aws/day-40/settings.example.json) · [Task definitions](../infra/aws/day-40/task-definitions/)
 
-| Setting | Laptop or Compose | AWS |
+| Setting | Laptop (host-run or Docker Compose) | AWS (ECS on Fargate) |
 | --- | --- | --- |
-| `NODE_ENV`, `LOG_LEVEL` | Development or local Compose settings | `production`, `info` |
-| `PORT`, `INTERNAL_API_PORT`, `TRACKING_SERVICE_PORT`, carrier `PORT` | Host mappings may differ | 4000, 4007, 4008, 4010 |
-| `HOST`, `INTERNAL_API_HOST`, `TRACKING_SERVICE_HOST` | Host-run internal listener defaults to loopback | `0.0.0.0` in the relevant task, restricted by security groups |
-| `CLIENT_ORIGIN` and frontend API URL | Vite dev URL and proxy | `OPEN` public HTTPS ALB DNS name. Image uses browser same-origin requests with no `VITE_API_BASE_URL` override |
-| `CARRIER_API_URL`, `TRACKING_SERVICE_INTERNAL_URL`, `ORDER_SERVICE_INTERNAL_URL`, `SHIPHUB_WEBHOOK_URL` | Local ports or Compose hostnames | `OPEN` private DNS. Use the ports above and `/api/v1/webhooks/carriers` for the webhook |
-| `RUN_STARTUP_MIGRATIONS`, `RELEASE_SHA` | Startup schema initialization defaults to enabled | `false` in API and worker, tested Git SHA passed to migration task |
-| `DATABASE_URL`, `MONGODB_URI` | Local database URIs | `OPEN` at `/shiphub/prod/api/database-url`, `/shiphub/prod/api/mongodb-uri` |
-| `TRACKING_DATABASE_URL` | Separate local tracking database | `OPEN` at `/shiphub/prod/tracking/database-url` |
-| Migration database credentials | Local database URIs supplied by operator | `OPEN` at `/shiphub/prod/migration/order-database-url`, `/shiphub/prod/migration/tracking-database-url`, `/shiphub/prod/migration/mongodb-uri` |
-| `JWT_SECRET`, `ADMIN_PASSWORD`, `USER_ADMIN_API_KEY` | Local-only values | `OPEN` at `/shiphub/prod/api/jwt-secret`, `/shiphub/prod/api/admin-password`, `/shiphub/prod/api/user-admin-api-key` |
-| `ADMIN_EMAIL`, `ADMIN_NAME` | Local bootstrap account | Email `OPEN`, name defaults to ShipHub Admin |
-| `INTERNAL_EVENT_SECRET`, `CARRIER_MOCK_API_KEY`, `CARRIER_WEBHOOK_SECRET` | Local shared secrets | `OPEN` at `/shiphub/prod/shared/internal-event-secret`, `/shiphub/prod/shared/carrier-mock-api-key`, `/shiphub/prod/shared/carrier-webhook-secret` |
-| `REDIS_URL`, `OPENSEARCH_URL` | Optional Redis and OpenSearch containers | `OPEN`. Redis URI at `/shiphub/prod/api/redis-url`. Search uses a private, credential-free URL reachable only from API |
-| `PASSWORD_RESET_MAIL_URL`, `PASSWORD_RESET_MAIL_KEY` | Optional relay | `OPEN` and omitted from Day 41 tasks. If enabled, add the key by SSM reference and extend only the API execution role |
-| `AWS_REGION`, `TRACKING_QUEUE_URL`, `TRACKING_DLQ_URL`, `TRACKING_DOCUMENTS_BUCKET` | Optional or local test settings | `OPEN` region, distinct queue URLs, private bucket. Day 40 pricing assumes us-east-1 |
-| `S3_ENDPOINT`, `S3_FORCE_PATH_STYLE` | Optional emulator settings | Use the default AWS S3 endpoint and addressing |
-| `CARRIER_FAULTS_ENABLED`, `CARRIER_FAULT_ADMIN_KEY` | Faults may be enabled for tests | `false`, omit fault admin key |
-| `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | Compose can use Jaeger | `OPEN`. Proposed private collector. Omit until approved |
-| Tuning and demo delays | Timeouts, pool size, projection delays and queue options may be overridden locally | Keep code defaults initially. Revisit from CloudWatch and queue lag |
-| Cluster, service names, account, ECR repositories, role ARNs, migration networking | No AWS resources needed to run the local stack | `OPEN` values required by the settings template |
-| GitHub `SHIPHUB_DEPLOY_ENABLED`, `SHIPHUB_DEPLOY_ROLE_ARN` | No local equivalent | Gate off by default. Role ARN `OPEN` until OIDC trust and environment protection are set |
+| `NODE_ENV`, `LOG_LEVEL`, `COMPOSE_LOG_LEVEL` | Host-run defaults to `development` and `debug`. Compose runs with `NODE_ENV=production` and `COMPOSE_LOG_LEVEL` defaults to `info`. | `production` and `info` in the task definitions. The Compose override has no ECS equivalent. |
+| `PORT`, `API_PORT`, `API_CONTAINER_PORT`, `INTERNAL_API_PORT` | API defaults to port 4000 and internal callbacks to 4007. Compose publishes the API using the local host and container port settings. | Task ports 4000 for app traffic and 4007 for private callbacks. Public HTTPS is provided by the ALB. |
+| `TRACKING_SERVICE_PORT`, Carrier Mock `PORT`, `CARRIER_MOCK_PORT`, `CARRIER_CONTAINER_PORT` | Tracking defaults to 4008 and Carrier Mock to 4010. Compose publishes both on loopback. | Private task ports 4008 and 4010. Compose host-port settings are local only. |
+| `HOST`, `INTERNAL_API_HOST`, `TRACKING_SERVICE_HOST` | Host-run API callbacks default to loopback. The Compose containers bind to `0.0.0.0`. | The relevant containers bind to `0.0.0.0`. Task security groups control access. |
+| `CLIENT_ORIGIN` | Vite development origin for host-run. Set the browser's local origin for Compose. | **Open**. Public HTTPS application origin. |
+| `VITE_API_BASE_URL`, `API_PROXY_TARGET` | The Vite dev server can proxy to the API on port 4000. An explicit frontend API base is optional. | The built frontend uses the browser's same origin. The Vite dev proxy has no ECS equivalent. |
+| `CARRIER_API_URL` | Carrier Mock on local port 4010 or Compose DNS `carrier-mock`. | **Open**. Private carrier endpoint on port 4010. |
+| `TRACKING_SERVICE_INTERNAL_URL` | Tracking Service on local port 4008 or Compose DNS `tracking-service`. | **Open**. Private tracking endpoint on port 4008. |
+| `ORDER_SERVICE_INTERNAL_URL` | API on local port 4007 or Compose DNS `api`. | **Open**. Private API callback endpoint on port 4007. |
+| `SHIPHUB_WEBHOOK_URL` | Local API or Compose DNS `api` with the `/api/v1/webhooks/carriers` path. | **Open**. Private API endpoint on port 4000 with the same webhook path. |
+| `RUN_STARTUP_MIGRATIONS`, `IMAGE_SHA`, `RELEASE_SHA` | Service startup initializes schemas by default. Local builds have no tested-release SHA requirement. | API and worker disable startup migrations. Deployment derives `IMAGE_SHA` from successful main CI and passes it as `RELEASE_SHA` to the migration task. |
+| API `DATABASE_URL` | Host PostgreSQL or the Compose `postgres` service. | **Open** · SSM `/shiphub/prod/api/database-url`. |
+| API `MONGODB_URI` | Host MongoDB or the Compose `mongo` service. | **Open** · SSM `/shiphub/prod/api/mongodb-uri`. |
+| Worker `TRACKING_DATABASE_URL` | Separate local PostgreSQL database or the Compose `tracking-postgres` service. | **Open** · SSM `/shiphub/prod/tracking/database-url`. |
+| Migration `DATABASE_URL`, `TRACKING_DATABASE_URL`, `MONGODB_URI` | Local startup uses local database connections. | **Open** · SSM `/shiphub/prod/migration/order-database-url`, `/shiphub/prod/migration/tracking-database-url`, and `/shiphub/prod/migration/mongodb-uri`, respectively. |
+| `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD` | Local Compose database initialization. The password belongs in local configuration. | **Open**. Provision database names and identities with the selected provider. Application and migration connection credentials go in the SSM parameters above. |
+| `MONGO_LOCAL_PORT`, `POSTGRES_LOCAL_PORT`, `TRACKING_POSTGRES_LOCAL_PORT`, `OPENSEARCH_LOCAL_PORT` | Local loopback port mappings, including the local Compose override where needed. | Compose host mappings are local only. Private provider endpoints and access rules are **Open**. |
+| `REDIS_URL` | Optional host Redis or Compose Redis. | **Open** · SSM `/shiphub/prod/api/redis-url`. |
+| `OPENSEARCH_URL` | Optional host search or the local Compose OpenSearch override. | **Open**. Supply a private URL without embedded credentials. |
+| `ADMIN_EMAIL`, `ADMIN_NAME` | Local bootstrap account. The name defaults to ShipHub Admin. | Email **Open**. The application uses the same default name. |
+| `JWT_SECRET`, `ADMIN_PASSWORD`, `USER_ADMIN_API_KEY` | Supply locally through ignored environment configuration or a supported `_FILE` setting. | **Open** · SSM `/shiphub/prod/api/jwt-secret`, `/shiphub/prod/api/admin-password`, and `/shiphub/prod/api/user-admin-api-key`, respectively. |
+| `INTERNAL_EVENT_SECRET`, `CARRIER_MOCK_API_KEY`, `CARRIER_WEBHOOK_SECRET` | Shared across the relevant local processes. | **Open** · SSM `/shiphub/prod/shared/internal-event-secret`, `/shiphub/prod/shared/carrier-mock-api-key`, and `/shiphub/prod/shared/carrier-webhook-secret`, respectively. |
+| `PASSWORD_RESET_MAIL_URL`, `PASSWORD_RESET_MAIL_KEY` | Optional local relay. Keep its key in local configuration. | **Open**. Both are omitted from the current task definition. If approved, use SSM `/shiphub/prod/api/password-reset-mail-key` and add an API execution-role grant. This parameter is reserved in the plan and is yet to be provisioned. |
+| `AWS_REGION`, `AWS_DEFAULT_REGION`, `AWS_ACCOUNT_ID` | Use the selected development account and region when exercising AWS integrations. The API accepts `AWS_DEFAULT_REGION` as a fallback. | **Open**. The deployment requires an explicit `AWS_REGION` and account ID. The region in the cost estimate is for pricing only. |
+| `AWS_PROFILE`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN` | When local AWS tests are needed, use an authenticated local AWS profile or temporary credentials outside Git. Compose accepts the credential variables when needed. | Omit these variables from task definitions and GitHub configuration. ECS uses task roles and the deploy workflow uses GitHub OIDC. |
+| `TRACKING_QUEUE_URL`, `TRACKING_DLQ_URL`, `TRACKING_DOCUMENTS_BUCKET` | Use development resources when running the tracking worker or the full Compose stack. | **Open**. Supply distinct SQS queue URLs and a private S3 bucket. |
+| `S3_ENDPOINT`, `S3_FORCE_PATH_STYLE` | Optional local emulator endpoint and path-style addressing. | SDK S3 endpoint and default addressing. |
+| `CARRIER_FAULTS_ENABLED`, `CARRIER_FAULT_ADMIN_KEY` | Optional local fault simulation with a separate admin key kept outside Git. | Fault simulation is `false`. Its admin key is omitted. |
+| `CARRIER_TIMEOUT_MS`, `CARRIER_MAX_REQUEST_BYTES`, `PROJECTION_DELAY_MS`, `SEARCH_INDEX_DELAY_MS` | Can be overridden for laptop testing. | The task definitions leave these at application defaults. |
+| `MONGO_SERVER_SELECTION_TIMEOUT_MS`, `POSTGRES_CONNECTION_TIMEOUT_MS`, `POSTGRES_POOL_MAX`, `DATABASE_CONNECT_ATTEMPTS`, `DATABASE_RETRY_DELAY_MS` | Can be overridden for local databases. | The task definitions leave these at application defaults. |
+| `TRACKING_VISIBILITY_TIMEOUT_SECONDS`, `TRACKING_SIGNED_URL_SECONDS` | Can be overridden for development queues and document links. | The task definitions leave these at application defaults. |
+| `OTEL_SERVICE_NAME`, `OTEL_TRACES_EXPORTER`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | Compose routes traces to Jaeger. Host runs can choose their own endpoint or disable tracing. | Collector endpoint and export configuration **Open**. The task definitions currently supply no OTLP endpoint. |
+| Logs, metrics, dashboards, and alarms | Container logs and the Compose Prometheus, Grafana, and Jaeger services. | CloudWatch log groups and retention are defined in the template. Application metrics destination, dashboards, alarms and trace routing are **Open**. |
+| `ECS_CLUSTER`, `API_SERVICE`, `TRACKING_SERVICE`, `CARRIER_SERVICE` | Host processes or Compose services. | **Open**. Supply ECS cluster and service names. |
+| `APP_REPOSITORY`, `CARRIER_REPOSITORY` | Images are built locally with Compose. | **Open**. Supply the two ECR repository names. Tags use the tested commit SHA. |
+| VPC, subnets, security groups, discovery namespace, ACM certificate, ALB, target group, egress, and `MIGRATION_NETWORK_CONFIGURATION` | Loopback ports and the Compose network. | **Open**. Supply approved resource IDs and private DNS names. The migration setting holds the ECS `awsvpcConfiguration` JSON with private subnets and security groups. |
+| `API_EXECUTION_ROLE_ARN`, `API_TASK_ROLE_ARN`, `TRACKING_EXECUTION_ROLE_ARN`, `TRACKING_TASK_ROLE_ARN` | Local processes use development configuration. | **Open**. Supply distinct execution and task role ARNs for the API and worker. |
+| `CARRIER_EXECUTION_ROLE_ARN`, `CARRIER_TASK_ROLE_ARN`, `MIGRATION_EXECUTION_ROLE_ARN`, `MIGRATION_TASK_ROLE_ARN` | Local processes use development configuration. | **Open**. Supply distinct role ARNs for Carrier Mock and migrations. |
+| GitHub OIDC provider and trust, SSM encryption key | No equivalent for local application startup. | **Open**. Confirm the GitHub repository and production environment trust and the encryption key for SSM parameters before enabling deployment. |
+| `SHIPHUB_DEPLOY_SETTINGS`, `DEPLOY_SETTINGS`, `SHIPHUB_DEPLOY_ROLE_ARN`, `SHIPHUB_DEPLOY_ENABLED` | Local runs do not require GitHub deployment variables. The offline renderer accepts nonsecret `DEPLOY_SETTINGS` for testing. | Settings and OIDC role ARN **Open**. GitHub passes `SHIPHUB_DEPLOY_SETTINGS` to the job as `DEPLOY_SETTINGS`. Deployment stays disabled until `SHIPHUB_DEPLOY_ENABLED` is explicitly set to `true`. |
 
-The API and worker reject missing and loopback database addresses in production. The migration task uses the same guard. Missing SSM values prevent ECS from injecting secrets. Database URLs carry credentials, so do not place them in GitHub variables, task environment values, image arguments, or logs.
+Keep populated `.env` files, AWS credentials, and application secret values outside Git. The tracked `.env.example` files are local setup templates. Keep AWS credential fields empty in those templates. In AWS, supply application secrets through the named SSM parameters and AWS access through IAM roles. Keep database connection strings out of GitHub variables, plain task environment values, build arguments, and logs.
 
 ### Day 41 handoff and release
 
@@ -104,8 +123,8 @@ The API and worker reject missing and loopback database addresses in production.
 | --- | --- |
 | Structured stdout/stderr | `awslogs` forwards to `/ecs/shiphub/api`, `/ecs/shiphub/tracking`, `/ecs/shiphub/carrier`, and `/ecs/shiphub/migration`. Retain service logs 14 days and migration logs 30 days. Use correlation IDs and task streams to trace operations. |
 | Built-in AWS metrics | ECS service CPU and memory utilization are available automatically for Fargate services. Start monitoring ALB healthy hosts, target 5xx and latency, and SQS visible messages, oldest-message age and DLQ depth. Container Insights, dashboards and alarms may incur charges. |
-| Application metrics | **OPEN.** Use an approved private ADOT collector to scrape the API and worker `/metrics`. Decide on CloudWatch EMF versus Managed Prometheus before enabling exports. Measure series cardinality and set a retention budget. |
-| Traces | **OPEN.** Route existing OTLP traces from API and tracking to the private collector, then use AWS X-Ray with a collector-specific IAM role and an explicit sampling policy. |
+| Application metrics | **Open.** Use an approved private ADOT collector to scrape the API and worker `/metrics`. Decide on CloudWatch EMF versus Managed Prometheus before enabling exports. Measure series cardinality and set a retention budget. |
+| Traces | **Open.** Route existing OTLP traces from API and tracking to the private collector, then use AWS X-Ray with a collector-specific IAM role and an explicit sampling policy. |
 
 [Amazon ECS CloudWatch metrics](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/cloudwatch-metrics.html) · [IAM and log group template](../infra/aws/day-40/iam-and-logs.cfn.json)
 
@@ -134,7 +153,7 @@ Propose ECS on Fargate for ShipHub. The API/frontend, tracking worker, carrier m
 | --- | --- |
 | Platform choice and estimate | [ADR 0040](#adr-0040--deploy-shiphub-on-ecs-with-fargate) estimates $0.67 for an eight-hour class day and $61.23 for continuous monthly ECS compute and public ingress, before databases, network egress and telemetry. |
 | Roles, secrets, ports and liveness | [API task definition](../infra/aws/day-40/task-definitions/api.json) has separate role references, SSM paths, a full-SHA image placeholder, ports 4000 and 4007, and the 4000 liveness probe. [IAM and log group policy](../infra/aws/day-40/iam-and-logs.cfn.json) scopes secret reads to those names. |
-| Settings, telemetry, and owners | [Day 40 handoff](#day-41-handoff-and-release) has the laptop/AWS settings table, routing, retention, Day 41 steps, and open decisions with proposed owners and dates. |
+| Settings, telemetry, and owners | [Laptop versus AWS settings](#laptop-versus-aws-settings) lists the environment differences. [Day 41 handoff](#day-41-handoff-and-release) describes release steps, with telemetry and open decisions below. |
 | CI trigger and offline tests | [Deployment workflow](../.github/workflows/deploy.yml) waits for successful push CI on main. [CI verification](../.github/workflows/ci.yml) runs the plan and rollout checks without AWS credentials. |
 
 ### Local results
