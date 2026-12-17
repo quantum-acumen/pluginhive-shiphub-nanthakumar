@@ -17,6 +17,11 @@ export function createCarriersRouter(service, authenticate = createUserAdminAuth
     }))
   }
   if (rateConfigurations) {
+    if (rateConfigurations.getRateCard) {
+      router.get('/:id/rate-card', rateAdminAuth, asyncHandler(async (request, response) => {
+        response.set('Cache-Control', 'no-store').json({ data: await rateConfigurations.getRateCard(request.params.id) })
+      }))
+    }
     // Rate Configuration Step 02 -> Require an admin JWT before handling configuration requests.
     const path = '/:id/rate-configurations'
     router.get(path, rateAdminAuth, asyncHandler(async (request, response) => {

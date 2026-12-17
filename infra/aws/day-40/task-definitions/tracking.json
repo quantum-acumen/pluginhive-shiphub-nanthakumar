@@ -1,0 +1,105 @@
+{
+  "family": "shiphub-tracking",
+  "networkMode": "awsvpc",
+  "requiresCompatibilities": [
+    "FARGATE"
+  ],
+  "runtimePlatform": {
+    "operatingSystemFamily": "LINUX",
+    "cpuArchitecture": "X86_64"
+  },
+  "cpu": "256",
+  "memory": "512",
+  "executionRoleArn": "${TRACKING_EXECUTION_ROLE_ARN}",
+  "taskRoleArn": "${TRACKING_TASK_ROLE_ARN}",
+  "containerDefinitions": [
+    {
+      "name": "tracking",
+      "image": "${REGISTRY}/${APP_REPOSITORY}:${IMAGE_SHA}",
+      "essential": true,
+      "command": [
+        "node",
+        "tracking-service/index.js"
+      ],
+      "environment": [
+        {
+          "name": "NODE_ENV",
+          "value": "production"
+        },
+        {
+          "name": "LOG_LEVEL",
+          "value": "info"
+        },
+        {
+          "name": "TRACKING_SERVICE_PORT",
+          "value": "4008"
+        },
+        {
+          "name": "TRACKING_SERVICE_HOST",
+          "value": "0.0.0.0"
+        },
+        {
+          "name": "RUN_STARTUP_MIGRATIONS",
+          "value": "false"
+        },
+        {
+          "name": "AWS_REGION",
+          "value": "${AWS_REGION}"
+        },
+        {
+          "name": "TRACKING_QUEUE_URL",
+          "value": "${TRACKING_QUEUE_URL}"
+        },
+        {
+          "name": "TRACKING_DLQ_URL",
+          "value": "${TRACKING_DLQ_URL}"
+        },
+        {
+          "name": "TRACKING_DOCUMENTS_BUCKET",
+          "value": "${TRACKING_DOCUMENTS_BUCKET}"
+        },
+        {
+          "name": "ORDER_SERVICE_INTERNAL_URL",
+          "value": "${ORDER_SERVICE_INTERNAL_URL}"
+        }
+      ],
+      "secrets": [
+        {
+          "name": "TRACKING_DATABASE_URL",
+          "valueFrom": "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter/shiphub/prod/tracking/database-url"
+        },
+        {
+          "name": "INTERNAL_EVENT_SECRET",
+          "valueFrom": "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter/shiphub/prod/shared/internal-event-secret"
+        }
+      ],
+      "logConfiguration": {
+        "logDriver": "awslogs",
+        "options": {
+          "awslogs-group": "/ecs/shiphub/tracking",
+          "awslogs-region": "${AWS_REGION}",
+          "awslogs-stream-prefix": "ecs"
+        }
+      },
+      "portMappings": [
+        {
+          "containerPort": 4008,
+          "protocol": "tcp"
+        }
+      ],
+      "healthCheck": {
+        "command": [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:4008/health/live', { signal: AbortSignal.timeout(2500) }).then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
+        ],
+        "interval": 15,
+        "timeout": 4,
+        "retries": 3,
+        "startPeriod": 60
+      },
+      "stopTimeout": 60
+    }
+  ]
+}

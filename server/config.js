@@ -1,14 +1,9 @@
+import { databaseAddress, runStartupMigrations } from './db/databaseAddress.js'
 import { readFileSync } from 'node:fs'
 import { emailPattern } from './utils/regex.js'
 
 const logLevels = new Set(['debug', 'info', 'warn', 'error', 'silent'])
 const environments = new Set(['development', 'test', 'production'])
-
-function requiredString(env, name) {
-  const value = env[name]?.trim()
-  if (!value) throw new Error(`${name} is required.`)
-  return value
-}
 
 function secret(env, name, { required = true, minimumBytes = 32 } = {}) {
   const file = env[`${name}_FILE`]?.trim()
@@ -120,8 +115,9 @@ export function loadConfig(env = process.env) {
     internalApiHost: env.INTERNAL_API_HOST?.trim() || (nodeEnv === 'production' ? '0.0.0.0' : '127.0.0.1'),
     internalApiPort: integer(env, 'INTERNAL_API_PORT', 4007, { maximum: 65535 }),
     clientOrigin,
-    mongodbUri: requiredString(env, 'MONGODB_URI'),
-    databaseUrl: requiredString(env, 'DATABASE_URL'),
+    mongodbUri: databaseAddress(env, 'MONGODB_URI'),
+    databaseUrl: databaseAddress(env, 'DATABASE_URL'),
+    runStartupMigrations: runStartupMigrations(env),
     jwtSecret: secret(env, 'JWT_SECRET'),
     adminName: env.ADMIN_NAME?.trim() || 'ShipHub Admin',
     adminEmail,

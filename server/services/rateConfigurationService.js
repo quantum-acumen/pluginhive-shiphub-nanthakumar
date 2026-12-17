@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { carrierProfiles } from '../../carrier-mock/rateCards.js'
 import { HttpError } from '../errors.js'
 import { logger } from '../logger.js'
 import { validateId } from '../utils/commons.js'
@@ -39,6 +40,10 @@ export function createRateConfigurationService({ repository, referenceService, i
   }
 
   return {
+    async getRateCard(carrierId) {
+      const carrier = await integratedCarrier(carrierId)
+      return carrierProfiles.find(({ code }) => code === carrier.code)
+    },
     async list(carrierId, query) {
       const carrier = await integratedCarrier(carrierId)
       const { page, pageSize } = parseOrderListQuery(query)

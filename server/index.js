@@ -32,8 +32,8 @@ import { createRateCache } from './services/rateCache.js'
 import mongoose from 'mongoose'
 
 export async function startServer() {
-  await startTracing('order-service')
   const config = loadConfig()
+  await startTracing('order-service')
   configureLogger(config.logLevel, [
     config.jwtSecret,
     config.adminPassword,
@@ -65,6 +65,7 @@ export async function startServer() {
           connectMongo(
             config.mongodbUri,
             config.mongoServerSelectionTimeoutMs,
+            config.runStartupMigrations,
           ),
         'MongoDB',
         {
@@ -74,7 +75,7 @@ export async function startServer() {
       ),
       connectWithRetry(async () => {
         await pool.query('SELECT 1')
-        await initializePostgres(pool)
+        if (config.runStartupMigrations) await initializePostgres(pool)
       }, 'PostgreSQL', {
         attempts: config.databaseConnectAttempts,
         delayMs: config.databaseRetryDelayMs,

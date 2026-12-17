@@ -1,5 +1,17 @@
 import { read, request } from './request'
 
+export interface CarrierRateCard {
+  code: string
+  name: string
+  serviceName: string
+  currency: string
+  basePrice: number
+  pricePerKg: number
+  volumetricFactor: number
+  deliveryDays: number
+  maximumWeightKg: number
+}
+
 export interface RateConfigurationInput {
   sellerId: string | null
   service: string
@@ -26,10 +38,13 @@ function path(carrierId: string) {
   return `/api/v1/carriers/${encodeURIComponent(carrierId)}/rate-configurations`
 }
 
-export function listRateConfigurations(carrierId: string, filters: Record<string, string>, page: number) {
-  const query = new URLSearchParams({ page: String(page) })
-  for (const [key, value] of Object.entries(filters)) if (value.trim()) query.set(key, value.trim())
-  return read<RateConfigurationPage>(`${path(carrierId)}?${query}`)
+export async function getCarrierRateCard(carrierId: string) {
+  const result = await read<{ data: CarrierRateCard }>(`/api/v1/carriers/${encodeURIComponent(carrierId)}/rate-card`)
+  return result.data
+}
+
+export function listRateConfigurations(carrierId: string, page: number) {
+  return read<RateConfigurationPage>(`${path(carrierId)}?page=${page}`)
 }
 
 export function saveRateConfiguration(carrierId: string, input: RateConfigurationInput, id?: string) {

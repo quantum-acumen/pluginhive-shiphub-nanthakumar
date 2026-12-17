@@ -1,0 +1,89 @@
+{
+  "family": "shiphub-carrier",
+  "networkMode": "awsvpc",
+  "requiresCompatibilities": [
+    "FARGATE"
+  ],
+  "runtimePlatform": {
+    "operatingSystemFamily": "LINUX",
+    "cpuArchitecture": "X86_64"
+  },
+  "cpu": "256",
+  "memory": "512",
+  "executionRoleArn": "${CARRIER_EXECUTION_ROLE_ARN}",
+  "taskRoleArn": "${CARRIER_TASK_ROLE_ARN}",
+  "containerDefinitions": [
+    {
+      "name": "carrier",
+      "image": "${REGISTRY}/${CARRIER_REPOSITORY}:${IMAGE_SHA}",
+      "essential": true,
+      "command": [
+        "node",
+        "server.js"
+      ],
+      "environment": [
+        {
+          "name": "NODE_ENV",
+          "value": "production"
+        },
+        {
+          "name": "LOG_LEVEL",
+          "value": "info"
+        },
+        {
+          "name": "PORT",
+          "value": "4010"
+        },
+        {
+          "name": "HOST",
+          "value": "0.0.0.0"
+        },
+        {
+          "name": "SHIPHUB_WEBHOOK_URL",
+          "value": "${SHIPHUB_WEBHOOK_URL}"
+        },
+        {
+          "name": "CARRIER_FAULTS_ENABLED",
+          "value": "false"
+        }
+      ],
+      "secrets": [
+        {
+          "name": "CARRIER_MOCK_API_KEY",
+          "valueFrom": "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter/shiphub/prod/shared/carrier-mock-api-key"
+        },
+        {
+          "name": "CARRIER_WEBHOOK_SECRET",
+          "valueFrom": "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter/shiphub/prod/shared/carrier-webhook-secret"
+        }
+      ],
+      "logConfiguration": {
+        "logDriver": "awslogs",
+        "options": {
+          "awslogs-group": "/ecs/shiphub/carrier",
+          "awslogs-region": "${AWS_REGION}",
+          "awslogs-stream-prefix": "ecs"
+        }
+      },
+      "portMappings": [
+        {
+          "containerPort": 4010,
+          "protocol": "tcp"
+        }
+      ],
+      "healthCheck": {
+        "command": [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:4010/health/live', { signal: AbortSignal.timeout(2500) }).then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
+        ],
+        "interval": 15,
+        "timeout": 4,
+        "retries": 3,
+        "startPeriod": 60
+      },
+      "stopTimeout": 60
+    }
+  ]
+}

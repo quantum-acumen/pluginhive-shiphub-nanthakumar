@@ -1,12 +1,11 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { toast } from 'react-toastify'
 import { getSellers } from '../api/references'
 import type { Carrier, Seller } from '../api/references'
-import { listRateConfigurationHistory, listRateConfigurations, saveRateConfiguration } from '../api/rateConfigurations'
-import type { RateConfiguration, RateConfigurationInput } from '../api/rateConfigurations'
+import { getCarrierRateCard, listRateConfigurationHistory, listRateConfigurations, saveRateConfiguration } from '../api/rateConfigurations'
+import type { CarrierRateCard, RateConfiguration, RateConfigurationInput } from '../api/rateConfigurations'
 
-const emptyFilters = { sellerId: '', service: '', status: '', markupType: '', sort: '' }
 const initialForm: RateConfigurationInput = {
   sellerId: null, service: '', currency: 'USD', markupType: 'fixed',
   markup: 0, shippingCharge: 0, surcharge: 0, isActive: true,
@@ -20,10 +19,12 @@ const amounts = [
 
 export default function RateConfigurationDialog({ carrier, onClose }: { carrier: Carrier; onClose: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null)
+  const serviceOptionsId = useId()
+  const [rateCard, setRateCard] = useState<CarrierRateCard>()
+  const [rateCardError, setRateCardError] = useState('')
   const [sellers, setSellers] = useState<Seller[]>([])
   const [sellerError, setSellerError] = useState('')
-  const [filters, setFilters] = useState(emptyFilters)
-  const [query, setQuery] = useState({ filters: emptyFilters, page: 1 })
+  const [page, setPage] = useState(1)
   const [version, setVersion] = useState(0)
   const [result, setResult] = useState<Awaited<ReturnType<typeof listRateConfigurations>> | null>(null)
   const [listError, setListError] = useState('')
@@ -62,6 +63,16 @@ export default function RateConfigurationDialog({ carrier, onClose }: { carrier:
 
   useEffect(() => {
     let current = true
+    getCarrierRateCard(carrier.id).then((data) => {
+      if (current) setRateCard(data)
+    }).catch((error: Error) => {
+      if (current) setRateCardError(error.message)
+    })
+    return () => { current = false }
+  }, [carrier.id])
+
+  useEffect(() => {
+    let current = true
     getSellers().then((data) => {
       if (current) setSellers(data)
     }).catch(() => {
@@ -72,25 +83,25 @@ export default function RateConfigurationDialog({ carrier, onClose }: { carrier:
 
   useEffect(() => {
     let current = true
-    listRateConfigurations(carrier.id, query.filters, query.page).then((data) => {
+    listRateConfigurations(carrier.id, page).then((data) => {
       if (current) setResult(data)
     }).catch((error: Error) => {
       if (current) setListError(error.message)
     })
     return () => { current = false }
-  }, [carrier.id, query, version])
+  }, [carrier.id, page, version])
 
-  function load(nextFilters: typeof emptyFilters, page = 1) {
+  function goToPage(nextPage: number) {
     setResult(null)
     setListError('')
-    setQuery({ filters: nextFilters, page })
+    setPage(nextPage)
   }
 
   function edit(rule?: RateConfiguration) {
     setEditing(rule?.id)
     setSaveError('')
     const { sellerId, service, currency, markupType, markup, shippingCharge, surcharge, isActive, revision } =
-      rule ?? { ...initialForm, service: carrier.serviceName ?? '' }
+      rule ?? { ...initialForm, service: rateCard?.serviceName ?? carrier.serviceName ?? '', currency: rateCard?.currency ?? initialForm.currency }
     setForm({ sellerId, service, currency, markupType, markup, shippingCharge, surcharge, isActive, revision })
   }
 
@@ -116,6 +127,7 @@ export default function RateConfigurationDialog({ carrier, onClose }: { carrier:
 
   const assigned = sellers.filter((seller) => seller.carrierIds.includes(carrier.id))
   const currentSellerAssigned = assigned.some((seller) => seller.id === form?.sellerId)
+  const loadingRateCard = !rateCard && !rateCardError
 
   return (
     <dialog className="rate-dialog" ref={dialog} aria-labelledby="rate-dialog-title" onCancel={(event) => {
@@ -127,6 +139,24 @@ export default function RateConfigurationDialog({ carrier, onClose }: { carrier:
         <button type="button" className="secondary-button" onClick={onClose} disabled={saving}>Close</button>
       </div>
       {sellerError && <p className="message error" role="alert">{sellerError}</p>}
+      {!historyRule && (rateCard ? (
+        <section className="carrier-rate-summary" aria-labelledby="carrier-rate-title">
+          <div className="carrier-rate-heading">
+            <h3 id="carrier-rate-title">{rateCard.serviceName}</h3>
+            <span>Base rates in {rateCard.currency}</span>
+          </div>
+          <dl>
+            <div><dt>Base price</dt><dd>{rateCard.basePrice.toFixed(2)}</dd></div>
+            <div><dt>Price per kg</dt><dd>{rateCard.pricePerKg.toFixed(2)}</dd></div>
+            <div><dt>Volumetric factor</dt><dd>{rateCard.volumetricFactor}</dd></div>
+            <div><dt>Estimated delivery</dt><dd>{rateCard.deliveryDays} {rateCard.deliveryDays === 1 ? 'day' : 'days'}</dd></div>
+            <div><dt>Maximum chargeable weight</dt><dd>{rateCard.maximumWeightKg} kg</dd></div>
+          </dl>
+          <datalist id={serviceOptionsId}><option value={rateCard.serviceName} /></datalist>
+        </section>
+      ) : rateCardError ? (
+        <p className="message error" role="alert">Could not load the carrier rate card. {rateCardError}</p>
+      ) : <p className="message" role="status">Loading carrier rate card…</p>)}
       {historyRule ? (
         <section aria-label="Rate configuration history">
           <h3>{historyRule.service} change history</h3>
@@ -158,7 +188,8 @@ export default function RateConfigurationDialog({ carrier, onClose }: { carrier:
           <fieldset className="rate-fieldset" disabled={saving}>
             <div className="form-grid">
               <label>Shipping service
-                <input required maxLength={120} value={form.service} onChange={(event) => setForm({ ...form, service: event.target.value })} />
+                <input required maxLength={120} list={rateCard ? serviceOptionsId : undefined} value={form.service}
+                  onChange={(event) => setForm({ ...form, service: event.target.value })} />
               </label>
               <label>Seller
                 <select value={form.sellerId ?? ''} onChange={(event) => setForm({ ...form, sellerId: event.target.value || null })}>
@@ -201,44 +232,14 @@ export default function RateConfigurationDialog({ carrier, onClose }: { carrier:
           </div>
         </form>
       ) : (
-        <>
-          <form className="create-form" onSubmit={(event) => { event.preventDefault(); load(filters) }}>
-            <div className="form-grid">
-              <label>Shipping service
-                <input maxLength={120} value={filters.service} onChange={(event) => setFilters({ ...filters, service: event.target.value })} />
-              </label>
-              <label>Seller
-                <select value={filters.sellerId} onChange={(event) => setFilters({ ...filters, sellerId: event.target.value })}>
-                  <option value="">Any seller scope</option>
-                  <option value="default">All assigned sellers</option>
-                  {sellers.map((seller) => <option key={seller.id} value={seller.id}>{seller.name}</option>)}
-                </select>
-              </label>
-              <label>Status
-                <select value={filters.status} onChange={(event) => setFilters({ ...filters, status: event.target.value })}>
-                  <option value="">Any status</option><option value="active">Active</option><option value="inactive">Inactive</option>
-                </select>
-              </label>
-              <label>Markup type
-                <select value={filters.markupType} onChange={(event) => setFilters({ ...filters, markupType: event.target.value })}>
-                  <option value="">Any type</option><option value="fixed">Fixed amount</option><option value="percentage">Percentage</option>
-                </select>
-              </label>
-              <label>Sort by
-                <select value={filters.sort} onChange={(event) => setFilters({ ...filters, sort: event.target.value })}>
-                  <option value="">Shipping service</option><option value="newest">Last updated</option><option value="oldest">Oldest updated</option>
-                </select>
-              </label>
-            </div>
-            <div className="form-actions">
-              <button type="submit" className="secondary-button">Apply filters</button>
-              <button type="button" className="secondary-button" onClick={() => { setFilters(emptyFilters); load(emptyFilters) }}>Clear filters</button>
-              <button type="button" className="create-button" onClick={() => edit()}>Add configuration</button>
-            </div>
-          </form>
+        <section aria-labelledby="rate-overrides-title">
+          <div className="rate-dialog-header">
+            <h3 id="rate-overrides-title">Pricing overrides</h3>
+            <button type="button" className="create-button" disabled={loadingRateCard} onClick={() => edit()}>Add configuration</button>
+          </div>
           {listError ? <p className="message error" role="alert">{listError}</p>
             : !result ? <p className="message" role="status">Loading configurations…</p>
-            : result.data.length === 0 ? <p className="message">No matching rate configurations.</p>
+            : result.data.length === 0 ? <p className="message">No pricing overrides configured.</p>
             : <div className="table-scroll">
               <table>
                 <thead>
@@ -261,11 +262,11 @@ export default function RateConfigurationDialog({ carrier, onClose }: { carrier:
               </table>
             </div>}
           {result && result.pagination.totalPages > 1 && <nav className="pagination" aria-label="Rate configuration pages">
-            <button type="button" disabled={query.page === 1} onClick={() => load(query.filters, query.page - 1)}>Previous</button>
-            <span>Page {query.page} of {result.pagination.totalPages}</span>
-            <button type="button" disabled={query.page >= result.pagination.totalPages} onClick={() => load(query.filters, query.page + 1)}>Next</button>
+            <button type="button" disabled={page === 1} onClick={() => goToPage(page - 1)}>Previous</button>
+            <span>Page {page} of {result.pagination.totalPages}</span>
+            <button type="button" disabled={page >= result.pagination.totalPages} onClick={() => goToPage(page + 1)}>Next</button>
           </nav>}
-        </>
+        </section>
       )}
     </dialog>
   )

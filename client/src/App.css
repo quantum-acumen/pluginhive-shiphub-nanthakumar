@@ -1114,12 +1114,53 @@ td {
   margin-bottom: 1rem;
 }
 
-.rate-dialog-header h2 {
+.rate-dialog-header h2,
+.rate-dialog-header h3 {
   margin: 0;
 }
 
 .rate-dialog .table-scroll {
   margin-top: 1rem;
+}
+
+.carrier-rate-summary {
+  margin-bottom: 1rem;
+  padding: 1rem;
+  background: #f4f7fd;
+  border: 1px solid #d5e0f4;
+  border-radius: 0.75rem;
+}
+
+.carrier-rate-heading {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.75rem;
+  margin-bottom: 0.875rem;
+}
+
+.carrier-rate-heading h3 {
+  margin: 0;
+}
+
+.carrier-rate-heading span {
+  font-size: 0.875rem;
+}
+
+.carrier-rate-summary dl {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr));
+  gap: 0.75rem;
+  margin: 0;
+}
+
+.carrier-rate-summary dt {
+  font-size: 0.875rem;
+}
+
+.carrier-rate-summary dd {
+  margin: 0.25rem 0 0;
+  font-weight: 600;
 }
 
 .rate-fieldset {

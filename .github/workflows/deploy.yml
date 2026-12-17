@@ -1,0 +1,66 @@
+name: Deploy ShipHub
+
+on:
+  workflow_run:
+    workflows: [CI]
+    branches: [main]
+    types: [completed]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: shiphub-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: >-
+      vars.SHIPHUB_DEPLOY_ENABLED == 'true' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      IMAGE_SHA: ${{ github.event.workflow_run.head_sha }}
+      DEPLOY_SETTINGS: ${{ vars.SHIPHUB_DEPLOY_SETTINGS }}
+    steps:
+      - name: Check out the tested main commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Check current main and render the task definitions
+        id: plan
+        run: |
+          set -euo pipefail
+          if [[ $(git rev-parse refs/remotes/origin/main) != "$IMAGE_SHA" ]]; then
+            echo "Skipping superseded SHA $IMAGE_SHA."
+            exit 0
+          fi
+          node infra/aws/day-40/plan.mjs render "$RUNNER_TEMP/shiphub-tasks"
+          {
+            echo "ready=true"
+            echo "region=$(jq -er '.AWS_REGION' <<<"$DEPLOY_SETTINGS")"
+            echo "account=$(jq -er '.AWS_ACCOUNT_ID' <<<"$DEPLOY_SETTINGS")"
+          } >> "$GITHUB_OUTPUT"
+      - name: Assume the deployment role with GitHub OIDC
+        if: steps.plan.outputs.ready == 'true'
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.SHIPHUB_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ steps.plan.outputs.region }}
+          allowed-account-ids: ${{ steps.plan.outputs.account }}
+      - name: Publish images, migrate and roll out
+        if: steps.plan.outputs.ready == 'true'
+        run: bash infra/aws/day-40/deploy.sh "$RUNNER_TEMP/shiphub-tasks"

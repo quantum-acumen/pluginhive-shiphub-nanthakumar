@@ -68,6 +68,8 @@ test('requires a valid bootstrap admin email and password in production', () => 
   const production = {
     ...requiredEnvironment,
     NODE_ENV: 'production',
+    MONGODB_URI: 'mongodb+srv://mongo.example.test/shiphub',
+    DATABASE_URL: 'postgresql://postgres.example.test/shiphub',
     USER_ADMIN_API_KEY: 'a'.repeat(32),
     CLIENT_ORIGIN: 'https://shiphub.example',
     AWS_REGION: 'us-east-1',
