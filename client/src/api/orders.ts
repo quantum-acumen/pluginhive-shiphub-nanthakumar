@@ -9,6 +9,7 @@ import type {
 } from '../types/order'
 import { read, request } from './request'
 import { graphqlQuery, graphqlRequest } from './graphql'
+import { ApiError } from '../utils/errorHandler'
 
 const ORDER_FIELDS = `
   id orderNumber customerName origin destination status shipmentDate
@@ -84,7 +85,7 @@ export function getOrder(id: string, revision = 0): Promise<ShippingOrder> {
     { id },
     revision,
   ).then(({ order }) => {
-    if (!order) throw new Error('Order not found.')
+    if (!order) throw new ApiError('Order not found.', { status: 404, code: 'NOT_FOUND' })
     return order
   })
 }

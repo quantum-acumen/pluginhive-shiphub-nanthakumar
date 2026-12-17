@@ -1,3 +1,6 @@
+import ErrorBoundary from './common/ErrorBoundary'
+import ErrorMessage from './common/ErrorMessage'
+import { ApiError, errorMessage, fieldErrorsFor } from '../utils/errorHandler'
 import { lazy, Suspense, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { ToastContainer, toast } from 'react-toastify'
@@ -14,7 +17,6 @@ import {
 } from '../api/orders'
 import { getSellers } from '../api/references'
 import type { Seller } from '../api/references'
-import { ApiError } from '../api/request'
 import { useAuth } from '../auth/AuthContext'
 import { ORDER_STATUSES } from '../types/order'
 import type { CreateOrderInput, OrderListRow, OrderStatus, ShippingOrder } from '../types/order'
@@ -48,24 +50,6 @@ function validateOrderForm(form: CreateOrderInput): OrderFieldErrors {
     errors.weightKg = 'Enter a weight of at least 0.01 kg.'
   }
   return errors
-}
-
-function fieldErrorsFrom(details: string[] = []): OrderFieldErrors {
-  const fields: (keyof CreateOrderInput)[] = [
-    'customerName',
-    'origin',
-    'destination',
-    'shipmentDate',
-    'estimatedDelivery',
-    'packageCount',
-    'weightKg',
-  ]
-  return Object.fromEntries(
-    details.flatMap((detail) => {
-      const field = fields.find((name) => detail.startsWith(name))
-      return field ? [[field, detail]] : []
-    }),
-  )
 }
 
 function dateOffset(days: number): string {
@@ -174,7 +158,7 @@ export default function SellerDashboard() {
       .catch((cause: unknown) => {
         if (active) {
           setSellerLoadError(
-            cause instanceof Error ? cause.message : 'Unable to load seller accounts.',
+            errorMessage(cause, 'Unable to load seller accounts.'),
           )
         }
       })
@@ -233,7 +217,7 @@ export default function SellerDashboard() {
       .catch((cause: unknown) => {
         if (active) {
           setError(
-            cause instanceof Error ? cause.message : 'Unable to load orders.',
+            errorMessage(cause, 'Unable to load orders.'),
           )
         }
       })
@@ -274,9 +258,7 @@ export default function SellerDashboard() {
         if (active) {
           setSelectedOrder(null)
           setDetailError(
-            cause instanceof Error
-              ? cause.message
-              : 'Unable to load this order.',
+            errorMessage(cause, 'Unable to load this order.'),
           )
         }
       })
@@ -396,7 +378,7 @@ export default function SellerDashboard() {
       applyOrderUpdate(updated)
       toast.success('Order assignment updated.')
     } catch (cause) {
-      setDetailError(cause instanceof Error ? cause.message : 'Unable to assign this order.')
+      setDetailError(errorMessage(cause, 'Unable to assign this order.'))
     } finally {
       setAdminActionLoading(false)
     }
@@ -417,7 +399,7 @@ export default function SellerDashboard() {
       showOrders()
       toast.success('Order deleted.')
     } catch (cause) {
-      setDetailError(cause instanceof Error ? cause.message : 'Unable to delete this order.')
+      setDetailError(errorMessage(cause, 'Unable to delete this order.'))
     } finally {
       setAdminActionLoading(false)
     }
@@ -434,7 +416,7 @@ export default function SellerDashboard() {
       const updated = await updateOrderStatusRequest(selectedOrder.id, status)
       applyOrderUpdate(updated)
     } catch (cause) {
-      setDetailError(cause instanceof Error ? cause.message : 'Unable to update order status.')
+      setDetailError(errorMessage(cause, 'Unable to update order status.'))
     } finally {
       setAdminActionLoading(false)
     }
@@ -477,6 +459,7 @@ export default function SellerDashboard() {
   // Order Step 01 -> Submitting the create form runs this handler. The submit button is disabled while createLoading is true.
   const submitOrder = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
+    setCreateError(null)
     // Order Step 02 -> Report field errors locally and require an active seller selection for an Admin submission.
     const validationErrors = validateOrderForm(form)
     setFormErrors(validationErrors)
@@ -487,7 +470,6 @@ export default function SellerDashboard() {
     if (Object.keys(validationErrors).length > 0) return
 
     setCreateLoading(true)
-    setCreateError(null)
 
     try {
       // Order Step 03 -> Generate one UUID for this submission and retain it for a manual retry while the draft stays mounted.
@@ -528,16 +510,14 @@ export default function SellerDashboard() {
 
     } catch (cause: unknown) {
       // Order Failure -> Display validation or request errors. An unchanged draft retains its key even if the response was lost.
-      if (cause instanceof ApiError && cause.details) {
-        setFormErrors(fieldErrorsFrom(cause.details))
-      }
+      setFormErrors(fieldErrorsFor(cause, Object.keys(form) as (keyof CreateOrderInput)[]))
       if (cause instanceof ApiError && cause.code === 'SELLER_ACCOUNT_INACTIVE') {
         setCreateError(
           'Unable to create order: the selected seller account is inactive. Reactivate the seller in the Sellers tab, then try again.',
         )
       } else {
         setCreateError(
-          cause instanceof Error ? cause.message : 'Unable to create order.',
+          errorMessage(cause, 'Unable to create order.'),
         )
       }
     } finally {
@@ -606,16 +586,20 @@ export default function SellerDashboard() {
 
       <main className="page-content">
         {activeSection === 'sellers' && isAdmin ? (
-          <Suspense fallback={<p className="message" role="status">Loading seller accounts…</p>}>
-            <AdminSellersPanel
-              onRefresh={refreshSellers}
-              onSellerChange={setSellers}
-            />
-          </Suspense>
+          <ErrorBoundary key={"seller-accounts"} title="Seller accounts could not load.">
+            <Suspense fallback={<p className="message" role="status">Loading seller accounts…</p>}>
+              <AdminSellersPanel
+                onRefresh={refreshSellers}
+                onSellerChange={setSellers}
+              />
+            </Suspense>
+          </ErrorBoundary>
         ) : activeSection === 'carriers' ? (
-          <Suspense fallback={<p className="message" role="status">Loading carriers…</p>}>
-            <ReferenceManager kind={isAdmin ? 'carriers' : 'permitted'} />
-          </Suspense>
+          <ErrorBoundary key={"carriers"} title="Carriers could not load.">
+            <Suspense fallback={<p className="message" role="status">Loading carriers…</p>}>
+              <ReferenceManager kind={isAdmin ? 'carriers' : 'permitted'} />
+            </Suspense>
+          </ErrorBoundary>
         ) : selectedId ? (
           <section aria-labelledby="detail-heading">
             <button className="back-button" onClick={showOrders} type="button">
@@ -624,20 +608,11 @@ export default function SellerDashboard() {
             </button>
             {detailLoading && <p className="message">Loading order details…</p>}
             {detailError && (
-              <div className="message error" role="alert">
-                <p>{detailError}</p>
-                <button
-                  className="secondary-button"
-                  type="button"
-                  onClick={() => {
-                    setDetailLoading(true)
-                    setDetailError(null)
-                    setDetailReload((attempt) => attempt + 1)
-                  }}
-                >
-                  Retry
-                </button>
-              </div>
+              <ErrorMessage message={detailError} onRetry={() => {
+                setDetailLoading(true)
+                setDetailError(null)
+                setDetailReload((attempt) => attempt + 1)
+              }} />
             )}
             {selectedOrder && (
               <>
@@ -751,24 +726,28 @@ export default function SellerDashboard() {
                   <p id="order-edit-lock" className="message" role="status">{labelEditMessage}</p>
                 )}
                 {canEditOrder && editOrderOpen && (
-                  <Suspense fallback={<p className="message" role="status">Loading order editor…</p>}>
-                    <AdminOrderEditForm
+                  <ErrorBoundary key={selectedOrder.id} title="The order editor could not load.">
+                    <Suspense fallback={<p className="message" role="status">Loading order editor…</p>}>
+                      <AdminOrderEditForm
+                        key={selectedOrder.id}
+                        order={selectedOrder}
+                        onCancel={cancelOrderEdit}
+                        onUpdated={finishOrderEdit}
+                        onLabelGenerated={markLabelGenerated}
+                      />
+                    </Suspense>
+                  </ErrorBoundary>
+                )}
+                <ErrorBoundary key={selectedOrder.id} title="Shipment fulfilment could not load.">
+                  <Suspense fallback={<p className="message" role="status">Loading shipment fulfilment…</p>}>
+                    <FulfilmentPanel
                       key={selectedOrder.id}
                       order={selectedOrder}
-                      onCancel={cancelOrderEdit}
-                      onUpdated={finishOrderEdit}
+                      onOrderUpdated={applyOrderUpdate}
                       onLabelGenerated={markLabelGenerated}
                     />
                   </Suspense>
-                )}
-                <Suspense fallback={<p className="message" role="status">Loading shipment fulfilment…</p>}>
-                  <FulfilmentPanel
-                    key={selectedOrder.id}
-                    order={selectedOrder}
-                    onOrderUpdated={applyOrderUpdate}
-                    onLabelGenerated={markLabelGenerated}
-                  />
-                </Suspense>
+                </ErrorBoundary>
               </>
             )}
           </section>
@@ -848,16 +827,7 @@ export default function SellerDashboard() {
             </div>
 
             {isAdmin && sellerLoadError && (
-              <div className="message error" role="alert">
-                <p>{sellerLoadError}</p>
-                <button
-                  className="secondary-button"
-                  type="button"
-                  onClick={refreshSellers}
-                >
-                  Retry seller accounts
-                </button>
-              </div>
+              <ErrorMessage message={sellerLoadError} onRetry={refreshSellers} retryLabel="Retry seller accounts" />
             )}
             {isAdmin &&
               !sellersLoading &&
@@ -923,9 +893,12 @@ export default function SellerDashboard() {
                     <input
                       id="order-product-name"
                       maxLength={120}
+                      aria-invalid={Boolean(formErrors.productName)}
+                      aria-describedby={formErrors.productName ? 'product-name-error' : undefined}
                       value={form.productName ?? ''}
                       onChange={(event) => updateForm({ productName: event.target.value })}
                     />
+                    {formErrors.productName && <span className="field-error" id="product-name-error">{formErrors.productName}</span>}
                   </label>
                   <label htmlFor="order-origin">
                     Origin
@@ -1024,7 +997,7 @@ export default function SellerDashboard() {
                   </label>
                 </div>
                 {createError && (
-                  <p className="message error" role="alert">{createError}</p>
+                  <ErrorMessage message={createError} />
                 )}
                 <div className="form-actions">
                   <button
@@ -1040,20 +1013,11 @@ export default function SellerDashboard() {
 
             {loading && <p className="message" role="status">Loading orders…</p>}
             {error && (
-              <div className="message error" role="alert">
-                <p>{error}</p>
-                <button
-                  className="secondary-button"
-                  type="button"
-                  onClick={() => {
-                    setLoading(true)
-                    setError(null)
-                    setOrdersReload((attempt) => attempt + 1)
-                  }}
-                >
-                  Retry
-                </button>
-              </div>
+              <ErrorMessage message={error} onRetry={() => {
+                setLoading(true)
+                setError(null)
+                setOrdersReload((attempt) => attempt + 1)
+              }} />
             )}
             {!loading && !error && orders.length === 0 && (
               <div className="message">

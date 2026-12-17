@@ -1,7 +1,8 @@
+import ErrorMessage from './common/ErrorMessage'
+import { ApiError, errorMessage, fieldErrorsFor } from '../utils/errorHandler'
 import { memo, useState } from 'react'
 import type { FormEvent } from 'react'
 import { updateOrder } from '../api/orders'
-import { ApiError } from '../api/request'
 import type { CreateOrderInput, ShippingOrder } from '../types/order'
 
 interface AdminOrderEditFormProps {
@@ -33,6 +34,7 @@ function AdminOrderEditForm({
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     if (order.shippingLabelGenerated || saving) return
+    setError(null)
     const nextErrors: Partial<Record<keyof CreateOrderInput, string>> = {}
     for (const field of ['customerName', 'origin', 'destination'] as const) {
       if (!form[field].trim()) nextErrors[field] = 'This field is required.'
@@ -50,7 +52,6 @@ function AdminOrderEditForm({
     if (Object.keys(nextErrors).length) return
 
     setSaving(true)
-    setError(null)
     try {
       // Order Update Step 01 -> Submit the edited draft and hand the server's saved order back to the dashboard.
       onUpdated(await updateOrder(order.id, form))
@@ -59,18 +60,8 @@ function AdminOrderEditForm({
         onLabelGenerated(order.id)
         return
       }
-      const details =
-        cause instanceof ApiError
-          ? cause.details?.map((detail) => {
-              const field = Object.keys(form).find((key) => detail.startsWith(key))
-              if (!field) return null
-              return [field, detail] as const
-            }).filter((entry) => entry !== null)
-          : []
-      if (details?.length) {
-        setErrors(Object.fromEntries(details))
-      }
-      setError(cause instanceof Error ? cause.message : 'Unable to update order.')
+      setErrors(fieldErrorsFor(cause, Object.keys(form) as (keyof CreateOrderInput)[]))
+      setError(errorMessage(cause, 'Unable to update order.'))
     } finally {
       setSaving(false)
     }
@@ -116,7 +107,7 @@ function AdminOrderEditForm({
         {field('packageCount', 'Packages', 'number', { min: '1', step: '1' })}
         {field('weightKg', 'Total weight (kg)', 'number', { min: '0.01', step: '0.01' })}
       </div>
-      {error && <p className="message error" role="alert">{error}</p>}
+      {error && <ErrorMessage message={error} />}
       <div className="form-actions">
         <button className="create-button" type="submit" disabled={saving}>
           {saving ? 'Saving…' : 'Save changes'}

@@ -1,3 +1,5 @@
+import ErrorMessage from './common/ErrorMessage'
+import { errorMessage } from '../utils/errorHandler'
 import { ReferencePagination } from './ReferencePagination'
 import { useReferencePage } from '../hooks/useReferencePage'
 import RateConfigurationDialog from './RateConfigurationDialog'
@@ -22,13 +24,8 @@ import type {
   SellerInput,
 } from '../api/references'
 import { toast } from 'react-toastify'
-import { ApiError } from '../api/request'
 
 type ReferenceKind = 'sellers' | 'carriers' | 'permitted'
-
-function errorMessage(cause: unknown, fallback: string): string {
-  return cause instanceof Error ? cause.message : fallback
-}
 
 function ReferenceManager({ kind }: { kind: ReferenceKind }) {
   if (kind === 'sellers') return <SellersPanel />
@@ -42,15 +39,15 @@ function PermittedCarriersPanel() {
     let active = true
     getPermittedCarriers().then((items) => {
       if (active) setCarriers(items)
-    }).catch(() => {
-      if (active) setError('Unable to load your carriers. Open the Carriers tab again to retry.')
+    }).catch((cause: unknown) => {
+      if (active) setError(errorMessage(cause, 'Unable to load your carriers.'))
     })
     return () => { active = false }
   }, [])
   return (
     <section aria-labelledby="permitted-carriers-heading">
       <h1 id="permitted-carriers-heading">Your carriers</h1>
-      {error ? <p className="message error" role="alert">{error}</p>
+      {error ? <ErrorMessage message={error} />
         : carriers === null ? <p className="message" role="status">Loading carriers…</p>
         : carriers.length ? <ul>{carriers.map((carrier) => (
           <li key={carrier.id}>{carrier.name}{carrier.hasRateIntegration ? '' : ' (rates unavailable)'}</li>
@@ -228,7 +225,7 @@ function SellersPanel() {
             </select>
           </label>
         </div>
-        {error && <p className="message error" role="alert">{error}</p>}
+        {error && <ErrorMessage message={error} />}
         <div className="form-actions">
           {editingId && (
             <button
@@ -353,9 +350,7 @@ function CarriersPanel() {
       toast.success(editingId ? 'Carrier updated.' : 'Carrier added.')
       resetForm()
     } catch (cause: unknown) {
-      setError(cause instanceof ApiError && cause.details?.length
-        ? cause.details.join(' ')
-        : errorMessage(cause, 'Unable to save this carrier.'))
+      setError(errorMessage(cause, 'Unable to save this carrier.', true))
     } finally {
       setSaving(false)
     }
@@ -446,7 +441,7 @@ function CarriersPanel() {
             </span>
           </label>
         </div>
-        {error && <p className="message error" role="alert">{error}</p>}
+        {error && <ErrorMessage message={error} />}
         <div className="form-actions">
           {editingId && (
             <button
@@ -466,7 +461,7 @@ function CarriersPanel() {
 
       <div>
         <h2 className="reference-list-heading">Carriers</h2>
-        {directory.error && <p className="message error" role="alert">{directory.error}</p>}
+        <ErrorMessage message={directory.error} onRetry={() => directory.refresh()} />
         {loading && <p className="message" role="status">Loading carriers…</p>}
         {!loading && !directory.error && carriers.length === 0 && (
           <p className="message">No carriers added yet.</p>

@@ -1,3 +1,5 @@
+import ErrorMessage from './common/ErrorMessage'
+import { errorMessage } from '../utils/errorHandler'
 import { useEffect, useId, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { toast } from 'react-toastify'
@@ -42,8 +44,8 @@ export default function RateConfigurationDialog({ carrier, onClose }: { carrier:
     let active = true
     listRateConfigurationHistory(carrier.id, historyRule.id, historyPage).then((data) => {
       if (active) setHistory(data)
-    }).catch((error: Error) => {
-      if (active) setHistoryError(error.message)
+    }).catch((error: unknown) => {
+      if (active) setHistoryError(errorMessage(error, 'Unable to load change history.'))
     })
     return () => { active = false }
   }, [carrier.id, historyRule, historyPage])
@@ -65,8 +67,8 @@ export default function RateConfigurationDialog({ carrier, onClose }: { carrier:
     let current = true
     getCarrierRateCard(carrier.id).then((data) => {
       if (current) setRateCard(data)
-    }).catch((error: Error) => {
-      if (current) setRateCardError(error.message)
+    }).catch((error: unknown) => {
+      if (current) setRateCardError(errorMessage(error, 'Unable to load the carrier rate card.'))
     })
     return () => { current = false }
   }, [carrier.id])
@@ -75,8 +77,8 @@ export default function RateConfigurationDialog({ carrier, onClose }: { carrier:
     let current = true
     getSellers().then((data) => {
       if (current) setSellers(data)
-    }).catch(() => {
-      if (current) setSellerError('Seller assignments could not be loaded. You can still configure rates for all assigned sellers.')
+    }).catch((cause: unknown) => {
+      if (current) setSellerError(errorMessage(cause, 'Unable to load seller assignments.'))
     })
     return () => { current = false }
   }, [])
@@ -85,8 +87,8 @@ export default function RateConfigurationDialog({ carrier, onClose }: { carrier:
     let current = true
     listRateConfigurations(carrier.id, page).then((data) => {
       if (current) setResult(data)
-    }).catch((error: Error) => {
-      if (current) setListError(error.message)
+    }).catch((error: unknown) => {
+      if (current) setListError(errorMessage(error, 'Unable to load pricing overrides.'))
     })
     return () => { current = false }
   }, [carrier.id, page, version])
@@ -95,6 +97,12 @@ export default function RateConfigurationDialog({ carrier, onClose }: { carrier:
     setResult(null)
     setListError('')
     setPage(nextPage)
+  }
+
+  function reloadList() {
+    setResult(null)
+    setListError('')
+    setVersion((value) => value + 1)
   }
 
   function edit(rule?: RateConfiguration) {
@@ -115,11 +123,9 @@ export default function RateConfigurationDialog({ carrier, onClose }: { carrier:
       await saveRateConfiguration(carrier.id, form, editing)
       toast.success('Rate configuration saved.')
       setForm(null)
-      setResult(null)
-      setListError('')
-      setVersion((value) => value + 1)
+      reloadList()
     } catch (error) {
-      setSaveError(error instanceof Error ? error.message : 'Unable to save the rate configuration.')
+      setSaveError(errorMessage(error, 'Unable to save the rate configuration.', true))
     } finally {
       setSaving(false)
     }
@@ -138,7 +144,7 @@ export default function RateConfigurationDialog({ carrier, onClose }: { carrier:
         <h2 id="rate-dialog-title">{carrier.name} rate configuration</h2>
         <button type="button" className="secondary-button" onClick={onClose} disabled={saving}>Close</button>
       </div>
-      {sellerError && <p className="message error" role="alert">{sellerError}</p>}
+      {sellerError && <ErrorMessage message={sellerError} />}
       {!historyRule && (rateCard ? (
         <section className="carrier-rate-summary" aria-labelledby="carrier-rate-title">
           <div className="carrier-rate-heading">
@@ -155,12 +161,12 @@ export default function RateConfigurationDialog({ carrier, onClose }: { carrier:
           <datalist id={serviceOptionsId}><option value={rateCard.serviceName} /></datalist>
         </section>
       ) : rateCardError ? (
-        <p className="message error" role="alert">Could not load the carrier rate card. {rateCardError}</p>
+        <ErrorMessage title="Could not load the carrier rate card." message={rateCardError} />
       ) : <p className="message" role="status">Loading carrier rate card…</p>)}
       {historyRule ? (
         <section aria-label="Rate configuration history">
           <h3>{historyRule.service} change history</h3>
-          {historyError ? <p className="message error" role="alert">{historyError}</p>
+          {historyError ? <ErrorMessage message={historyError} />
             : !history ? <p className="message" role="status">Loading change history…</p>
             : history.data.length === 0 ? <p className="message">No changes on this page.</p>
             : <div className="table-scroll">
@@ -225,7 +231,7 @@ export default function RateConfigurationDialog({ carrier, onClose }: { carrier:
               </label>
             </div>
           </fieldset>
-          {saveError && <p className="message error" role="alert">{saveError}</p>}
+          {saveError && <ErrorMessage message={saveError} />}
           <div className="form-actions">
             <button className="secondary-button" type="button" disabled={saving} onClick={() => setForm(null)}>Cancel</button>
             <button className="create-button" type="submit" disabled={saving}>{saving ? 'Saving…' : 'Save configuration'}</button>
@@ -237,7 +243,7 @@ export default function RateConfigurationDialog({ carrier, onClose }: { carrier:
             <h3 id="rate-overrides-title">Pricing overrides</h3>
             <button type="button" className="create-button" disabled={loadingRateCard} onClick={() => edit()}>Add configuration</button>
           </div>
-          {listError ? <p className="message error" role="alert">{listError}</p>
+          {listError ? <ErrorMessage message={listError} onRetry={reloadList} />
             : !result ? <p className="message" role="status">Loading configurations…</p>
             : result.data.length === 0 ? <p className="message">No pricing overrides configured.</p>
             : <div className="table-scroll">

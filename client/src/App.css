@@ -618,6 +618,39 @@ td {
   background: #fff7f7;
 }
 
+.message.warning {
+  border-color: #efd6a0;
+  color: #74500b;
+  background: #fffaf0;
+}
+
+.message.info {
+  border-color: #d5e0f4;
+  color: #304f81;
+  background: #f4f7fd;
+}
+
+.error-message {
+  margin: 0 0 1rem;
+  overflow-wrap: anywhere;
+}
+
+.error-message p {
+  margin: 0;
+}
+
+.error-message strong {
+  display: block;
+  margin-bottom: 0.25rem;
+}
+
+.error-message-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-top: 0.75rem;
+}
+
 .message.success {
   border-color: #bce7d2;
   color: #176b48;

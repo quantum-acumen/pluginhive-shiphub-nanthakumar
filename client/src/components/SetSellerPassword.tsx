@@ -1,3 +1,5 @@
+import ErrorMessage from './common/ErrorMessage'
+import { errorMessage } from '../utils/errorHandler'
 import { useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
 import { changeSellerPassword, validateSellerPasswordReset } from '../api/auth'
@@ -18,7 +20,7 @@ export default function SetSellerPassword({ reset }: { reset?: { token: string; 
     validateSellerPasswordReset(token).then(() => {
       if (active) setValidation({ token })
     }).catch((cause: unknown) => {
-      if (active) setValidation({ token, error: cause instanceof Error ? cause.message : 'Unable to validate the reset link.' })
+      if (active) setValidation({ token, error: errorMessage(cause, 'Unable to validate the reset link.') })
     })
     return () => { active = false }
   }, [token])
@@ -44,7 +46,7 @@ export default function SetSellerPassword({ reset }: { reset?: { token: string; 
         await changePassword(password, confirmation)
       }
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Unable to set your new password.')
+      setError(errorMessage(cause, 'Unable to set your new password.'))
     } finally {
       setSubmitting(false)
     }
@@ -60,7 +62,7 @@ export default function SetSellerPassword({ reset }: { reset?: { token: string; 
         <h1 id="set-password-heading">Set New Password</h1>
         {validating ? <p role="status">Checking reset link…</p> : linkError ? (
           <>
-            <p className="message error" role="alert">{linkError}</p>
+            <ErrorMessage message={linkError} />
             <button className="secondary-button" type="button" onClick={goBack}>Back to sign in</button>
           </>
         ) : <>
@@ -91,7 +93,7 @@ export default function SetSellerPassword({ reset }: { reset?: { token: string; 
               onChange={(event) => setConfirmation(event.target.value)}
             />
           </label>
-          {error && <p className="message error" role="alert">{error}</p>}
+          {error && <ErrorMessage message={error} />}
           <button className="create-button auth-submit" disabled={submitting}>
             {submitting ? 'Saving…' : 'Submit'}
           </button>

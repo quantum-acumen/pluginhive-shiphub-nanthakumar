@@ -1,17 +1,10 @@
 import { getAccessToken, reportUnauthorized } from '../auth/session'
-import { ApiError, request } from './request'
-
-interface GraphQLErrorPayload {
-  message: string
-  extensions?: {
-    code?: string
-    details?: string[]
-  }
-}
+import { request } from './request'
+import { normalizeApiError } from '../utils/errorHandler'
 
 interface GraphQLResponse<TData> {
   data?: TData | null
-  errors?: GraphQLErrorPayload[]
+  errors?: unknown[]
 }
 
 const pendingQueries = new Map<string, Promise<unknown>>()
@@ -44,20 +37,12 @@ export async function graphqlRequest<TData, TVariables extends object>(
   })
 
   // Order Failure -> Surface GraphQL execution errors, including IDEMPOTENCY_CONFLICT, even on HTTP 200.
-  if (response.errors?.length) {
-    const firstError = response.errors[0]
-    const error = new ApiError(firstError.message)
-    error.code = firstError.extensions?.code
-    error.details = firstError.extensions?.details
-    if (error.code === 'UNAUTHORIZED' || error.code === 'UNAUTHENTICATED') {
-      error.status = 401
-      reportUnauthorized(token ? `Bearer ${token}` : null)
-    } else if (error.code === 'FORBIDDEN') {
-      error.status = 403
-    }
+  if (response?.errors?.length) {
+    const error = normalizeApiError(response)
+    if (error.status === 401) reportUnauthorized(token ? `Bearer ${token}` : null)
     throw error
   }
 
-  if (!response.data) throw new ApiError('The GraphQL response did not contain data.')
+  if (!response?.data) throw normalizeApiError(undefined, 502)
   return response.data
 }

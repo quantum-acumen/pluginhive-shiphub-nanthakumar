@@ -1,3 +1,4 @@
+import { errorMessage } from '../utils/errorHandler'
 import { useEffect, useState } from 'react'
 import type { ReferencePage } from '../api/references'
 
@@ -14,9 +15,11 @@ export function useReferencePage<T>(fetchPage: (page: number) => Promise<Referen
         setPage(Math.max(1, value.pagination.totalPages))
         return
       }
+      // Error Handling Step 06 -> A successful read or retry clears the previous directory error.
+      setError('')
       setResult(value)
     }).catch((cause: unknown) => {
-      if (active) setError(cause instanceof Error ? cause.message : 'Unable to load the directory.')
+      if (active) setError(errorMessage(cause, 'Unable to load the directory.'))
     })
     return () => { active = false }
   }, [fetchPage, page, revision])
@@ -28,9 +31,10 @@ export function useReferencePage<T>(fetchPage: (page: number) => Promise<Referen
     setPage(nextPage)
   }
 
-  function refresh() {
+  function refresh(resetPage = false) {
     setResult(undefined)
     setError('')
+    if (resetPage) setPage(1)
     setRevision((value) => value + 1)
   }
 

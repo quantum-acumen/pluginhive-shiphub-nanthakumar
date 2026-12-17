@@ -1,3 +1,5 @@
+import ErrorMessage from './common/ErrorMessage'
+import { ApiError, errorMessage } from '../utils/errorHandler'
 import { memo, useEffect, useMemo, useState } from 'react'
 import type { FormEvent } from 'react'
 import {
@@ -10,7 +12,6 @@ import {
   markShipmentStatus,
   selectCarrierRate,
 } from '../api/orders'
-import { ApiError } from '../api/request'
 import {
   openShipmentDocumentTab,
   renderShippingLabel,
@@ -58,14 +59,6 @@ const trackingTimeFormatter = new Intl.DateTimeFormat('en', {
   timeStyle: 'short',
 })
 const trackingPollIntervalMs = 8000
-
-function errorMessage(error: unknown, fallback: string): string {
-  if (!(error instanceof Error)) return fallback
-  if (error instanceof ApiError && error.details?.length) {
-    return `${error.message} ${error.details.join(' ')}`
-  }
-  return error.message
-}
 
 function FulfilmentPanel({ order, onOrderUpdated, onLabelGenerated }: FulfilmentPanelProps) {
   const [dimensions, setDimensions] =
@@ -148,6 +141,7 @@ function FulfilmentPanel({ order, onOrderUpdated, onLabelGenerated }: Fulfilment
           getOrder(order.id),
         ])
         if (active) {
+          setShipmentError(null)
           setShipment(currentShipment)
           onOrderUpdated(currentOrder)
         }
@@ -179,7 +173,7 @@ function FulfilmentPanel({ order, onOrderUpdated, onLabelGenerated }: Fulfilment
       setUnavailableCarriers(result.unavailableCarriers.map(({ carrierCode }) => carrierCode))
       setHasRequestedRates(true)
     } catch (cause) {
-      setError(errorMessage(cause, 'Unable to retrieve carrier rates.'))
+      setError(errorMessage(cause, 'Unable to retrieve carrier rates.', true))
     } finally {
       setRatesLoading(false)
     }
@@ -204,10 +198,11 @@ function FulfilmentPanel({ order, onOrderUpdated, onLabelGenerated }: Fulfilment
 
   // Label Generation Step 01 -> Open the printable tab in the user gesture and request a shipping label.
   const generateLabel = async () => {
-    const labelTab = openShipmentDocumentTab('parcel-label')
+    let labelTab: Window | null = null
     setLabelLoading(true)
     setError(null)
     try {
+      labelTab = openShipmentDocumentTab('parcel-label')
       const created = await createShippingLabel(order.id, order.sellerId)
       setShipment(created)
       onLabelGenerated(order.id)
@@ -266,14 +261,15 @@ function FulfilmentPanel({ order, onOrderUpdated, onLabelGenerated }: Fulfilment
   // Label Print Step 01 -> Open a browser tab for the label or manifest and request its preview.
   const openDocument = async (type: 'label' | 'manifest') => {
     if (!shipment) return
-    const tab = openShipmentDocumentTab(type === 'label' ? 'stored-label' : 'manifest')
-    if (!tab) {
-      setError('Your browser blocked the new tab. Allow pop-ups for ShipHub and try again.')
-      return
-    }
+    let tab: Window | null = null
     setDocumentLoading(type)
     setError(null)
     try {
+      tab = openShipmentDocumentTab(type === 'label' ? 'stored-label' : 'manifest')
+      if (!tab) {
+        setError('Your browser blocked the new tab. Allow pop-ups for ShipHub and try again.')
+        return
+      }
       const document = await getShipmentDocument(order.id, type)
       if (tab.closed) return
       if (type === 'label') {
@@ -283,7 +279,7 @@ function FulfilmentPanel({ order, onOrderUpdated, onLabelGenerated }: Fulfilment
         renderShipmentManifest(tab, order, shipment, document)
       }
     } catch (cause) {
-      if (!tab.closed) tab.close()
+      if (tab && !tab.closed) tab.close()
       setError(errorMessage(cause, `Unable to open the shipment ${type}.`))
     } finally {
       setDocumentLoading(null)
@@ -292,12 +288,19 @@ function FulfilmentPanel({ order, onOrderUpdated, onLabelGenerated }: Fulfilment
 
   const openPrintableLabel = () => {
     if (!shipment) return
-    const labelTab = openShipmentDocumentTab('parcel-label')
-    if (!labelTab) {
-      setError('Your browser blocked the new tab. Allow pop-ups for ShipHub and try again.')
-      return
+    setError(null)
+    let labelTab: Window | null = null
+    try {
+      labelTab = openShipmentDocumentTab('parcel-label')
+      if (!labelTab) {
+        setError('Your browser blocked the new tab. Allow pop-ups for ShipHub and try again.')
+        return
+      }
+      renderShippingLabel(labelTab, order, shipment)
+    } catch (cause) {
+      if (labelTab && !labelTab.closed) labelTab.close()
+      setError(errorMessage(cause, 'Unable to open the printable shipping label.'))
     }
-    renderShippingLabel(labelTab, order, shipment)
   }
 
   return (
@@ -321,17 +324,7 @@ function FulfilmentPanel({ order, onOrderUpdated, onLabelGenerated }: Fulfilment
 
       {shipmentLoading && <p className="message" role="status">Loading shipment…</p>}
       {shipmentError && (
-        <div className="message error" role="alert">
-          <p>{shipmentError}</p>
-          <button
-            className="secondary-button"
-            type="button"
-            disabled={shipmentLoading}
-            onClick={() => void refreshShipment()}
-          >
-            Retry
-          </button>
-        </div>
+        <ErrorMessage message={shipmentError} onRetry={() => void refreshShipment()} />
       )}
 
       {!shipmentLoading && shipment && (
@@ -496,11 +489,10 @@ function FulfilmentPanel({ order, onOrderUpdated, onLabelGenerated }: Fulfilment
                     : 'Compare rates to see available carrier services and prices.'}
                 </p>
               )}
-              {rates.length > 0 && unavailableCarriers.length > 0 && (
-                <p className="muted-copy" role="status">
-                  Showing available rates. Temporarily unavailable: {unavailableCarriers.join(', ')}.
-                </p>
-              )}
+              {rates.length > 0 && unavailableCarriers.length > 0 && <ErrorMessage
+                type="warning"
+                message={`Showing available rates. Temporarily unavailable: ${unavailableCarriers.join(', ')}.`}
+              />}
               {rates.length > 0 && (
                 <ul className="rate-list">
                   {rates.map((rate) => (
@@ -529,7 +521,7 @@ function FulfilmentPanel({ order, onOrderUpdated, onLabelGenerated }: Fulfilment
           )}
         </>
       )}
-      {error && <p className="message error" role="alert">{error}</p>}
+      {error && <ErrorMessage message={error} />}
     </section>
   )
 }
