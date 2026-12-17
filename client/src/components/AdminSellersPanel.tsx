@@ -1,17 +1,20 @@
+import ErrorMessage from './common/ErrorMessage'
+import ErrorBoundary from './common/ErrorBoundary'
+import PasswordResetRequests from './PasswordResetRequests'
+import { errorMessage } from '../utils/errorHandler'
+import { ReferencePagination } from './ReferencePagination'
+import { useReferencePage } from '../hooks/useReferencePage'
 import { memo, useEffect, useState } from 'react'
 import type { Dispatch, FormEvent, SetStateAction } from 'react'
 import {
   createSellerAccount,
   getCarriers,
+  listSellerPage,
   updateSeller,
 } from '../api/references'
 import type { Carrier, Seller } from '../api/references'
-import { ApiError } from '../api/request'
 
 interface AdminSellersPanelProps {
-  sellers: Seller[]
-  loading: boolean
-  loadError: string | null
   onRefresh: () => void
   onSellerChange: Dispatch<SetStateAction<Seller[]>>
 }
@@ -54,21 +57,25 @@ function CarrierPicker({ carriers, value, onChange, label, showLegend = false }:
 }
 
 function AdminSellersPanel({
-  sellers, loading, loadError, onRefresh, onSellerChange,
+  onRefresh, onSellerChange,
 }: AdminSellersPanelProps) {
+  const directory = useReferencePage(listSellerPage)
+  const sellers = directory.result?.data ?? []
+  const { loading, error: loadError } = directory
   const [carriers, setCarriers] = useState<Carrier[] | null>(null)
   const [carrierError, setCarrierError] = useState<string | null>(null)
   const [carrierIds, setCarrierIds] = useState<string[]>([])
   const [editCarrierIds, setEditCarrierIds] = useState<string[] | null>(null)
   const [carrierRevision, setCarrierRevision] = useState(0)
+  const [showResetRequests, setShowResetRequests] = useState(false)
   const rateCarriers = carriers?.filter((carrier) => carrier.isActive && carrier.hasRateIntegration) ?? []
 
   useEffect(() => {
     let active = true
     getCarriers().then((items) => {
       if (active) setCarriers(items)
-    }).catch(() => {
-      if (active) setCarrierError('Unable to load carriers.')
+    }).catch((cause: unknown) => {
+      if (active) setCarrierError(errorMessage(cause, 'Unable to load carriers.'))
     })
     return () => { active = false }
   }, [carrierRevision])
@@ -94,19 +101,14 @@ function AdminSellersPanel({
       const selectedCarrierIds = rateCarriers.filter(({ id }) => carrierIds.includes(id)).map(({ id }) => id)
       const seller = await createSellerAccount({ name, email, address, password, carrierIds: selectedCarrierIds })
       onSellerChange((current) => [seller, ...current])
+      directory.refresh()
       setName('')
       setEmail('')
       setAddress('')
       setPassword('')
       setCarrierIds([])
     } catch (cause) {
-      setError(
-        cause instanceof ApiError && cause.details?.length
-          ? `${cause.message} ${cause.details.join(' ')}`
-          : cause instanceof Error
-            ? cause.message
-            : 'Unable to create the seller account.',
-      )
+      setError(errorMessage(cause, 'Unable to create the seller account.', true))
     } finally {
       setSubmitting(false)
     }
@@ -121,8 +123,9 @@ function AdminSellersPanel({
       onSellerChange((current) =>
         current.map((item) => item.id === seller.id ? updated : item),
       )
+      directory.refresh()
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Unable to update seller.')
+      setError(errorMessage(cause, 'Unable to update seller.'))
     }
   }
 
@@ -133,9 +136,10 @@ function AdminSellersPanel({
       onSellerChange((current) =>
         current.map((item) => item.id === seller.id ? updated : item),
       )
+      directory.refresh()
       setEditingSellerId(null)
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Unable to update seller.')
+      setError(errorMessage(cause, 'Unable to update seller.'))
     }
   }
 
@@ -146,22 +150,30 @@ function AdminSellersPanel({
           <p className="eyebrow">ADMINISTRATION</p>
           <h1 id="sellers-heading">Seller accounts</h1>
         </div>
-        <button
-          className="secondary-button"
-          type="button"
-          disabled={loading}
-          onClick={() => {
-            setError(null)
-            onRefresh()
-            setCarriers(null)
-            setCarrierError(null)
-            setCarrierRevision((current) => current + 1)
-          }}
-        >
-          Refresh
-        </button>
+        <div className="reference-actions">
+          <button className="secondary-button" type="button" aria-expanded={showResetRequests}
+            onClick={() => setShowResetRequests((visible) => !visible)}>
+            {showResetRequests ? 'Hide reset requests' : 'Password reset requests'}
+          </button>
+          <button
+            className="secondary-button"
+            type="button"
+            disabled={loading}
+            onClick={() => {
+              setError(null)
+              onRefresh()
+              directory.refresh()
+              setCarriers(null)
+              setCarrierError(null)
+              setCarrierRevision((current) => current + 1)
+            }}
+          >
+            Refresh
+          </button>
+        </div>
       </div>
 
+      {showResetRequests && <ErrorBoundary><PasswordResetRequests /></ErrorBoundary>}
       <form className="create-form" onSubmit={createAccount}>
         <h2>Create a seller account</h2>
         <div className="form-grid">
@@ -221,7 +233,10 @@ function AdminSellersPanel({
             showLegend
           />
         )}
-        {carrierError && <p className="message error" role="alert">{carrierError} Use Refresh to try again.</p>}
+        {carrierError && <ErrorMessage message={carrierError} onRetry={() => {
+          setCarrierError(null)
+          setCarrierRevision((current) => current + 1)
+        }} />}
         <div className="form-actions">
           <button className="create-button" type="submit" disabled={submitting}>
             {submitting ? 'Creating…' : 'Create seller'}
@@ -229,10 +244,11 @@ function AdminSellersPanel({
         </div>
       </form>
 
-      {(error || loadError) && <p className="message error" role="alert">{error || loadError}</p>}
+      <ErrorMessage message={error} onClose={() => setError(null)} />
+      <ErrorMessage message={loadError} onRetry={() => directory.refresh()} />
       {loading && <p className="message" role="status">Loading sellers…</p>}
       {!loading && !error && !loadError && sellers.length === 0 && (
-        <p className="message">No seller accounts have been created.</p>
+        <p className="message">No seller accounts yet.</p>
       )}
       {!loading && sellers.length > 0 && (
         <div className="table-card">
@@ -370,6 +386,7 @@ function AdminSellersPanel({
           </div>
         </div>
       )}
+      <ReferencePagination pagination={directory.result?.pagination} onChange={directory.changePage} label="Seller account pages" />
     </section>
   )
 }

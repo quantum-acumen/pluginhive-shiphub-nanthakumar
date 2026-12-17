@@ -1,0 +1,63 @@
+{
+  "family": "shiphub-migration",
+  "networkMode": "awsvpc",
+  "requiresCompatibilities": [
+    "FARGATE"
+  ],
+  "runtimePlatform": {
+    "operatingSystemFamily": "LINUX",
+    "cpuArchitecture": "X86_64"
+  },
+  "cpu": "256",
+  "memory": "512",
+  "executionRoleArn": "${MIGRATION_EXECUTION_ROLE_ARN}",
+  "taskRoleArn": "${MIGRATION_TASK_ROLE_ARN}",
+  "containerDefinitions": [
+    {
+      "name": "migration",
+      "image": "${REGISTRY}/${APP_REPOSITORY}:${IMAGE_SHA}",
+      "essential": true,
+      "command": [
+        "node",
+        "server/scripts/deploy-migrations.js"
+      ],
+      "environment": [
+        {
+          "name": "NODE_ENV",
+          "value": "production"
+        },
+        {
+          "name": "LOG_LEVEL",
+          "value": "info"
+        },
+        {
+          "name": "RELEASE_SHA",
+          "value": "${IMAGE_SHA}"
+        }
+      ],
+      "secrets": [
+        {
+          "name": "DATABASE_URL",
+          "valueFrom": "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter/shiphub/prod/migration/order-database-url"
+        },
+        {
+          "name": "TRACKING_DATABASE_URL",
+          "valueFrom": "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter/shiphub/prod/migration/tracking-database-url"
+        },
+        {
+          "name": "MONGODB_URI",
+          "valueFrom": "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter/shiphub/prod/migration/mongodb-uri"
+        }
+      ],
+      "logConfiguration": {
+        "logDriver": "awslogs",
+        "options": {
+          "awslogs-group": "/ecs/shiphub/migration",
+          "awslogs-region": "${AWS_REGION}",
+          "awslogs-stream-prefix": "ecs"
+        }
+      },
+      "stopTimeout": 60
+    }
+  ]
+}

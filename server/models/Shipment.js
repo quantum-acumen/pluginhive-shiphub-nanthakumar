@@ -56,6 +56,7 @@ const shipmentSchema = new mongoose.Schema(
 shipmentSchema.index({ orderId: 1 }, { unique: true })
 shipmentSchema.index({ trackingNumber: 1 }, { unique: true })
 shipmentSchema.index({ carrierCode: 1 })
+shipmentSchema.index({ status: 1, orderId: 1 })
 shipmentSchema.index({ 'events.eventId': 1 }, { unique: true, sparse: true })
 
 shipmentSchema.index({ dashboardPending: 1, dashboardChangedAt: 1, _id: 1 })

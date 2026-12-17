@@ -6,37 +6,50 @@ import { escapeRegex } from '../utils/regex.js'
 import { dashboardEvent, withDashboardEvent } from '../db/dashboardEvents.js'
 
 const liveOrder = { dashboardDeleted: { $ne: true } }
-const searchSort = { shipmentDate: -1, _id: -1 }
+const searchSorts = {
+  shipmentNewest: { shipmentDate: -1, _id: -1 },
+  shipmentOldest: { shipmentDate: 1, _id: 1 },
+  createdNewest: { createdAt: -1, _id: -1 },
+  createdOldest: { createdAt: 1, _id: 1 },
+}
 
-export function orderSearchFilter({ customerName, sellerId, status, shipmentDate }) {
+export function orderSearchFilter({ customerName, sellerId, status, shipmentDate, orderId, createdAt, productName }) {
   return {
     ...liveOrder,
     ...(customerName ? { customerName: { $regex: escapeRegex(customerName), $options: 'i' } } : {}),
     ...(sellerId ? { sellerId } : {}),
     ...(status ? { status } : {}),
     ...(shipmentDate ? { shipmentDate } : {}),
+    ...(createdAt ? { createdAt } : {}),
+    ...(productName ? { productName: { $regex: escapeRegex(productName), $options: 'i' } } : {}),
+    ...(orderId ? (/^[a-f0-9]{24}$/i.test(orderId)
+      ? { _id: new Types.ObjectId(orderId) }
+      : { orderNumber: orderId.toUpperCase() }) : {}),
   }
 }
 
-export function shipmentSearchPipeline({ carrier, trackingNumber }, orderFilter) {
+export function shipmentSearchPipeline({ carrier, trackingNumber, shipmentStatus, service }, orderFilter) {
   return [
     { $match: {
       ...(carrier ? { carrierCode: carrier } : {}),
       ...(trackingNumber ? { trackingNumber } : {}),
+      ...(shipmentStatus ? { status: shipmentStatus } : {}),
+      ...(service ? { serviceName: { $regex: escapeRegex(service), $options: 'i' } } : {}),
     } },
     { $lookup: {
       from: Order.collection.name,
       localField: 'orderId',
       foreignField: '_id',
+      let: { shipmentSellerId: '$sellerId' },
       pipeline: [
-        { $match: orderFilter },
+        { $match: { ...orderFilter, $expr: { $eq: ['$sellerId', '$$shipmentSellerId'] } } },
         { $unset: ['generatedLabel', 'requestHash', 'idempotencyKey'] },
         { $set: { shippingLabelGenerated: true } },
       ],
       as: 'order',
     } },
     { $unwind: '$order' },
-    { $replaceWith: '$order' },
+    { $replaceWith: { $mergeObjects: ['$order', { shipmentStatus: '$status', carrierName: '$carrierName', trackingNumber: '$trackingNumber' }] } },
   ]
 }
 
@@ -210,16 +223,17 @@ export const orderRepository = {
   searchOrders: async (query, page = 1, limit = 10, rankedIds) => {
     const skip = (page - 1) * limit
     const filter = orderSearchFilter(query)
-    const viaShipment = Boolean(query.carrier || query.trackingNumber)
+    const viaShipment = Boolean(query.carrier || query.trackingNumber || query.shipmentStatus || query.service)
+    const searchSort = searchSorts[query.sort ?? 'shipmentNewest']
     let data
     let totalRecords
     if (rankedIds) {
-      filter._id = { $in: rankedIds.map((id) => new Types.ObjectId(id)) }
+      filter.$and = [{ _id: { $in: rankedIds.map((id) => new Types.ObjectId(id)) } }]
       const matched = rankedIds.length === 0 ? [] : await (viaShipment
-        ? Shipment.aggregate(shipmentSearchPipeline(query, filter))
-        : Order.find(filter).lean())
+        ? Shipment.aggregate(shipmentSearchPipeline(query, filter)).sort(searchSort)
+        : Order.find(filter).sort(searchSort).lean())
       const ordersById = new Map(matched.map((order) => [String(order._id), order]))
-      const ordered = rankedIds.map((id) => ordersById.get(id)).filter(Boolean)
+      const ordered = query.sort ? matched : rankedIds.map((id) => ordersById.get(id)).filter(Boolean)
       data = ordered.slice(skip, skip + limit)
       totalRecords = ordered.length
     } else if (viaShipment) {
@@ -237,6 +251,17 @@ export const orderRepository = {
         Order.find(filter).sort(searchSort).skip(skip).limit(limit).lean(),
         Order.countDocuments(filter),
       ])
+    }
+    if (!viaShipment && data.length) {
+      const shipments = await Shipment.find({ orderId: { $in: data.map(({ _id }) => _id) } })
+        .select('orderId sellerId status carrierName trackingNumber').lean()
+      const byOrder = new Map(shipments.map((shipment) => [String(shipment.orderId), shipment]))
+      data = data.map((order) => {
+        const shipment = byOrder.get(String(order._id))
+        if (!shipment || shipment.sellerId !== order.sellerId) return order
+        return { ...order, shipmentStatus: shipment.status, carrierName: shipment.carrierName,
+          trackingNumber: shipment.trackingNumber, shippingLabelGenerated: true }
+      })
     }
     return { data, pagination: { page, limit, totalRecords, totalPages: Math.ceil(totalRecords / limit) } }
   },

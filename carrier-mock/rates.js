@@ -1,47 +1,7 @@
 import { createHash } from 'node:crypto'
+import { carrierProfiles } from './rateCards.js'
 
-export const carrierProfiles = [
-  {
-    code: 'swiftship',
-    name: 'SwiftShip',
-    serviceName: 'Express',
-    basePrice: 12.5,
-    pricePerKg: 2.4,
-    volumetricFactor: 0.08,
-    deliveryDays: 1,
-    maximumWeightKg: 70,
-  },
-  {
-    code: 'parcelpost',
-    name: 'ParcelPost',
-    serviceName: 'Ground',
-    basePrice: 6.25,
-    pricePerKg: 1.15,
-    volumetricFactor: 0.04,
-    deliveryDays: 4,
-    maximumWeightKg: 25,
-  },
-  {
-    code: 'greenfreight',
-    name: 'GreenFreight',
-    serviceName: 'Eco Saver',
-    basePrice: 8.75,
-    pricePerKg: 1.35,
-    volumetricFactor: 0.03,
-    deliveryDays: 5,
-    maximumWeightKg: 500,
-  },
-  {
-    code: 'abc_post',
-    name: 'Abc parcel service',
-    serviceName: 'Priority',
-    basePrice: 15.0,
-    pricePerKg: 3.0,
-    volumetricFactor: 0.1,
-    deliveryDays: 2,
-    maximumWeightKg: 100,
-  }
-]
+export { carrierProfiles }
 
 function validateShipment(input) {
   const errors = []
@@ -124,7 +84,7 @@ export function calculateRates(input) {
         carrierName: carrier.name,
         serviceName: carrier.serviceName,
         price: Number(amount.toFixed(2)),
-        currency: 'USD',
+        currency: carrier.currency,
         estimatedDeliveryDays: carrier.deliveryDays,
       }
     })

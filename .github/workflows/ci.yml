@@ -72,6 +72,12 @@ jobs:
       - name: Build frontend
         run: npm run build
 
+      - name: Check the Day 40 deployment plan offline
+        run: |
+          node infra/aws/day-40/plan.mjs check
+          bash -n infra/aws/day-40/deploy.sh
+          bash infra/aws/day-40/test-rollout.sh
+
       - name: Validate PostgreSQL schema and rollback
         run: npm run validate:migrations
 

@@ -1,3 +1,4 @@
+import { databaseAddress, runStartupMigrations } from '../server/db/databaseAddress.js'
 import { createServer } from 'node:http'
 import { DeleteMessageCommand, GetQueueAttributesCommand, ReceiveMessageCommand, SQSClient } from '@aws-sdk/client-sqs'
 import { createTrackingDatabase } from './db.js'
@@ -15,6 +16,9 @@ const required = (name) => {
 }
 
 const port = Number(process.env.TRACKING_SERVICE_PORT ?? 4008)
+if (!Number.isInteger(port) || port < 1 || port > 65535) {
+  throw new Error('TRACKING_SERVICE_PORT must be an integer between 1 and 65535.')
+}
 const host = process.env.TRACKING_SERVICE_HOST ?? '0.0.0.0'
 const region = required('AWS_REGION')
 const queueUrl = required('TRACKING_QUEUE_URL')
@@ -22,7 +26,7 @@ const dlqUrl = process.env.TRACKING_DLQ_URL?.trim()
 const internalSecret = required('INTERNAL_EVENT_SECRET')
 const internalUrl = required('ORDER_SERVICE_INTERNAL_URL')
 const db = createTrackingDatabase({
-  connectionString: required('TRACKING_DATABASE_URL'),
+  connectionString: databaseAddress(process.env, 'TRACKING_DATABASE_URL'),
   connectionTimeoutMs: Number(process.env.POSTGRES_CONNECTION_TIMEOUT_MS ?? 5000),
   poolMax: Number(process.env.POSTGRES_POOL_MAX ?? 10),
 })
@@ -64,7 +68,8 @@ async function refreshQueueDepth(queue, url) {
 
 async function main() {
   await startTracing('tracking-service')
-  await db.initialize()
+  if (runStartupMigrations(process.env)) await db.initialize()
+  else await db.pool.query('SELECT 1')
   const app = createTrackingHttpApp({
     database: db,
     documentStore: documents,

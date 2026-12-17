@@ -197,7 +197,7 @@ const server = createServer(async (request, response) => {
     })
     return
   }
-  if (request.method === 'GET' && url.pathname === '/health') {
+  if (request.method === 'GET' && ['/health', '/health/live'].includes(url.pathname)) {
     send(response, 200, { status: 'ok' })
     return
   }

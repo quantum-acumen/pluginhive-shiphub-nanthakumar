@@ -1,15 +1,10 @@
 import { getAccessToken, reportUnauthorized } from '../auth/session'
+import { ApiError, normalizeApiError } from '../utils/errorHandler'
 
 const configuredApiBaseUrl = import.meta.env.VITE_API_BASE_URL ?? ''
 const apiBaseUrl = configuredApiBaseUrl
   .replace(/\/api\/v1\/?$/, '')
   .replace(/\/+$/, '')
-
-export class ApiError extends Error {
-  code?: string
-  details?: string[]
-  status?: number
-}
 
 interface RequestOptions extends RequestInit {
   skipAccessToken?: boolean
@@ -36,32 +31,25 @@ export async function request<T>(
   if (init.body && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json')
   // Order Step 04A.3 -> Attach the session JWT before fetch. The create form owns retries of this mutation.
   if (token && !headers.has('Authorization')) headers.set('Authorization', `Bearer ${token}`)
-  const response = await fetch(`${apiBaseUrl}${path}`, { ...init, headers })
+  // Error Handling Step 01 -> request sends REST requests and the POST /graphql transport.
+  let response: Response
+  try {
+    response = await fetch(`${apiBaseUrl}${path}`, { ...init, headers })
+  } catch {
+    throw new ApiError('Unable to connect. Check your connection and try again.', { code: 'NETWORK_ERROR' })
+  }
 
   if (!response.ok) {
+    // Error Handling Step 02 -> Normalize failed HTTP responses before rejecting the request.
     if (response.status === 401) reportUnauthorized(headers.get('Authorization'))
-    const body = (await response.json().catch(() => null)) as
-      | {
-          error?: string | {
-            code?: string
-            message?: string
-            details?: string[]
-          }
-        }
-      | null
-    const message =
-      typeof body?.error === 'string'
-        ? body.error
-        : body?.error?.message
-    const error = new ApiError(message ?? `Request failed (${response.status})`)
-    error.status = response.status
-    if (typeof body?.error === 'object') {
-      error.code = body.error.code
-      error.details = body.error.details
-    }
-    throw error
+    const body: unknown = await response.json().catch(() => null)
+    throw normalizeApiError(body, response.status, path === '/api/v1/auth/login')
   }
 
   if (response.status === 204) return undefined as T
-  return (await response.json()) as T
+  try {
+    return await response.json() as T
+  } catch {
+    throw normalizeApiError(undefined, 502)
+  }
 }

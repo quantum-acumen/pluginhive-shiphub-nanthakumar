@@ -1,3 +1,4 @@
+import { ApiError, errorMessage, sessionExpiredMessage } from '../utils/errorHandler'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { changeSellerPassword, getCurrentUser, loginSeller } from '../api/auth'
@@ -6,8 +7,6 @@ import type { AuthContextValue, AuthState } from './AuthContext'
 import {
   clearSession, getAccessToken, getSession, sessionExpiresAt, storeSession, unauthorizedEvent,
 } from './session'
-
-const expiredMessage = 'Your session has expired. Please sign in again.'
 
 function initialAuthState(): AuthState {
   const session = getSession()
@@ -31,7 +30,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const logout = useCallback(() => returnToLogin(), [returnToLogin])
-  const expireSession = useCallback(() => returnToLogin({ error: expiredMessage }), [returnToLogin])
+  const expireSession = useCallback(() => returnToLogin({ error: sessionExpiredMessage }), [returnToLogin])
 
   useEffect(() => {
     let active = true
@@ -39,7 +38,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const currentRevision = revision.current
     window.addEventListener(unauthorizedEvent, expireSession)
 
-    if (session) {
+    if (session && !window.location.hash.startsWith('#/reset-password/')) {
       const expiresAt = sessionExpiresAt(session.token)
       if (expiresAt === null || expiresAt > Date.now()) {
         if (session.kind === 'password-change') {
@@ -54,7 +53,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             .catch((cause: unknown) => {
               if (active && revision.current === currentRevision) {
                 returnToLogin({
-                  error: cause instanceof Error ? cause.message : 'Unable to verify your seller session.',
+                  error: errorMessage(cause, 'Unable to verify your seller session.'),
                 })
               }
             })
@@ -69,7 +68,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [expireSession, returnToLogin])
 
   useEffect(() => {
-    if (state.status === 'unauthenticated') return
+    if (state.status === 'unauthenticated' || window.location.hash.startsWith('#/reset-password/')) return
     const session = getSession()
     if (!session) return
     const expiresAt = sessionExpiresAt(session.token)
@@ -97,7 +96,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const changePassword = useCallback(async (password: string, confirmation: string) => {
     const session = getSession()
-    if (session?.kind !== 'password-change') throw new Error('Sign in again to set a new password.')
+    if (session?.kind !== 'password-change') throw new ApiError('Sign in again to set a new password.', { status: 401 })
     const currentRevision = revision.current
     await changeSellerPassword(session.token, password, confirmation)
     if (revision.current === currentRevision) {

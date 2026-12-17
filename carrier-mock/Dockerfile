@@ -6,6 +6,8 @@ COPY config.js ./
 COPY logger.js ./
 COPY server.js ./
 COPY rates.js ./
+COPY rateCards.js ./
+COPY rate-cards.json ./
 COPY faults.js ./
 COPY webhooks.js ./
 USER node

@@ -17,7 +17,11 @@ export function createSellersRouter(
 
   router.get(
     '/',
-    asyncHandler(async (_request, response) => {
+    asyncHandler(async (request, response) => {
+      if (Object.keys(request.query).length && referenceService.listSellersPage && userService?.getSellerStatuses) {
+        response.set('Cache-Control', 'no-store').json(await referenceService.listSellersPage(request.query, userService.getSellerStatuses))
+        return
+      }
       const sellers = await referenceService.listSellers()
       const data = await Promise.all(
         sellers.map(async (seller) => {

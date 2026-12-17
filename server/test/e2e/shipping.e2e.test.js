@@ -6,12 +6,15 @@ import { fileURLToPath } from 'node:url'
 import request from 'supertest'
 import { carrierCodes } from '../../constants/carrierCodes.js'
 import { createApp } from '../../app.js'
+import { HttpError } from '../../errors.js'
 import { createCarrierClient } from '../../services/carrierClient.js'
+import { createRateConfigurationService } from '../../services/rateConfigurationService.js'
 import { createRateService } from '../../services/rateService.js'
 import { createShipmentService } from '../../services/shipmentService.js'
 import * as orders from '../../services/orderService.js'
 
 const sellerId = 'a7f74b15-b2e1-4d3b-ae28-78ca9724ef7a'
+const abcCarrier = { id: 'c0a80101-0000-4000-8000-000000000002', code: 'abc_post', hasRateIntegration: true }
 const listPermittedCarriers = async () => carrierCodes.map((code) => ({ code }))
 const apiKey = 'e2e-carrier-api-key-01234567890123456789'
 const webhookSecret = 'e2e-carrier-webhook-secret-0123456789'
@@ -138,6 +141,7 @@ describe('shipping workflow with the real mock carrier', () => {
   let carrier
   let carrierBase
   let app
+  let appWithoutCarrier
   let stores
   let shipmentService
   const queuedEvents = []
@@ -170,18 +174,23 @@ describe('shipping workflow with the real mock carrier', () => {
         if (header === 'Bearer other-seller-token') {
           return { role: 'seller', sellerId: 'c0a80101-0000-4000-8000-000000000001' }
         }
-        const error = new Error('Unauthorized')
-        error.status = 401
-        error.code = 'UNAUTHORIZED'
-        throw error
+        throw new HttpError(401, 'UNAUTHORIZED', 'Unauthorized')
       },
     }
-    const referenceService = { getSeller: async () => ({ isActive: true }) }
-    app = createApp({
+    const referenceService = {
+      getSeller: async () => ({ isActive: true }),
+      getCarrier: async (id) => {
+        expect(id).toBe(abcCarrier.id)
+        return abcCarrier
+      },
+    }
+    const rateConfigurations = createRateConfigurationService({ repository: {}, referenceService })
+    appWithoutCarrier = createApp({
       orderService,
       referenceService,
       userService: { getSellerAccount: async () => ({ isActive: true }) },
       authService,
+      rateConfigurations,
       rateService,
       shipmentService,
       carrierWebhookSecret: webhookSecret,
@@ -228,6 +237,7 @@ describe('shipping workflow with the real mock carrier', () => {
       referenceService,
       userService: { getSellerAccount: async () => ({ isActive: true }) },
       authService,
+      rateConfigurations,
       rateService: createRateService({ orderService, carrierClient: liveClient, listPermittedCarriers }),
       shipmentService,
       carrierWebhookSecret: webhookSecret,
@@ -245,6 +255,17 @@ describe('shipping workflow with the real mock carrier', () => {
   afterAll(async () => {
     if (carrier && carrier.exitCode === null) carrier.kill('SIGTERM')
     if (apiServer?.listening) await new Promise((resolve) => apiServer.close(resolve))
+  })
+
+  test('loads the registered carrier rate card for admins with no live carrier connection', async () => {
+    const path = `/api/v1/carriers/${abcCarrier.id}/rate-card`
+    await request(appWithoutCarrier).get(path).expect(401)
+    await request(appWithoutCarrier).get(path).set('Authorization', 'Bearer seller-token').expect(403)
+    const response = await request(appWithoutCarrier).get(path).set('Authorization', 'Bearer admin-token').expect(200)
+    expect(response.body.data).toEqual({
+      code: 'abc_post', name: 'Abc parcel service', serviceName: 'Priority', currency: 'USD',
+      basePrice: 15, pricePerKg: 3, volumetricFactor: 0.1, deliveryDays: 2, maximumWeightKg: 100,
+    })
   })
 
   test('creates, rates, labels, previews a manifest, and applies signed carrier tracking', async () => {

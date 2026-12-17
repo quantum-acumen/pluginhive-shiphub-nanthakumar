@@ -1,4 +1,5 @@
-import { carrierCodes } from '../constants/carrierCodes.js'
+import { listReferencePage } from './referenceFilters.js'
+import { carrierCodes, carrierServices } from '../constants/carrierCodes.js'
 import { HttpError, notFound } from '../errors.js'
 import { logger } from '../logger.js'
 import { validateId } from '../utils/commons.js'
@@ -43,6 +44,14 @@ export function createReferenceService(repository, { invalidateRates = async () 
 
   return {
     listSellers: () => repository.listSellers(),
+    listSellersPage: (query, getAccountStatuses) => listReferencePage(repository.listSellersPage, 'seller', query, getAccountStatuses),
+    async listCarriersPage(query) {
+      const result = await listReferencePage(repository.listCarriersPage, 'carrier', query)
+      return { ...result, data: result.data.map((carrier) => ({
+        ...carrierResponse(carrier),
+        serviceName: Object.hasOwn(carrierServices, carrier.code) ? carrierServices[carrier.code] : null,
+      })) }
+    },
     ...(typeof repository.getSellersByIds === 'function'
       ? { getSellersByIds: (ids) => repository.getSellersByIds(ids) }
       : {}),

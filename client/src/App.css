@@ -417,7 +417,8 @@ td .carrier-options {
   max-width: 560px;
 }
 
-.order-search label {
+.order-search label,
+.order-status-filter label {
   color: #52617a;
   font-size: 12px;
   font-weight: 650;
@@ -429,7 +430,8 @@ td .carrier-options {
   gap: 8px;
 }
 
-.search-controls input {
+.search-controls input,
+.order-status-filter select {
   width: min(100%, 340px);
   min-width: 0;
   padding: 10px 11px;
@@ -441,7 +443,8 @@ td .carrier-options {
   font-size: 14px;
 }
 
-.search-controls input:focus {
+.search-controls input:focus,
+.order-status-filter select:focus {
   border-color: #6a8ce5;
   outline: 3px solid rgb(35 86 216 / 12%);
 }
@@ -615,6 +618,39 @@ td {
   background: #fff7f7;
 }
 
+.message.warning {
+  border-color: #efd6a0;
+  color: #74500b;
+  background: #fffaf0;
+}
+
+.message.info {
+  border-color: #d5e0f4;
+  color: #304f81;
+  background: #f4f7fd;
+}
+
+.error-message {
+  margin: 0 0 1rem;
+  overflow-wrap: anywhere;
+}
+
+.error-message p {
+  margin: 0;
+}
+
+.error-message strong {
+  display: block;
+  margin-bottom: 0.25rem;
+}
+
+.error-message-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-top: 0.75rem;
+}
+
 .message.success {
   border-color: #bce7d2;
   color: #176b48;
@@ -622,6 +658,9 @@ td {
 }
 
 .back-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   margin: 0 0 25px;
   padding: 0;
   border: 0;
@@ -1073,4 +1112,102 @@ td {
     align-items: flex-start;
     flex-direction: column;
   }
+}
+
+.rate-edit-button {
+  display: inline-grid;
+  place-items: center;
+  padding: 0.4rem;
+}
+
+.rate-edit-button svg {
+  width: 1rem;
+  height: 1rem;
+}
+
+.rate-dialog {
+  box-sizing: border-box;
+  width: min(56rem, calc(100% - 2rem));
+  max-height: calc(100dvh - 2rem);
+  padding: 1.25rem;
+  border: 1px solid #d7e0eb;
+  border-radius: 1rem;
+  color: inherit;
+}
+
+.rate-dialog::backdrop {
+  background: rgb(15 23 42 / 55%);
+}
+
+.rate-dialog-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-bottom: 1rem;
+}
+
+.rate-dialog-header h2,
+.rate-dialog-header h3 {
+  margin: 0;
+}
+
+.rate-dialog .table-scroll {
+  margin-top: 1rem;
+}
+
+.carrier-rate-summary {
+  margin-bottom: 1rem;
+  padding: 1rem;
+  background: #f4f7fd;
+  border: 1px solid #d5e0f4;
+  border-radius: 0.75rem;
+}
+
+.carrier-rate-heading {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.75rem;
+  margin-bottom: 0.875rem;
+}
+
+.carrier-rate-heading h3 {
+  margin: 0;
+}
+
+.carrier-rate-heading span {
+  font-size: 0.875rem;
+}
+
+.carrier-rate-summary dl {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr));
+  gap: 0.75rem;
+  margin: 0;
+}
+
+.carrier-rate-summary dt {
+  font-size: 0.875rem;
+}
+
+.carrier-rate-summary dd {
+  margin: 0.25rem 0 0;
+  font-weight: 600;
+}
+
+.rate-fieldset {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+
+.order-status-filter {
+  display: grid;
+  gap: 7px;
+}
+
+.order-status-filter select {
+  width: 100%;
 }

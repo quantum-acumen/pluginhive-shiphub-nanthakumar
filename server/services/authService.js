@@ -23,7 +23,7 @@ function invalidPasswordChangeSession() {
   return new HttpError(401, 'UNAUTHORIZED', 'Sign in again to set a new password.')
 }
 
-function validateNewPassword({ password, confirmation }, email) {
+export function validateNewPassword({ password, confirmation }, email) {
   if (typeof password !== 'string' || password.length > 128 || [...password.trim()].length < 15) {
     throw new HttpError(400, 'WEAK_PASSWORD', 'Use a password with at least 15 characters and at most 128.')
   }

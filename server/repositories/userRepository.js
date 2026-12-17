@@ -5,6 +5,9 @@ export const userRepository = {
   findById: (id) => User.findById(id).lean(),
   findByEmail: (email) => User.findOne({ email }).lean(),
   findBySellerId: (sellerId) => User.findOne({ sellerId }).lean(),
+  findSellerStatuses: (ids) => User.find({
+    role: 'seller', sellerId: ids ? { $in: ids } : { $ne: null },
+  }).select('sellerId isActive').lean(),
   findCredentialsByEmail: (email) =>
     User.findOne({ email }).select('+password').lean(),
   findCredentialsById: (id) => User.findById(id).select('+password').lean(),

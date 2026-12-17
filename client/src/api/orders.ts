@@ -9,6 +9,7 @@ import type {
 } from '../types/order'
 import { read, request } from './request'
 import { graphqlQuery, graphqlRequest } from './graphql'
+import { ApiError } from '../utils/errorHandler'
 
 const ORDER_FIELDS = `
   id orderNumber customerName origin destination status shipmentDate
@@ -30,8 +31,11 @@ export interface OrderPage<T = ShippingOrder> {
   }
 }
 
-export async function searchOrders(text: string, page: number, pageSize: number): Promise<OrderPage<OrderListRow>> {
-  const query = new URLSearchParams({ q: text, page: String(page), limit: String(pageSize) })
+export async function searchOrders(text: string, page: number, pageSize: number, status?: OrderStatus): Promise<OrderPage<OrderListRow>> {
+  // Order Filter Step 02 -> Send the selected order status and any search term in the REST request.
+  const query = new URLSearchParams({ page: String(page), limit: String(pageSize) })
+  if (status) query.set('status', status)
+  if (text) query.set('q', text)
   const { data, pagination } = await read<{
     data: OrderListRow[]
     pagination: Omit<OrderPage['pagination'], 'pageSize'> & { limit: number }
@@ -81,7 +85,7 @@ export function getOrder(id: string, revision = 0): Promise<ShippingOrder> {
     { id },
     revision,
   ).then(({ order }) => {
-    if (!order) throw new Error('Order not found.')
+    if (!order) throw new ApiError('Order not found.', { status: 404, code: 'NOT_FOUND' })
     return order
   })
 }

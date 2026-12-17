@@ -10,8 +10,12 @@ import { createReferenceRepository } from './repositories/referenceRepository.js
 import { userRepository } from './repositories/userRepository.js'
 import { createReferenceService } from './services/referenceService.js'
 import { createUserService } from './services/userService.js'
+import { createPasswordResetDelivery } from './services/passwordResetDelivery.js'
+import { createPasswordResetService } from './services/passwordResetService.js'
 import { createAuthService } from './services/authService.js'
 import { createCarrierClient } from './services/carrierClient.js'
+import { createRateConfigurationRepository } from './repositories/rateConfigurationRepository.js'
+import { createRateConfigurationService } from './services/rateConfigurationService.js'
 import { createRateService } from './services/rateService.js'
 import { createShipmentService } from './services/shipmentService.js'
 import * as orderService from './services/orderService.js'
@@ -28,8 +32,8 @@ import { createRateCache } from './services/rateCache.js'
 import mongoose from 'mongoose'
 
 export async function startServer() {
-  await startTracing('order-service')
   const config = loadConfig()
+  await startTracing('order-service')
   configureLogger(config.logLevel, [
     config.jwtSecret,
     config.adminPassword,
@@ -37,6 +41,11 @@ export async function startServer() {
     config.carrierMockApiKey,
     config.carrierWebhookSecret,
   ])
+  const notifySeller = createPasswordResetDelivery({
+    endpoint: process.env.PASSWORD_RESET_MAIL_URL,
+    key: process.env.PASSWORD_RESET_MAIL_KEY,
+    clientOrigin: config.clientOrigin,
+  })
   const pool = createPostgresPool(
     config.databaseUrl,
     config.postgresConnectionTimeoutMs,
@@ -56,6 +65,7 @@ export async function startServer() {
           connectMongo(
             config.mongodbUri,
             config.mongoServerSelectionTimeoutMs,
+            config.runStartupMigrations,
           ),
         'MongoDB',
         {
@@ -65,7 +75,7 @@ export async function startServer() {
       ),
       connectWithRetry(async () => {
         await pool.query('SELECT 1')
-        await initializePostgres(pool)
+        if (config.runStartupMigrations) await initializePostgres(pool)
       }, 'PostgreSQL', {
         attempts: config.databaseConnectAttempts,
         delayMs: config.databaseRetryDelayMs,
@@ -89,6 +99,11 @@ export async function startServer() {
     createReferenceRepository(pool),
     { invalidateRates: () => rateCache.invalidate() },
   )
+  const rateConfigurations = createRateConfigurationService({
+    repository: createRateConfigurationRepository(pool),
+    referenceService,
+    invalidateRates: () => rateCache.invalidate(),
+  })
   const carrierClient = createCarrierClient({
     baseUrl: config.carrierApiUrl,
     apiKey: config.carrierMockApiKey,
@@ -121,8 +136,15 @@ export async function startServer() {
     referenceService,
     userService,
     authService,
+    rateConfigurations,
+    passwordResets: createPasswordResetService({
+      referenceService,
+      notifySeller,
+      notifyAdmin: () => io.to('admins').emit('password-reset:requested'),
+      invalidateSessions: (userId) => io.in(`user:${userId}`).disconnectSockets(true),
+    }),
     rateService: createRateService({
-      orderService, carrierClient, cache: rateCache, listPermittedCarriers: referenceService.listPermittedCarriers,
+      orderService, carrierClient, rateConfigurations, cache: rateCache, listPermittedCarriers: referenceService.listPermittedCarriers,
     }),
     shipmentService,
     trackingClient,
