@@ -55,6 +55,8 @@ type Seller {
   carrierIds: [ID!]!
   carrierId: ID
   carrierName: String
+  businessCategories: [String!]!
+  otherBusinessCategory: String
   isActive: Boolean
   createdAt: String!
   updatedAt: String!

@@ -1,5 +1,6 @@
 import {isValidDate} from "./commons.js";
 import { HttpError } from '../errors.js'
+import { validateSellerBusinessCategories } from '../services/sellerBusinessCategories.js'
 import {
   emailPattern,
   legacyNumericIdPattern,
@@ -149,7 +150,7 @@ export function validateFields(input, kind, partial = false) {
   assertObject(input)
   const allowed =
     kind === 'seller'
-      ? ['name', 'email', 'address', 'carrierId']
+      ? ['name', 'email', 'address', 'carrierId', 'businessCategories', 'otherBusinessCategory']
       : ['name', 'contactEmail', 'phone', 'code', 'trackingUrlTemplate', 'isActive']
   const unknown = Object.keys(input).filter((key) => !allowed.includes(key))
   if (unknown.length) {
@@ -165,6 +166,9 @@ export function validateFields(input, kind, partial = false) {
 
   const output = {}
   const errors = []
+  if (kind === 'seller' && (Object.hasOwn(input, 'businessCategories') || Object.hasOwn(input, 'otherBusinessCategory'))) {
+    Object.assign(output, validateSellerBusinessCategories(input))
+  }
   for (const field of allowed) {
     if (!Object.hasOwn(input, field)) {
       if (!partial && ['name', 'email', 'code', 'trackingUrlTemplate'].includes(field)) {

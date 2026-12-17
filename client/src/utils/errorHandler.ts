@@ -14,6 +14,7 @@ const statusMessages: Readonly<Partial<Record<number, string>>> = {
 }
 
 const businessErrors = new Map<string, readonly [number, string?]>([
+  ['INVALID_SELLER_BUSINESS_CATEGORIES', [400, 'Choose valid business categories. If Other is selected, enter a new category of 1 to 80 characters.']],
   ['VALIDATION_ERROR', [400]],
   ['BAD_USER_INPUT', [400]],
   ['GRAPHQL_VALIDATION_FAILED', [400]],

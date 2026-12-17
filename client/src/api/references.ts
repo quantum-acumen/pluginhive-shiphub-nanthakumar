@@ -9,6 +9,8 @@ export interface Seller {
   carrierIds: string[]
   carrierId: string | null
   carrierName: string | null
+  businessCategories: string[]
+  otherBusinessCategory: string | null
   isActive: boolean | null
   createdAt: string
   updatedAt: string
@@ -37,12 +39,19 @@ export interface Carrier {
   updatedAt: string
 }
 
+export interface BusinessCategorySelection {
+  businessCategories: string[]
+  otherBusinessCategory: string
+}
+
 export interface SellerInput {
   name: string
   email: string
   address?: string | null
   carrierIds?: string[]
   carrierId?: string | null
+  businessCategories?: string[]
+  otherBusinessCategory?: string | null
 }
 
 export interface SellerAccountInput extends SellerInput {
@@ -66,7 +75,7 @@ export async function getSellers(revision = 0): Promise<Seller[]> {
   const result = await graphqlQuery<{ sellers: Seller[] }, Record<string, never>>(
     `query Sellers {
       sellers {
-        id name email address carrierIds carrierId carrierName isActive createdAt updatedAt
+        id name email address carrierIds carrierId carrierName businessCategories otherBusinessCategory isActive createdAt updatedAt
       }
     }`,
     {},
@@ -150,5 +159,9 @@ function getReferencePage<T>(resource: 'sellers' | 'carriers', page: number) {
 
 export const listSellerPage = (page: number) =>
   getReferencePage<Seller>('sellers', page)
+
+export async function getSellerBusinessCategories() {
+  return (await read<ListResponse<string>>('/api/v1/sellers/business-categories')).data
+}
 export const listCarrierPage = (page: number) =>
   getReferencePage<Carrier>('carriers', page)

@@ -304,6 +304,10 @@ td .carrier-options {
   cursor: inherit;
 }
 
+.seller-category-picker .form-grid {
+  margin-top: 10px;
+}
+
 .field-error {
   color: #a82b2b;
   font-size: 12px;

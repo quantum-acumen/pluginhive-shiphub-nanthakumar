@@ -19,7 +19,8 @@ import { createRateConfigurationService } from '../../services/rateConfiguration
 import { createRateService } from '../../services/rateService.js'
 import { createPasswordResetService } from '../../services/passwordResetService.js'
 import { createAuthService } from '../../services/authService.js'
-import { hashUserPassword, verifyUserPassword } from '../../services/userService.js'
+import { createUserService, hashUserPassword, verifyUserPassword } from '../../services/userService.js'
+import { userRepository } from '../../repositories/userRepository.js'
 import { User } from '../../models/users.js'
 
 const runDatabaseIntegration = Boolean(process.env.TEST_MONGODB_URI && process.env.TEST_DATABASE_URL)
@@ -41,6 +42,63 @@ integration('database integration boundaries (dedicated test databases only)', (
     await mongoose.connection.dropDatabase()
     await mongoose.disconnect()
     await pool.end()
+  })
+
+  test('stores and filters admin-managed seller business categories with carrier assignments', async () => {
+    const referenceService = createReferenceService(references)
+    const userService = createUserService()
+    const authService = createAuthService({
+      referenceService, userService, users: userRepository, secret: 'test-only-session-signing-key-for-sellers',
+    })
+    const api = request(createApp({
+      orderService, referenceService, userService, authService: { ...authService, async authenticate(header) {
+        if (header === 'Bearer admin') return { role: 'admin', userId: 'admin-test' }
+        return authService.authenticate(header)
+      } },
+    }))
+    const admin = 'Bearer admin'
+    const path = '/api/v1/sellers'
+    const { body: options } = await api.get(path + '/business-categories').set('Authorization', admin).expect(200)
+    expect(options.data).toHaveLength(18)
+    expect(options.data).toContain('Other')
+
+    const carrier = (await references.listCarriers()).find(({ code }) => code === 'swiftship')
+    const account = {
+      name: 'Seller with categories', email: `${randomUUID()}@example.test`,
+      password: 'integration-test-initial-password', carrierIds: [carrier.id],
+    }
+    const businessCategories = ['Clothing and Apparel', 'Electronics', 'Footwear', 'Other']
+    const { body: seller } = await api.post(path).set('Authorization', admin)
+      .send({ ...account, businessCategories, otherBusinessCategory: '  Musical Instruments  ' }).expect(201)
+    expect(seller).toMatchObject({ businessCategories, otherBusinessCategory: 'Musical Instruments', carrierIds: [carrier.id] })
+    const alternate = await references.createSeller({ name: 'Different category', email: `${randomUUID()}@example.test`,
+      businessCategories: ['Other'], otherBusinessCategory: 'Gardening' })
+    const find = (query) => api.get(path).query({ page: 1, ...query }).set('Authorization', admin)
+    const builtIn = await find({ businessCategory: 'Electronics' }).expect(200)
+    expect(builtIn.body.data.map(({ id }) => id)).toEqual([seller.id])
+    const custom = await find({ businessCategory: 'Other', otherBusinessCategory: 'instruments' }).expect(200)
+    expect(custom.body.data.map(({ id }) => id)).toEqual([seller.id])
+    await find({ businessCategory: 'invalid' }).expect(400)
+    await api.get(path + '/business-categories').expect(401)
+
+    const storedUser = await User.findOne({ email: account.email }).lean()
+    const session = await authService.login({ email: account.email, password: account.password })
+    expect(storedUser.sellerId).toBe(seller.id)
+    // The seller can sign in through the existing first-time-password flow.
+    // A seller-role request also exercises the admin guard independently of that flow.
+    expect(session.passwordChangeToken).toEqual(expect.any(String))
+    const nonAdmin = request(createApp({
+      orderService, referenceService, userService,
+      authService: { authenticate: async () => ({ role: 'seller', sellerId: seller.id }) },
+    }))
+    await nonAdmin.post(path).send({ ...account, businessCategories }).expect(403)
+    await nonAdmin.patch(`${path}/${seller.id}`).send({ businessCategories: [] }).expect(403)
+    await api.patch(`${path}/${seller.id}`).set('Authorization', admin).send({ businessCategories: ['Other'] }).expect(400)
+    const { body: updated } = await api.patch(`${path}/${seller.id}`).set('Authorization', admin)
+      .send({ businessCategories: ['Electronics'] }).expect(200)
+    expect(updated).toMatchObject({ businessCategories: ['Electronics'], otherBusinessCategory: null, carrierIds: [carrier.id] })
+    const other = await find({ businessCategory: 'Other' }).expect(200)
+    expect(other.body.data.map(({ id }) => id)).toEqual([alternate.id])
   })
 
   test('applies current seller pricing on cache hits, rejects stale quotes and preserves the carrier label ID', async () => {

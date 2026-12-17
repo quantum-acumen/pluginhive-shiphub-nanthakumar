@@ -76,7 +76,6 @@ function orderIdFromHash(): string | null {
 }
 
 const liveConnectionWaitMs = 500
-const searchDebounceMs = 150
 const shipmentRefreshDebounceMs = 120
 const shipmentRefreshMaxWaitMs = 400
 const dashboardPollMs = 3000
@@ -130,13 +129,12 @@ export default function SellerDashboard() {
   const [orderStatusFilter, setOrderStatusFilter] = useState<OrderStatus>()
   const filtered = Boolean(orderSearch || orderStatusFilter)
   const [form, setForm] = useState<CreateOrderInput>(emptyOrderForm)
-  const searchTimer = useRef<number | undefined>(undefined)
   const pendingCreatedOrders = useRef(new Map<string, ShippingOrder>())
   const submissionKey = useRef<string | null>(null)
   const activeSellers = useMemo(() => sellers.filter((seller) => seller.isActive === true), [sellers])
 
   const refreshLiveOrders = useEffectEvent((changedOrderIds?: ReadonlySet<string>) => {
-    setOrdersReload((value) => value + 1)
+    if (!orderSearch) setOrdersReload((value) => value + 1)
     if (selectedId && (!changedOrderIds || changedOrderIds.has(selectedId))) {
       setDetailReload((value) => value + 1)
     }
@@ -182,8 +180,6 @@ export default function SellerDashboard() {
     window.addEventListener('hashchange', syncRoute)
     return () => window.removeEventListener('hashchange', syncRoute)
   }, [])
-
-  useEffect(() => () => window.clearTimeout(searchTimer.current), [])
 
   useEffect(() => {
     if (!orderReadsReady) return
@@ -231,7 +227,7 @@ export default function SellerDashboard() {
   }, [orderSearch, orderStatusFilter, filtered, isAdmin, orderReadsReady, ordersReload, page])
 
   useEffect(() => {
-    if (isAdmin || activeSection !== 'orders' || selectedId) return
+    if (isAdmin || activeSection !== 'orders' || selectedId || orderSearch) return
     const refresh = () => {
       if (document.visibilityState === 'visible') setOrdersReload((value) => value + 1)
     }
@@ -241,7 +237,7 @@ export default function SellerDashboard() {
       window.clearInterval(id)
       document.removeEventListener('visibilitychange', refresh)
     }
-  }, [activeSection, isAdmin, selectedId])
+  }, [activeSection, isAdmin, selectedId, orderSearch])
 
   useEffect(() => {
     if (!orderReadsReady || !selectedId) return
@@ -437,23 +433,13 @@ export default function SellerDashboard() {
   }
 
   function applySearch(text: string) {
-    window.clearTimeout(searchTimer.current)
     const query = text.trim()
-    if (query === orderSearch && page === 1) return
+    if (!query && !orderSearch && page === 1) return
     setError(null)
     setLoading(true)
+    if (query === orderSearch && page === 1) setOrdersReload((value) => value + 1)
     setOrderSearch(query)
     setPage(1)
-  }
-
-  function updateSearchText(text: string) {
-    setSearchText(text)
-    window.clearTimeout(searchTimer.current)
-    if (!text.trim()) {
-      applySearch('')
-      return
-    }
-    searchTimer.current = window.setTimeout(() => applySearch(text), searchDebounceMs)
   }
 
   // Order Step 01 -> Submitting the create form runs this handler. The submit button is disabled while createLoading is true.
@@ -775,7 +761,7 @@ export default function SellerDashboard() {
                     maxLength={120}
                     placeholder="Enter customer or product name"
                     value={searchText}
-                    onChange={(event) => updateSearchText(event.target.value)}
+                    onChange={(event) => setSearchText(event.target.value)}
                   />
                   <button className="secondary-button" type="submit">
                     Search
@@ -784,7 +770,7 @@ export default function SellerDashboard() {
                     <button
                       className="secondary-button"
                       type="button"
-                      onClick={() => updateSearchText('')}
+                      onClick={() => setSearchText('')}
                     >
                       Clear
                     </button>

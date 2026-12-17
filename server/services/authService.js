@@ -135,7 +135,7 @@ export function createAuthService({
   }
 
   return {
-    async registerSeller(input, { carrierIds, actor } = {}) {
+    async registerSeller(input, { carrierIds, businessCategories, otherBusinessCategory, actor } = {}) {
       ensureJwtSecret(secret)
       const data = validateRegistration(input)
       if (await users.findByEmail(data.email)) {
@@ -144,6 +144,8 @@ export function createAuthService({
 
       const profile = { name: data.name, email: data.email, address: data.address }
       if (carrierIds !== undefined) profile.carrierIds = carrierIds
+      if (businessCategories !== undefined) profile.businessCategories = businessCategories
+      if (otherBusinessCategory !== undefined) profile.otherBusinessCategory = otherBusinessCategory
       const seller = actor ? await referenceService.createSeller(profile, actor) : await referenceService.createSeller(profile)
       let user
       try {

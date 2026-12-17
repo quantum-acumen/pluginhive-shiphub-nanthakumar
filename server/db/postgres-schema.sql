@@ -236,3 +236,14 @@ CREATE TABLE IF NOT EXISTS rate_configuration_history (
 
 CREATE INDEX IF NOT EXISTS sellers_created_id_idx ON sellers(created_at, id);
 CREATE INDEX IF NOT EXISTS carriers_created_id_idx ON carriers(created_at, id);
+
+ALTER TABLE sellers
+  ADD COLUMN IF NOT EXISTS business_categories TEXT[] NOT NULL DEFAULT '{}';
+
+ALTER TABLE sellers
+  ADD COLUMN IF NOT EXISTS other_business_category VARCHAR(80)
+    CHECK (CASE WHEN 'Other' = ANY(business_categories)
+      THEN other_business_category IS NOT NULL AND LENGTH(TRIM(other_business_category)) > 0
+      ELSE other_business_category IS NULL END);
+
+CREATE INDEX IF NOT EXISTS sellers_business_categories_idx ON sellers USING GIN (business_categories);

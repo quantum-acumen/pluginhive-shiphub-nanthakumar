@@ -76,6 +76,16 @@ try {
     await client.query(schema)
     const { rowCount } = await client.query('SELECT 1 FROM seller_carriers WHERE is_active')
     if (rowCount !== 0) throw new Error('Repeating the migration reactivated a revoked assignment.')
+    const { rows: [categories] } = await client.query('SELECT business_categories, other_business_category FROM sellers WHERE id = 1')
+    if (categories?.business_categories.length !== 0 || categories.other_business_category !== null) {
+      throw new Error('Existing sellers must start with empty business categories.')
+    }
+    await client.query("UPDATE sellers SET business_categories = ARRAY['Electronics', 'Other'], other_business_category = 'Instruments' WHERE id = 1")
+    await client.query(schema)
+    const { rows: [savedCategories] } = await client.query('SELECT business_categories, other_business_category FROM sellers WHERE id = 1')
+    if (savedCategories.business_categories.join(',') !== 'Electronics,Other' || savedCategories.other_business_category !== 'Instruments') {
+      throw new Error('Repeating the migration changed seller business categories.')
+    }
   } finally {
     await client.query('ROLLBACK')
   }
