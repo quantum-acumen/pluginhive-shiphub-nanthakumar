@@ -13,6 +13,7 @@ RUN npm ci --omit=dev
 FROM node:22-alpine AS runtime
 ENV NODE_ENV=production
 WORKDIR /app
+RUN mkdir -m 0755 /app/certs
 ADD --chmod=0444 https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem /app/certs/rds-global-bundle.pem
 COPY --from=production-dependencies /app/node_modules ./node_modules
 COPY package.json ./
