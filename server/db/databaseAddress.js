@@ -10,6 +10,7 @@ export function databaseAddress(env, name) {
   if (env.NODE_ENV?.trim() !== 'production') return value
 
   const invalid = () => new Error(`${name} must use a non-loopback database address in production.`)
+  let parameters
   try {
     const uri = /^(\w[\w+]*:)\/\/([^/?#]+)(.*)$/.exec(value)
     if (!uri || !protocols[name].includes(uri[1])) throw invalid()
@@ -24,12 +25,19 @@ export function databaseAddress(env, name) {
           decodeURIComponent(host).includes('/')) throw invalid()
     }
     // Disallow connection-string options that can override the validated host.
-    const parameters = new URLSearchParams(uri[3].split('?')[1] ?? '')
+    const query = uri[3].match(/^[^?#]*\?([^#]*)/)
+    parameters = new URLSearchParams(query?.[1])
     if ([...parameters.keys()].some((key) => ['host', 'hostaddr', 'service', 'socket'].includes(key.toLowerCase()))) throw invalid()
-    return value
   } catch {
     throw invalid()
   }
+  if (protocols[name].includes('postgres:')) {
+    const modes = parameters.getAll('sslmode')
+    if (modes.length !== 1 || modes[0] !== 'verify-full' || env.NODE_TLS_REJECT_UNAUTHORIZED === '0') {
+      throw new Error(`${name} must use PostgreSQL TLS with certificate and hostname verification (sslmode=verify-full) in production.`)
+    }
+  }
+  return value
 }
 
 export function runStartupMigrations(env) {

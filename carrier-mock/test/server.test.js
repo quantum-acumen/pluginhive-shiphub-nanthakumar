@@ -171,7 +171,7 @@ describe('fault simulation enabled', () => {
       let body = ''
       request.on('data', (c) => (body += c))
       request.on('end', () => {
-        webhooks.push({ url: request.url, body, signature: request.headers['x-carrier-signature'] })
+        webhooks.push({ url: request.url, body, signature: request.headers['x-carrier-signature'], correlationId: request.headers['x-correlation-id'] })
         response.writeHead(200).end()
       })
     })
@@ -319,10 +319,11 @@ describe('fault simulation enabled', () => {
     await new Promise((resolve) => setTimeout(resolve, 200))
     assert.equal(webhooks.length, 0)
     await clearRules(carrier.base)
-    assert.equal((await post(carrier.base, '/events', event)).status, 202)
+    assert.equal((await post(carrier.base, '/events', event, { ...asApi, 'x-correlation-id': 'day41-test' })).status, 202)
     for (let i = 0; i < 30 && webhooks.length === 0; i += 1) await new Promise((r) => setTimeout(r, 50))
     assert.equal(webhooks.length, 1)
     assert.equal(webhooks[0].url, '/hooks/parcelpost')
+    assert.equal(webhooks[0].correlationId, 'day41-test')
     assert.equal(webhooks[0].signature, createHmac('sha256', webhookSecret).update(webhooks[0].body).digest('hex'))
   })
 

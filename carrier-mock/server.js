@@ -314,16 +314,19 @@ const server = createServer(async (request, response) => {
           ? { message: input.message.slice(0, 240) }
           : {}),
       }
+      const incomingId = request.headers['x-correlation-id']
+      const correlationId = typeof incomingId === 'string' && /^[a-zA-Z0-9._:-]{1,128}$/.test(incomingId)
+        ? incomingId : randomUUID()
       void deliverWebhook(event, {
         baseUrl: config.webhookUrl,
         secret: config.webhookSecret,
+        correlationId,
       }).then((result) => {
+        const context = { service: 'carrier-mock', correlationId, eventId: event.eventId, attempts: result.attempts }
         if (!result.delivered) {
-          logger.error('Carrier webhook delivery failed:', result)
+          logger.error(JSON.stringify({ ...context, outcome: 'webhook_delivery_failed', ...result }))
         } else {
-          logger.info(
-            `Carrier webhook delivered after ${result.attempts} attempt(s).`,
-          )
+          logger.info(JSON.stringify({ ...context, outcome: 'webhook_delivered' }))
         }
       })
       send(response, 202, { accepted: true, eventId: event.eventId })

@@ -1,4 +1,6 @@
 import { loadConfig } from '../../config.js'
+import { databaseAddress } from '../../db/databaseAddress.js'
+import pg from 'pg'
 import { loadCarrierConfig } from '../../../carrier-mock/config.js'
 import { configureLogger, logger } from '../../logger.js'
 import { randomUUID } from 'node:crypto'
@@ -69,7 +71,7 @@ test('requires a valid bootstrap admin email and password in production', () => 
     ...requiredEnvironment,
     NODE_ENV: 'production',
     MONGODB_URI: 'mongodb+srv://mongo.example.test/shiphub',
-    DATABASE_URL: 'postgresql://postgres.example.test/shiphub',
+    DATABASE_URL: 'postgresql://postgres.example.test/shiphub?sslmode=verify-full',
     USER_ADMIN_API_KEY: 'a'.repeat(32),
     CLIENT_ORIGIN: 'https://shiphub.example',
     AWS_REGION: 'us-east-1',
@@ -105,6 +107,20 @@ test('requires a valid bootstrap admin email and password in production', () => 
     adminEmail: 'admin@example.test',
     adminName: 'ShipHub Admin',
   })
+})
+
+test.each(['DATABASE_URL', 'TRACKING_DATABASE_URL'])('%s requires verified PostgreSQL TLS in production', (name) => {
+  const address = 'postgresql://postgres.example.test/shiphub'
+  for (const query of ['', '?sslmode=disable', '?sslmode=require', '?sslmode=no-verify', '?sslmode=verify-full&sslmode=disable']) {
+    expect(() => databaseAddress({ NODE_ENV: 'production', [name]: address + query }, name))
+      .toThrow(`${name} must use PostgreSQL TLS`)
+  }
+  const verified = address + '?sslmode=verify-full'
+  expect(() => databaseAddress({ NODE_ENV: 'production', NODE_TLS_REJECT_UNAUTHORIZED: '0', [name]: verified }, name))
+    .toThrow('certificate and hostname verification')
+  const connectionString = databaseAddress({ NODE_ENV: 'production', [name]: verified }, name)
+  expect(new pg.Client({ connectionString }).ssl).toEqual({})
+  expect(databaseAddress({ NODE_ENV: 'development', [name]: address }, name)).toBe(address)
 })
 
 test('loads secrets from mounted secret files', () => {

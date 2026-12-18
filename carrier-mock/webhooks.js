@@ -7,6 +7,7 @@ const defaultDelay = (milliseconds) =>
 export async function deliverWebhook(event, {
   baseUrl,
   secret,
+  correlationId,
   fetchImpl = fetch,
   wait = defaultDelay,
   maximumAttempts = 5,
@@ -22,6 +23,7 @@ export async function deliverWebhook(event, {
         headers: {
           'Content-Type': 'application/json',
           'X-Carrier-Signature': signature,
+          ...(correlationId ? { 'X-Correlation-ID': correlationId } : {}),
         },
         body,
         signal: AbortSignal.timeout(requestTimeoutMs),

@@ -14,6 +14,7 @@ function fail(message) {
 
 function settingsFor(settings, sha) {
   for (const key of settingNames) {
+    if (key === 'OPENSEARCH_URL' && settings[key] === '') continue
     if (typeof settings[key] !== 'string' || !settings[key].trim() || settings[key] === 'OPEN') fail(`Deployment setting ${key} is open.`)
     if (/[\r\n]/.test(settings[key])) fail(`Deployment setting ${key} must be on one line.`)
   }
@@ -32,6 +33,7 @@ function settingsFor(settings, sha) {
   }
   for (const key of ['CLIENT_ORIGIN', 'CARRIER_API_URL', 'TRACKING_SERVICE_INTERNAL_URL',
     'ORDER_SERVICE_INTERNAL_URL', 'SHIPHUB_WEBHOOK_URL', 'TRACKING_QUEUE_URL', 'TRACKING_DLQ_URL', 'OPENSEARCH_URL']) {
+    if (key === 'OPENSEARCH_URL' && settings[key] === '') continue
     let url
     try { url = new URL(settings[key]) } catch { fail(`Deployment setting ${key} needs a valid URL.`) }
     if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password ||
@@ -127,6 +129,7 @@ if (mode === 'render') {
   }
   const sha = 'a'.repeat(40)
   renderedTasks(valid, sha)
+  renderedTasks({ ...valid, OPENSEARCH_URL: '' }, sha)
   const iam = await read('./iam-and-logs.cfn.json')
   for (const name of tasks) {
     const title = name[0].toUpperCase() + name.slice(1)
@@ -147,7 +150,7 @@ if (mode === 'render') {
   assert.match(workflow, /github\.event\.workflow_run\.conclusion == 'success'/)
   assert.match(workflow, /id-token: write/)
   assert.doesNotMatch(workflow, /aws-access-key-id|aws-secret-access-key/)
-  assert.match(ci, /infra\/aws\/day-40\/plan\.mjs check/)
+  assert.match(ci, /infra\/aws\/deploy\/plan\.mjs check/)
   assert.throws(() => renderedTasks(valid, 'latest'), /commit SHA/)
   assert.throws(() => renderedTasks({ ...valid, ECS_CLUSTER: 'OPEN' }, sha), /ECS_CLUSTER is open/)
   assert.throws(() => renderedTasks({ ...valid, API_TASK_ROLE_ARN: valid.API_EXECUTION_ROLE_ARN }, sha), /distinct/)

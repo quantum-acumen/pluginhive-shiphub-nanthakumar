@@ -1,0 +1,96 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: ShipHub ECS services, deployed only after the migration succeeds.
+Parameters:
+  Cluster:
+    Type: String
+  Subnets:
+    Type: List<AWS::EC2::Subnet::Id>
+  ApiGroup:
+    Type: AWS::EC2::SecurityGroup::Id
+  WorkerGroup:
+    Type: AWS::EC2::SecurityGroup::Id
+  CarrierGroup:
+    Type: AWS::EC2::SecurityGroup::Id
+  ApiDiscovery:
+    Type: String
+  WorkerDiscovery:
+    Type: String
+  CarrierDiscovery:
+    Type: String
+  ApiTargets:
+    Type: String
+  ApiTask:
+    Type: String
+  WorkerTask:
+    Type: String
+  CarrierTask:
+    Type: String
+Resources:
+  Api:
+    Type: AWS::ECS::Service
+    Properties:
+      ServiceName: shiphub-day41-api
+      Cluster: !Ref Cluster
+      TaskDefinition: !Ref ApiTask
+      LaunchType: FARGATE
+      DesiredCount: 1
+      EnableECSManagedTags: true
+      PropagateTags: SERVICE
+      Tags: [{Key: Project, Value: shiphub-day41}]
+      DeploymentConfiguration:
+        DeploymentCircuitBreaker: {Enable: true, Rollback: true}
+        MinimumHealthyPercent: 100
+        MaximumPercent: 200
+      HealthCheckGracePeriodSeconds: 60
+      NetworkConfiguration:
+        AwsvpcConfiguration:
+          AssignPublicIp: DISABLED
+          Subnets: !Ref Subnets
+          SecurityGroups: [!Ref ApiGroup]
+      LoadBalancers:
+        - TargetGroupArn: !Ref ApiTargets
+          ContainerName: api
+          ContainerPort: 4000
+      ServiceRegistries: [{RegistryArn: !Ref ApiDiscovery}]
+  Tracking:
+    Type: AWS::ECS::Service
+    Properties:
+      ServiceName: shiphub-day41-tracking
+      Cluster: !Ref Cluster
+      TaskDefinition: !Ref WorkerTask
+      LaunchType: FARGATE
+      DesiredCount: 1
+      EnableECSManagedTags: true
+      PropagateTags: SERVICE
+      Tags: [{Key: Project, Value: shiphub-day41}]
+      DeploymentConfiguration:
+        DeploymentCircuitBreaker: {Enable: true, Rollback: true}
+        MinimumHealthyPercent: 100
+        MaximumPercent: 200
+      NetworkConfiguration:
+        AwsvpcConfiguration:
+          AssignPublicIp: DISABLED
+          Subnets: !Ref Subnets
+          SecurityGroups: [!Ref WorkerGroup]
+      ServiceRegistries: [{RegistryArn: !Ref WorkerDiscovery}]
+  Carrier:
+    Type: AWS::ECS::Service
+    Properties:
+      ServiceName: shiphub-day41-carrier
+      Cluster: !Ref Cluster
+      TaskDefinition: !Ref CarrierTask
+      LaunchType: FARGATE
+      DesiredCount: 1
+      EnableECSManagedTags: true
+      PropagateTags: SERVICE
+      Tags: [{Key: Project, Value: shiphub-day41}]
+      DeploymentConfiguration:
+        DeploymentCircuitBreaker: {Enable: true, Rollback: true}
+        MinimumHealthyPercent: 100
+        MaximumPercent: 200
+      NetworkConfiguration:
+        AwsvpcConfiguration:
+          AssignPublicIp: DISABLED
+          Subnets: !Ref Subnets
+          SecurityGroups: [!Ref CarrierGroup]
+      ServiceRegistries: [{RegistryArn: !Ref CarrierDiscovery}]

@@ -1,0 +1,465 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+umask 077
+
+usage='Usage: lab.sh bootstrap | preflight | foundation | release | status | probe | event | failure | destroy'
+action=${1:?$usage}
+cd "$(git rev-parse --show-toplevel)"
+lab=shiphub-day41
+foundation_stack=shiphup-web-application
+deploy_dir=infra/aws/deploy
+export AWS_REGION=${AWS_REGION:?Set AWS_REGION}
+export AWS_PAGER=""
+account=$(aws sts get-caller-identity --query Account --output text)
+state=${DAY41_STATE:-/tmp/$lab-$UID-$account-$AWS_REGION}
+mkdir -p "$state"
+chmod 700 "$state"
+events="$foundation_stack-events"
+runtime="$foundation_stack-runtime"
+services="$foundation_stack-services"
+bucket="$lab-$account-$AWS_REGION"
+prefix="/$lab/prod"
+target_names=("$lab-api" "$lab-tracking" "$lab-carrier")
+
+deploy_stack() {
+  local name=$1 template=$2
+  shift 2
+  local started=$SECONDS
+  aws cloudformation deploy --stack-name "$name" --template-file "$template" \
+    --no-fail-on-empty-changeset --capabilities CAPABILITY_IAM --tags Project="$lab" "$@" >/dev/null
+  echo "Stack $name finished in $((SECONDS - started))s."
+}
+
+outputs() {
+  aws cloudformation describe-stacks --stack-name "$1" --output json |
+    jq -e '(.Stacks[0].Outputs // []) | map({key:.OutputKey,value:.OutputValue}) | from_entries'
+}
+
+out() { jq -er --arg k "$2" '.[$k]' "$state/$1.json"; }
+
+require_owned_stack() {
+  local result
+  if ! result=$(aws cloudformation describe-stacks --stack-name "$1" --output json 2>&1); then
+    if [[ $result == *'does not exist'* ]]; then return 1; fi
+    printf '%s\n' "$result" >&2
+    return 2
+  fi
+  if ! jq -e --arg tag "$lab" 'any(.Stacks[0].Tags[]?; .Key == "Project" and .Value == $tag)' <<<"$result" >/dev/null; then
+    echo "Stack $1 already exists with different ownership tags." >&2
+    return 2
+  fi
+}
+
+check_stack_name() {
+  local rc=0
+  require_owned_stack "$1" || rc=$?
+  (( rc < 2 ))
+}
+
+get_parameter() { aws ssm get-parameter --name "$1" --with-decryption --query Parameter.Value --output text; }
+
+put_parameter() {
+  local name=$1 value
+  value=$(cat)
+  printf '%s' "$value" | jq -Rs --arg name "$name" '{Name:$name,Value:.,Type:"SecureString",Overwrite:true}' |
+    aws ssm put-parameter --cli-input-json file:///dev/stdin --query Version --output text
+}
+
+ensure_random() {
+  local name="$prefix/$1" result
+  if result=$(aws ssm get-parameter --name "$name" --query Parameter.Version --output text 2>&1); then
+    printf '%s\n' "$result"
+  elif [[ $result == *ParameterNotFound* ]]; then
+    openssl rand -hex 32 | tr -d '\n' | put_parameter "$name"
+  else
+    printf '%s\n' "$result" >&2
+    return 1
+  fi
+}
+
+check() {
+  node "$deploy_dir/plan.mjs" check
+  node "$deploy_dir/prepare.mjs" check
+  BUDGET_EMAIL="${BUDGET_EMAIL:-$(git config user.email)}" bash "$deploy_dir/budget.sh" verify
+}
+
+bootstrap() {
+  check
+  local rc=0 started=$SECONDS
+  require_owned_stack "$foundation_stack" || rc=$?
+  if (( rc == 0 )); then
+    echo "Stack $foundation_stack already exists in $AWS_REGION."
+    return 0
+  fi
+  (( rc == 1 )) || return "$rc"
+  aws cloudformation create-stack --stack-name "$foundation_stack" \
+    --template-body "file://$deploy_dir/foundation.yml" \
+    --parameters ParameterKey=EnableHosting,ParameterValue=false --tags Key=Project,Value="$lab" >/dev/null
+  aws cloudformation wait stack-create-complete --stack-name "$foundation_stack"
+  echo "Stack $foundation_stack created in $((SECONDS - started))s with empty ECR repositories and an ECS cluster."
+}
+
+check_release_inputs() {
+  local rc=0
+  if [[ ! ${ADMIN_EMAIL:-} =~ ^[^[:space:]@]+@[^[:space:]@]+$ ]]; then
+    echo 'Set ADMIN_EMAIL to the ShipHub administrator email.' >&2
+    rc=1
+  fi
+  if [[ ! ${IMAGE_SHA:-} =~ ^[a-f0-9]{40}$ || $(git rev-parse HEAD) != "$IMAGE_SHA" || -n $(git status --porcelain) ]]; then
+    echo 'Check out the clean, tested Day 41 commit and set IMAGE_SHA to its full SHA.' >&2
+    rc=1
+  fi
+  return "$rc"
+}
+
+preflight() {
+  check
+  local rc=0 setting stack
+  check_release_inputs || rc=1
+  for setting in PUBLIC_HOSTNAME ACM_CERTIFICATE_ARN HOSTED_ZONE_ID MONGO_PARAMETER_NAME; do
+    if [[ -z ${!setting:-} ]]; then
+      echo "Set $setting before provisioning." >&2
+      rc=1
+    fi
+  done
+  (( rc == 0 )) || return "$rc"
+  if [[ ! $PUBLIC_HOSTNAME =~ ^[A-Za-z0-9][A-Za-z0-9.-]+[A-Za-z0-9]$ || $MONGO_PARAMETER_NAME != /* || $MONGO_PARAMETER_NAME == "$prefix/"* ]]; then
+    echo 'Use a public DNS hostname and an absolute MongoDB SSM parameter name outside the lab namespace.' >&2
+    return 1
+  fi
+  aws acm describe-certificate --certificate-arn "$ACM_CERTIFICATE_ARN" --output json |
+    jq -e --arg domain "$PUBLIC_HOSTNAME" '
+      .Certificate | .Status == "ISSUED" and any(.SubjectAlternativeNames[];
+        . == $domain or . == ("*." + ($domain | split(".")[1:] | join("."))))' >/dev/null ||
+    { echo 'Choose an issued ACM certificate in the deployment region that covers PUBLIC_HOSTNAME.' >&2; return 1; }
+  aws route53 get-hosted-zone --id "$HOSTED_ZONE_ID" --output json |
+    jq -e --arg domain "$PUBLIC_HOSTNAME." '.HostedZone | (.Config.PrivateZone | not)
+      and (.Name == $domain or (.Name as $zone | $domain | endswith("." + $zone)))' >/dev/null ||
+    { echo 'Choose a public Route 53 hosted zone that contains PUBLIC_HOSTNAME.' >&2; return 1; }
+  for stack in "$foundation_stack" "$events" "$runtime" "$services"; do check_stack_name "$stack"; done
+  [[ $(aws ssm get-parameter --name "$MONGO_PARAMETER_NAME" --query Parameter.Type --output text) == SecureString ]] ||
+    { echo 'MONGO_PARAMETER_NAME must point to a SecureString in the deployment region.' >&2; return 1; }
+  echo 'Day 41 deployment preflight passed.'
+}
+
+foundation() {
+  preflight
+  local mongo version database_endpoint pair name username database pass password
+  mongo=$(get_parameter "$MONGO_PARAMETER_NAME")
+  local tls_off='[?&](tls|ssl)=false([&]|$)|[?&](tlsinsecure|tlsallowinvalidcertificates|tlsallowinvalidhostnames)=true([&]|$)'
+  [[ ! ${mongo,,} =~ $tls_off ]] &&
+    [[ $mongo == mongodb+srv://* || ( $mongo == mongodb://* && $mongo =~ [\?\&](tls|ssl)=true([\&]|$) ) ]] ||
+    { echo 'The MongoDB SecureString must use a TLS-enabled MongoDB URI.' >&2; return 1; }
+  version=$(ensure_random database/admin-password)
+  deploy_stack "$foundation_stack" "$deploy_dir/foundation.yml" --parameter-overrides EnableHosting=true PublicHostname="$PUBLIC_HOSTNAME" \
+    CertificateArn="$ACM_CERTIFICATE_ARN" HostedZoneId="$HOSTED_ZONE_ID" DatabasePasswordVersion="$version"
+  outputs "$foundation_stack" > "$state/foundation.json"
+  printf '%s\n' "$PUBLIC_HOSTNAME" > "$state/hostname"
+  deploy_stack "$events" infra/aws/tracking-events.yml --parameter-overrides DocumentsBucketName="$bucket"
+  outputs "$events" > "$state/events.json"
+  node "$deploy_dir/prepare.mjs" runtime "$state/runtime-template.json"
+  deploy_stack "$runtime" "$state/runtime-template.json" --parameter-overrides \
+    AppRepository="$(out foundation AppRepository)" CarrierRepository="$(out foundation CarrierRepository)"
+  outputs "$runtime" > "$state/runtime.json"
+
+  for name in api/jwt-secret api/admin-password api/user-admin-api-key shared/internal-event-secret \
+    shared/carrier-mock-api-key shared/carrier-webhook-secret database/orders-password database/tracking-password; do
+    ensure_random "$name" >/dev/null
+  done
+  database_endpoint=$(out foundation DatabaseEndpoint)
+  for pair in 'migration/bootstrap-url labadmin postgres database/admin-password' \
+    'api/database-url shiphub_orders shiphub_orders database/orders-password' \
+    'migration/order-database-url shiphub_orders shiphub_orders database/orders-password' \
+    'tracking/database-url shiphub_tracking shiphub_tracking database/tracking-password' \
+    'migration/tracking-database-url shiphub_tracking shiphub_tracking database/tracking-password'; do
+    read -r name username database pass <<<"$pair"
+    password=$(get_parameter "$prefix/$pass")
+    printf 'postgresql://%s:%s@%s:5432/%s?sslmode=verify-full&sslrootcert=/app/certs/rds-global-bundle.pem' \
+      "$username" "$password" "$database_endpoint" "$database" | put_parameter "$prefix/$name" >/dev/null
+  done
+  for name in api/mongodb-uri migration/mongodb-uri; do
+    printf '%s' "$mongo" | put_parameter "$prefix/$name" >/dev/null
+  done
+  echo 'Use this NAT egress IP if the dedicated MongoDB provider requires an allowlist entry.'
+  aws ec2 describe-addresses --allocation-ids "$(out foundation NatAddress)" --query 'Addresses[0].PublicIp' --output text
+}
+
+network() {
+  jq -cn --arg ids "$(out foundation PrivateSubnets)" --arg sg "$(out foundation "$1")" \
+    '{awsvpcConfiguration:{subnets:($ids | split(",")),securityGroups:[$sg],assignPublicIp:"DISABLED"}}'
+}
+
+settings() {
+  jq -cns --arg account "$account" --arg region "$AWS_REGION" --arg prefix "$lab" \
+    --arg origin "https://$(cat "$state/hostname")" --arg email "$ADMIN_EMAIL" \
+    --arg net "$(network MigrationGroup)" '
+    . as [$f,$e,$r] | $prefix + ".internal" as $dns | {
+      AWS_REGION:$region,AWS_ACCOUNT_ID:$account,APP_REPOSITORY:$f.AppRepository,CARRIER_REPOSITORY:$f.CarrierRepository,
+      ECS_CLUSTER:$f.Cluster,API_SERVICE:($prefix + "-api"),TRACKING_SERVICE:($prefix + "-tracking"),
+      CARRIER_SERVICE:($prefix + "-carrier"),MIGRATION_NETWORK_CONFIGURATION:$net,CLIENT_ORIGIN:$origin,ADMIN_EMAIL:$email,
+      CARRIER_API_URL:("http://carrier." + $dns + ":4010"),TRACKING_SERVICE_INTERNAL_URL:("http://tracking." + $dns + ":4008"),
+      ORDER_SERVICE_INTERNAL_URL:("http://api." + $dns + ":4007"),
+      SHIPHUB_WEBHOOK_URL:("http://api." + $dns + ":4000/api/v1/webhooks/carriers"),
+      TRACKING_QUEUE_URL:$e.TrackingQueueUrl,TRACKING_DLQ_URL:$e.TrackingDlqUrl,
+      TRACKING_DOCUMENTS_BUCKET:$e.TrackingDocumentsBucketName,OPENSEARCH_URL:"",
+      API_EXECUTION_ROLE_ARN:$r.ApiExecutionRoleArn,API_TASK_ROLE_ARN:$e.ApiTaskRoleArn,
+      TRACKING_EXECUTION_ROLE_ARN:$r.TrackingExecutionRoleArn,TRACKING_TASK_ROLE_ARN:$e.TrackingServiceTaskRoleArn,
+      CARRIER_EXECUTION_ROLE_ARN:$r.CarrierExecutionRoleArn,CARRIER_TASK_ROLE_ARN:$r.CarrierTaskRoleArn,
+      MIGRATION_EXECUTION_ROLE_ARN:$r.MigrationExecutionRoleArn,MIGRATION_TASK_ROLE_ARN:$r.MigrationTaskRoleArn
+    }' "$state/foundation.json" "$state/events.json" "$state/runtime.json"
+}
+
+release() {
+  check
+  check_release_inputs
+  if [[ ! -s "$state/foundation.json" || ! -s "$state/events.json" || ! -s "$state/runtime.json" || ! -s "$state/hostname" ]]; then
+    echo 'Run the foundation phase successfully in this account and region before release.' >&2
+    return 1
+  fi
+
+  local dir="$state/$IMAGE_SHA" registry="$account.dkr.ecr.$AWS_REGION.amazonaws.com"
+  local name repo image lookup cluster task_arn termination attempt=1 started=$SECONDS
+  cluster=$(out foundation Cluster)
+  mkdir -p "$dir"
+  DEPLOY_SETTINGS="$(settings)" node infra/aws/deploy/plan.mjs render "$dir"
+  node "$deploy_dir/prepare.mjs" tasks "$dir"
+
+  aws ecr get-login-password | docker login --username AWS --password-stdin "$registry" >/dev/null
+  for name in App Carrier; do
+    repo=$(out foundation "${name}Repository")
+    image="$registry/$repo:$IMAGE_SHA"
+    if ! lookup=$(aws ecr describe-images --repository-name "$repo" --image-ids "imageTag=$IMAGE_SHA" 2>&1); then
+      if [[ $lookup != *ImageNotFoundException* ]]; then printf '%s\n' "$lookup" >&2; return 1; fi
+      if [[ $name == App ]]; then
+        git archive "$IMAGE_SHA" | docker build --platform linux/amd64 --tag "$image" -
+      else
+        git archive "$IMAGE_SHA:carrier-mock" | docker build --platform linux/amd64 --tag "$image" -
+      fi
+      docker push "$image"
+    fi
+    echo "$name image ready at commit $IMAGE_SHA."
+  done
+  echo "Images finished in $((SECONDS - started))s."
+  for name in api tracking carrier migration; do
+    if [[ ! -s "$dir/$name.arn" ]]; then
+      aws ecs register-task-definition --cli-input-json "file://$dir/$name.json" --query taskDefinition.taskDefinitionArn \
+        --output text > "$dir/$name.arn.pending"
+      mv "$dir/$name.arn.pending" "$dir/$name.arn"
+    fi
+  done
+
+  if [[ ! -s "$dir/migration.passed" ]]; then
+    started=$SECONDS
+    while [[ -s "$dir/migration-$attempt.failed" ]]; do (( attempt += 1 )); done
+    if [[ ! -s "$dir/migration-$attempt.arn" ]]; then
+      aws ecs run-task --cluster "$cluster" --launch-type FARGATE --started-by "$IMAGE_SHA" --client-token "migration-$IMAGE_SHA-$attempt" \
+        --tags "key=Project,value=$lab" \
+        --task-definition "$(cat "$dir/migration.arn")" --network-configuration "$(network MigrationGroup)" --count 1 --output json |
+        jq -er 'select(.failures | length == 0) | .tasks[0].taskArn' > "$dir/migration-$attempt.arn.pending"
+      mv "$dir/migration-$attempt.arn.pending" "$dir/migration-$attempt.arn"
+    fi
+    task_arn=$(cat "$dir/migration-$attempt.arn")
+    aws ecs wait tasks-stopped --cluster "$cluster" --tasks "$task_arn"
+    termination=$(aws ecs describe-tasks --cluster "$cluster" --tasks "$task_arn" --output json |
+      jq -e '.tasks[0] | select(.lastStatus == "STOPPED") | {stopCode,stoppedReason,exitCode:.containers[0].exitCode}')
+    sed "s/$account/[account-id]/g" <<<"$termination"
+    if ! jq -e '.exitCode == 0' <<<"$termination" >/dev/null; then
+      date -u +%FT%TZ > "$dir/migration-$attempt.failed"
+      echo 'Migration failed. Inspect the migration log before retrying the release.' >&2
+      return 1
+    fi
+    date -u +%FT%TZ > "$dir/migration.passed"
+    echo "Migration finished in $((SECONDS - started))s."
+  fi
+  deploy_stack "$services" "$deploy_dir/services.yml" --parameter-overrides Cluster="$cluster" \
+    Subnets="$(out foundation PrivateSubnets)" ApiGroup="$(out foundation ApiGroup)" WorkerGroup="$(out foundation WorkerGroup)" \
+    CarrierGroup="$(out foundation CarrierGroup)" ApiDiscovery="$(out foundation ApiDiscovery)" \
+    WorkerDiscovery="$(out foundation WorkerDiscovery)" CarrierDiscovery="$(out foundation CarrierDiscovery)" \
+    ApiTargets="$(out foundation ApiTargets)" ApiTask="$(cat "$dir/api.arn")" \
+    WorkerTask="$(cat "$dir/tracking.arn")" CarrierTask="$(cat "$dir/carrier.arn")"
+  status
+  for name in api tracking carrier; do
+    aws ecs describe-services --cluster "$cluster" --services "$lab-$name" --output json |
+      jq -e --arg expected "$(cat "$dir/$name.arn")" '.services[0].taskDefinition == $expected' >/dev/null
+  done
+}
+
+status() {
+  local cluster target origin path rc=0
+  require_owned_stack "$foundation_stack" || rc=$?
+  if (( rc == 1 )); then
+    echo "Day 41 is not running in $AWS_REGION. The $foundation_stack CloudFormation stack does not exist." >&2
+    return 1
+  fi
+  (( rc == 0 )) || return "$rc"
+  local foundation_outputs
+  foundation_outputs=$(outputs "$foundation_stack")
+  if ! jq -e '.ApiTargets' <<<"$foundation_outputs" >/dev/null; then
+    echo "Stack $foundation_stack exists with the initial ECS cluster and image repositories. Hosting and services are pending." >&2
+    return 1
+  fi
+  require_owned_stack "$services" || rc=$?
+  if (( rc == 1 )); then
+    echo "The Day 41 foundation exists in $AWS_REGION. Run release to create the ECS services stack." >&2
+    return 1
+  fi
+  (( rc == 0 )) || return "$rc"
+  cluster=$(jq -er '.Cluster' <<<"$foundation_outputs")
+  target=$(jq -er '.ApiTargets' <<<"$foundation_outputs")
+  origin="https://$(aws cloudformation describe-stacks --stack-name "$foundation_stack" \
+    --query "Stacks[0].Parameters[?ParameterKey=='PublicHostname'].ParameterValue | [0]" --output text)"
+  aws ecs wait services-stable --cluster "$cluster" --services "${target_names[@]}"
+  aws ecs describe-services --cluster "$cluster" --services "${target_names[@]}" --output json |
+    jq -e '.services | select(length == 3 and all(.[]; .desiredCount == 1 and .runningCount == 1 and .pendingCount == 0
+      and .deployments[0].rolloutState == "COMPLETED" and .deploymentConfiguration.deploymentCircuitBreaker.rollback
+      and .deploymentConfiguration.deploymentCircuitBreaker.enable)) |
+      map({serviceName,desiredCount,runningCount,pendingCount,rollout:.deployments[0].rolloutState})'
+  aws elbv2 wait target-in-service --target-group-arn "$target"
+  aws elbv2 describe-target-health --target-group-arn "$target" --output json |
+    jq -e '.TargetHealthDescriptions | select(length > 0 and all(.[]; .TargetHealth.State == "healthy")) |
+      map({port:.Target.Port,health:.TargetHealth.State})'
+  curl -fsS "$origin/health/ready" |
+    jq -e 'select(.status == "ok" and .dependencies.postgres == "ok" and .dependencies.mongodb == "ok" and .dependencies.sqs == "ok")'
+  for path in /internal/events/carrier /internal/documents/day41/label; do
+    [[ $(curl -sS -o /dev/null -w '%{http_code}' "$origin$path") == 404 ]]
+    printf 'Public %s returned HTTP 404\n' "$path"
+  done
+}
+
+one_off() {
+  : "${IMAGE_SHA:?Set IMAGE_SHA to the deployed SHA}"
+  [[ $IMAGE_SHA =~ ^[a-f0-9]{40}$ ]]
+  local name=migration command expected=0 cluster arn started=$SECONDS termination
+  cluster=$(out foundation Cluster)
+  case "$action" in
+    event)
+      [[ ${1:-} =~ ^[A-Za-z0-9._:-]{1,128}$ && ${2:-} =~ ^[A-Za-z0-9_-]{1,30}$ && ${3:-} =~ ^[A-Za-z0-9._-]{1,80}$ ]]
+      name=carrier
+      command=$(jq -cn --rawfile js "$deploy_dir/submit-event.mjs" --args \
+        '["node","--input-type=module","-e",$js,"--"] + $ARGS.positional' "$@")
+      ;;
+    probe)
+      command=$(jq -cn --rawfile js "$deploy_dir/probe.mjs" '["node","--input-type=module","-e",$js]')
+      ;;
+    failure)
+      expected=1
+      command=$(jq -cn --arg js '
+        import { databaseAddress } from "./server/db/databaseAddress.js"
+        const url = new URL(process.env.DATABASE_URL)
+        url.searchParams.set("sslmode", "disable")
+        try { databaseAddress({ ...process.env, DATABASE_URL: url.href }, "DATABASE_URL") }
+        catch (error) { console.error(error.message); process.exitCode = 1 }
+      ' '["node","--input-type=module","-e",$js]')
+      ;;
+  esac
+  arn=$(aws ecs run-task --cluster "$cluster" --launch-type FARGATE --task-definition "$(cat "$state/$IMAGE_SHA/$name.arn")" \
+    --tags "key=Project,value=$lab" \
+    --network-configuration "$(network ApiGroup)" --count 1 --output json \
+    --overrides "$(jq -cn --arg name "$name" --argjson command "$command" '{containerOverrides:[{name:$name,command:$command}]}')" |
+    jq -er 'select(.failures | length == 0) | .tasks[0].taskArn')
+  aws ecs wait tasks-stopped --cluster "$cluster" --tasks "$arn"
+  termination=$(aws ecs describe-tasks --cluster "$cluster" --tasks "$arn" --output json |
+    jq -e '.tasks[0] | select(.lastStatus == "STOPPED") | {stopCode,stoppedReason,exitCode:.containers[0].exitCode}')
+  sed "s/$account/[account-id]/g" <<<"$termination"
+  local logs
+  for attempt in {1..12}; do
+    if logs=$(aws logs get-log-events --log-group-name "/ecs/$lab/$name" --log-stream-name "ecs/$name/${arn##*/}" --output json 2>/dev/null) &&
+      jq -e '.events | length > 0' <<<"$logs" >/dev/null; then
+      jq -r '.events[].message' <<<"$logs" | sed "s/$account/[account-id]/g"
+      echo "$action finished in $((SECONDS - started))s."
+      jq -e --argjson expected "$expected" '.exitCode == $expected' <<<"$termination" >/dev/null
+      return
+    fi
+    sleep 5
+  done
+  echo 'CloudWatch log stream did not deliver evidence before the deadline.' >&2
+  return 1
+}
+
+delete_stack() {
+  local rc=0 started=$SECONDS
+  require_owned_stack "$1" || rc=$?
+  if (( rc == 1 )); then return 0; fi
+  (( rc == 0 )) || return "$rc"
+  aws cloudformation delete-stack --stack-name "$1"
+  aws cloudformation wait stack-delete-complete --stack-name "$1"
+  echo "Stack $1 deleted in $((SECONDS - started))s."
+}
+
+destroy() {
+  local rc=0 cluster task_arn name result count stack
+  for stack in "$foundation_stack" "$events" "$runtime" "$services"; do check_stack_name "$stack"; done
+  require_owned_stack "$foundation_stack" || rc=$?
+  if (( rc == 0 )); then outputs "$foundation_stack" > "$state/cleanup.json"; fi
+  delete_stack "$services"
+  if (( rc == 0 )) && jq -e '.Cluster' "$state/cleanup.json" >/dev/null; then
+    cluster=$(out cleanup Cluster)
+    mapfile -t tasks < <(aws ecs list-tasks --cluster "$cluster" --output json | jq -r '.taskArns[]')
+    for task_arn in "${tasks[@]}"; do
+      aws ecs stop-task --cluster "$cluster" --task "$task_arn" >/dev/null
+    done
+    if (( ${#tasks[@]} )); then aws ecs wait tasks-stopped --cluster "$cluster" --tasks "${tasks[@]}"; fi
+    aws ecs list-tasks --cluster "$cluster" --output json | jq -e '.taskArns | length == 0'
+    aws ecs list-services --cluster "$cluster" --output json | jq -e '.serviceArns | length == 0'
+  fi
+  for name in api tracking carrier migration; do
+    result=$(aws ecs list-task-definitions --family-prefix "$lab-$name" --status ACTIVE --output json)
+    while read -r task_arn; do
+      aws ecs deregister-task-definition --task-definition "$task_arn" >/dev/null
+    done < <(jq -r --arg family "$lab-$name" '.taskDefinitionArns[] | select(contains("/" + $family + ":"))' <<<"$result")
+  done
+  rc=0
+  require_owned_stack "$events" || rc=$?
+  (( rc < 2 )) || return "$rc"
+  if (( rc == 0 )); then
+    result=$(outputs "$events")
+    if bucket=$(jq -er '.TrackingDocumentsBucketName' <<<"$result"); then
+      while :; do
+        result=$(aws s3api list-object-versions --bucket "$bucket" --max-keys 1000 --no-paginate --output json |
+          jq -c '{Objects: [((.Versions // []) + (.DeleteMarkers // []))[] | {Key,VersionId}],Quiet:true}')
+        count=$(jq '.Objects | length' <<<"$result")
+        (( count )) || break
+        printf '%s' "$result" | aws s3api delete-objects --bucket "$bucket" --delete file:///dev/stdin --output json |
+          jq -e '(.Errors // []) | length == 0' >/dev/null
+      done
+    fi
+  fi
+  delete_stack "$events"
+  delete_stack "$runtime"
+  delete_stack "$foundation_stack"
+  result=$(aws ssm describe-parameters --parameter-filters "Key=Path,Option=Recursive,Values=$prefix" --output json)
+  while read -r name; do
+    aws ssm delete-parameter --name "$name"
+  done < <(jq -r '.Parameters[].Name' <<<"$result")
+  aws ssm describe-parameters --parameter-filters "Key=Path,Option=Recursive,Values=$prefix" --output json |
+    jq -e '(.Parameters // []) | length == 0'
+  if [[ -s "$state/cleanup.json" ]] && jq -e '.LoadBalancer and .Database and .NatAddress and .NatGateway' "$state/cleanup.json" >/dev/null; then
+    assert_gone 'ALB' 'LoadBalancerNotFound' aws elbv2 describe-load-balancers --load-balancer-arns "$(out cleanup LoadBalancer)"
+    assert_gone 'RDS instance' 'DBInstanceNotFound' aws rds describe-db-instances --db-instance-identifier "$(out cleanup Database)"
+    assert_gone 'NAT public IPv4 allocation' 'InvalidAllocationID.NotFound' aws ec2 describe-addresses --allocation-ids "$(out cleanup NatAddress)"
+    aws ec2 describe-nat-gateways --filter "Name=nat-gateway-id,Values=$(out cleanup NatGateway)" --output json |
+      jq -e '.NatGateways | all(.[]; .State == "deleted")'
+    echo 'Verified NAT gateway deleted and the ALB, RDS instance, and NAT address absent.'
+  fi
+}
+
+assert_gone() {
+  local description=$1 expected=$2 result
+  shift 2
+  if result=$("$@" 2>&1) || [[ $result != *"$expected"* ]]; then
+    echo "Could not confirm deletion of $description." >&2
+    return 1
+  fi
+  echo "$description absent ($expected)."
+}
+
+case "$action" in
+  bootstrap) bootstrap ;;
+  preflight) preflight ;;
+  foundation) foundation ;;
+  release) release ;;
+  status) status ;;
+  probe|event|failure) one_off "${@:2}" ;;
+  destroy) destroy ;;
+  *) echo "$usage" >&2; exit 2 ;;
+esac
