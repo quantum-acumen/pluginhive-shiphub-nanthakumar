@@ -1,11 +1,18 @@
 AWSTemplateFormatVersion: '2010-09-09'
-Description: Private ShipHub Fargate network, service discovery, HTTPS ALB, and PostgreSQL for a disposable lab.
+Description: ShipHub Fargate network, HTTPS entry point, service discovery, and PostgreSQL for a disposable lab.
 
 Parameters:
   EnableHosting:
     Type: String
     Default: 'false'
     AllowedValues: ['false', 'true']
+  HostingMode:
+    Type: String
+    Default: cloudfront
+    AllowedValues: [cloudfront, alb]
+  CloudFrontOriginPrefixListId:
+    Type: String
+    Default: ''
   PublicHostname:
     Type: String
     Default: ''
@@ -24,8 +31,8 @@ Parameters:
     MinValue: 1
 
 Rules:
-  HostingInputs:
-    RuleCondition: !Equals [!Ref EnableHosting, 'true']
+  DirectAlbInputs:
+    RuleCondition: !And [!Equals [!Ref EnableHosting, 'true'], !Equals [!Ref HostingMode, alb]]
     Assertions:
       - Assert: !Not [!Equals [!Ref PublicHostname, '']]
         AssertDescription: Set the public hostname before enabling hosting.
@@ -33,9 +40,16 @@ Rules:
         AssertDescription: Set the ACM certificate ARN before enabling hosting.
       - Assert: !Not [!Equals [!Ref HostedZoneId, '']]
         AssertDescription: Set the public hosted zone ID before enabling hosting.
+  CloudFrontInputs:
+    RuleCondition: !And [!Equals [!Ref EnableHosting, 'true'], !Equals [!Ref HostingMode, cloudfront]]
+    Assertions:
+      - Assert: !Not [!Equals [!Ref CloudFrontOriginPrefixListId, '']]
+        AssertDescription: Set the AWS-managed CloudFront origin-facing prefix list ID.
 
 Conditions:
   CreateHosting: !Equals [!Ref EnableHosting, 'true']
+  CloudFrontHosting: !And [!Condition CreateHosting, !Equals [!Ref HostingMode, cloudfront]]
+  DirectAlbHosting: !And [!Condition CreateHosting, !Equals [!Ref HostingMode, alb]]
 
 Resources:
   AppRepository:
@@ -173,9 +187,12 @@ Resources:
     Condition: CreateHosting
     Properties:
       VpcId: !Ref Vpc
-      GroupDescription: Internet TLS to ShipHub ALB
+      GroupDescription: ShipHub ALB ingress from its configured entry point
       SecurityGroupIngress:
-        - {IpProtocol: tcp, FromPort: 443, ToPort: 443, CidrIp: 0.0.0.0/0}
+        - !If
+          - CloudFrontHosting
+          - {IpProtocol: tcp, FromPort: 80, ToPort: 80, SourcePrefixListId: !Ref CloudFrontOriginPrefixListId}
+          - {IpProtocol: tcp, FromPort: 443, ToPort: 443, CidrIp: 0.0.0.0/0}
       SecurityGroupEgress:
         - {IpProtocol: tcp, FromPort: 4000, ToPort: 4000, DestinationSecurityGroupId: !Ref ApiGroup}
   ApiGroup:
@@ -323,11 +340,11 @@ Resources:
   LoadBalancer:
     Type: AWS::ElasticLoadBalancingV2::LoadBalancer
     Condition: CreateHosting
-    DependsOn: [PublicAssociationA, PublicAssociationB, PublicDefaultRoute]
+    DependsOn: [PublicAssociationA, PublicAssociationB, PublicDefaultRoute, PrivateAssociationA, PrivateAssociationB]
     Properties:
-      Scheme: internet-facing
+      Scheme: !If [CloudFrontHosting, internal, internet-facing]
       Type: application
-      Subnets: [!Ref PublicA, !Ref PublicB]
+      Subnets: !If [CloudFrontHosting, [!Ref PrivateA, !Ref PrivateB], [!Ref PublicA, !Ref PublicB]]
       SecurityGroups: [!Ref LoadBalancerGroup]
   ApiTargets:
     Type: AWS::ElasticLoadBalancingV2::TargetGroup
@@ -345,7 +362,7 @@ Resources:
         - {Key: deregistration_delay.timeout_seconds, Value: '15'}
   HttpsListener:
     Type: AWS::ElasticLoadBalancingV2::Listener
-    Condition: CreateHosting
+    Condition: DirectAlbHosting
     Properties:
       LoadBalancerArn: !Ref LoadBalancer
       Port: 443
@@ -353,11 +370,19 @@ Resources:
       SslPolicy: ELBSecurityPolicy-TLS13-1-2-2021-06
       Certificates: [{CertificateArn: !Ref CertificateArn}]
       DefaultActions: [{Type: forward, TargetGroupArn: !Ref ApiTargets}]
+  CloudFrontListener:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Condition: CloudFrontHosting
+    Properties:
+      LoadBalancerArn: !Ref LoadBalancer
+      Port: 80
+      Protocol: HTTP
+      DefaultActions: [{Type: forward, TargetGroupArn: !Ref ApiTargets}]
   BlockInternal:
     Type: AWS::ElasticLoadBalancingV2::ListenerRule
     Condition: CreateHosting
     Properties:
-      ListenerArn: !Ref HttpsListener
+      ListenerArn: !If [CloudFrontHosting, !Ref CloudFrontListener, !Ref HttpsListener]
       Priority: 1
       Conditions:
         - Field: path-pattern
@@ -367,7 +392,7 @@ Resources:
           FixedResponseConfig: {StatusCode: '404', ContentType: text/plain}
   PublicDns:
     Type: AWS::Route53::RecordSet
-    Condition: CreateHosting
+    Condition: DirectAlbHosting
     Properties:
       HostedZoneId: !Ref HostedZoneId
       Name: !Ref PublicHostname
@@ -376,6 +401,35 @@ Resources:
         DNSName: !GetAtt LoadBalancer.DNSName
         HostedZoneId: !GetAtt LoadBalancer.CanonicalHostedZoneID
         EvaluateTargetHealth: false
+  CloudFrontOrigin:
+    Type: AWS::CloudFront::VpcOrigin
+    Condition: CloudFrontHosting
+    DependsOn: BlockInternal
+    Properties:
+      VpcOriginEndpointConfig:
+        Arn: !Ref LoadBalancer
+        Name: shiphub-day41-alb
+        HTTPPort: 80
+        HTTPSPort: 443
+        OriginProtocolPolicy: http-only
+  CloudFrontDistribution:
+    Type: AWS::CloudFront::Distribution
+    Condition: CloudFrontHosting
+    Properties:
+      DistributionConfig:
+        Enabled: true
+        Comment: ShipHub Day 41 lab
+        ViewerCertificate: {CloudFrontDefaultCertificate: true}
+        Origins:
+          - Id: ShipHubAlb
+            DomainName: !GetAtt LoadBalancer.DNSName
+            VpcOriginConfig: {VpcOriginId: !GetAtt CloudFrontOrigin.Id}
+        DefaultCacheBehavior:
+          TargetOriginId: ShipHubAlb
+          ViewerProtocolPolicy: redirect-to-https
+          AllowedMethods: [GET, HEAD, OPTIONS, PUT, POST, PATCH, DELETE]
+          CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad # CachingDisabled
+          OriginRequestPolicyId: b689b0a8-53d0-40ab-baf2-68738e2966ac # AllViewerExceptHostHeader
 
 Outputs:
   Vpc: {Condition: CreateHosting, Value: !Ref Vpc}
@@ -392,7 +446,12 @@ Outputs:
   CarrierDiscovery: {Condition: CreateHosting, Value: !GetAtt CarrierDiscovery.Arn}
   ApiTargets: {Condition: CreateHosting, Value: !Ref ApiTargets}
   LoadBalancer: {Condition: CreateHosting, Value: !Ref LoadBalancer}
+  PublicHostname:
+    Condition: CreateHosting
+    Value: !If [CloudFrontHosting, !GetAtt CloudFrontDistribution.DomainName, !Ref PublicHostname]
+  DistributionId: {Condition: CloudFrontHosting, Value: !Ref CloudFrontDistribution}
   NatGateway: {Condition: CreateHosting, Value: !Ref Nat}
   NatAddress: {Condition: CreateHosting, Value: !Ref NatAddress}
+  NatAllocationId: {Condition: CreateHosting, Value: !GetAtt NatAddress.AllocationId}
   Database: {Condition: CreateHosting, Value: !Ref Database}
   DatabaseEndpoint: {Condition: CreateHosting, Value: !GetAtt Database.Endpoint.Address}

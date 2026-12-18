@@ -4,11 +4,17 @@ import { join } from 'node:path'
 
 const services = ['api', 'tracking', 'carrier', 'migration']
 const prefix = 'shiphub-day41'
+const isolatedMongo = process.env.DAY41_TASK_MONGO_PARAMETER?.trim()
+if (isolatedMongo && !/^\/shiphub-day41\/prod\/isolated\/[a-z0-9-]+$/.test(isolatedMongo)) {
+  throw new Error('DAY41_TASK_MONGO_PARAMETER must name an isolated Day 41 SSM parameter.')
+}
 const readJson = async (file) => JSON.parse(await readFile(file, 'utf8'))
 const writeJson = (file, data) => writeFile(file, JSON.stringify(data, null, 2) + '\n')
 const labNames = (data) => JSON.parse(JSON.stringify(data)
   .replaceAll('/ecs/shiphub/', '/ecs/' + prefix + '/')
-  .replaceAll(':parameter/shiphub/prod/', ':parameter/' + prefix + '/prod/'))
+  .replaceAll(':parameter/shiphub/prod/', ':parameter/' + prefix + '/prod/')
+  .replace(/:parameter\/shiphub-day41\/prod\/(api|migration)\/mongodb-uri/g,
+    (original) => isolatedMongo ? ':parameter' + isolatedMongo : original))
 
 async function runtimeTemplate() {
   const source = await readJson(new URL('./iam-and-logs.cfn.json', import.meta.url))

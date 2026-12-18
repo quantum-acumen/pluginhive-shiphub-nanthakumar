@@ -11,11 +11,20 @@
 | Local Compose | API readiness reported PostgreSQL and MongoDB healthy. The frontend returned the ShipHub page, the carrier returned HTTP 200 for liveness, and PostgreSQL, MongoDB and Redis were healthy. The isolated smoke test had cloud queue calls disabled. |
 | Local PostgreSQL TLS | A first migration applied and a rerun reported it was already applied. Both application logins negotiated TLS 1.3 and refused a certificate hostname mismatch. The production configuration tests also reject plaintext and weak TLS modes. |
 | AWS bootstrap | `shiphup-web-application` reached `CREATE_COMPLETE` in 35 seconds in Sydney. Its two empty ECR repositories and ECS cluster are active. ECS reported zero services and zero running tasks. |
-| Live AWS deployment | Hosting is pending. The account had no issued ACM certificate or public hosted zone for the HTTPS endpoint and no matching ShipHub MongoDB SecureString in Sydney. |
-| AWS journey, metrics, injected failure and measured cost | Pending a live run. There are no task or target health records, CloudWatch baseline datapoints, failure logs or billable resource hours for this lab run. |
-| AWS teardown | Before bootstrap, the Day 41 CloudFormation and tagged resource inventories were empty. Teardown of the live lab is pending. The budget remains available for the live run. |
+| AWS runtime | `shiphup-web-application-runtime` reached `CREATE_COMPLETE`. CloudWatch has the four Day 41 groups with 14-day retention for the services and 30-day retention for migration. No task log streams have been written yet. |
+| AWS release images | ECR has both immutable `linux/amd64` images tagged `7e928f1458cc80cd039ceff4fa2e59b59304cd07`. The application and carrier builds and pushes took 26 seconds each. Release reuses these tags. |
+| AWS task definitions | Revision 2 of `shiphub-day41-api`, `shiphub-day41-carrier`, `shiphub-day41-tracking`, and `shiphub-day41-migration` is registered with `FARGATE` and `X86_64`. |
+| First AWS migration attempt | ECS reported `EssentialContainerExited` and exit code `1`. In CloudWatch `/ecs/shiphub-day41/migration`, the task logged `Migration failed (EACCES).` The published image gave `/app/certs` mode `0444`, which blocked the non-root user from opening the RDS CA bundle. The Dockerfile fix creates the directory with mode `0755` and keeps the certificate file at mode `0444`. |
+| Repaired release images | Built and verified both `linux/amd64` images in ECR at `cf5696d55fca252d041ac17ff53a132e5992201f`. Publishing and verification took 28 seconds. A local container loaded the RDS CA under its default non-root user with `sslmode=verify-full`. |
+| Second AWS migration attempt | ECS exited `1`, and CloudWatch stream `ecs/migration/12b46c0906294dde83251f11625c1053` reported `Migration failed (42501).` A read-only Fargate task negotiated RDS TLS 1.3 and found that `labadmin` could create roles and databases but lacked `SET` membership for `shiphub_orders`. The bootstrap now grants `SET` on the two lab roles where needed and revokes public database access as the corresponding owner. A local PostgreSQL 17 test passed with a non-superuser admin and verified idempotency and database ownership. The same Fargate diagnostic reached Atlas over TLS and found the `readWrite` grant did not match the URI database. |
+| Live PostgreSQL repair | A Fargate bootstrap repair task exited `0`. Both `shiphub_orders` and `shiphub_tracking` connected with TLS 1.3 and each application role owned its own database. The full migration still requires the Atlas role for `shiphub_day41`. |
+| Intentional TLS failure | `lab.sh failure` used an in-memory `sslmode=disable` override. After 55 seconds the Fargate task reported `EssentialContainerExited` and exit code `1`. CloudWatch `/ecs/shiphub-day41/migration` recorded `DATABASE_URL must use PostgreSQL TLS with certificate and hostname verification (sslmode=verify-full) in production.` This confirmed that production configuration rejects the disabled TLS mode before connecting. |
+| TLS recovery check | A fresh Fargate task used the unchanged SSM settings and established TLS 1.3 for both `DATABASE_URL` and `TRACKING_DATABASE_URL`. The read-only task exited `0` in 48 seconds. |
+| Live AWS deployment | The foundation, runtime, and events stacks exist. The RDS database is private and encrypted. The private ALB, NAT gateway, and CloudFront distribution are active. The CloudFront readiness path returned HTTP 503 with no registered ALB targets. Both tested internal paths returned HTTP 404. ECS had zero services. |
+| AWS journey, metrics and measured cost | Migration and diagnostic logs are available in CloudWatch. The application services, shipping journey, per-service metrics baseline, and measured cost are pending. The budget and estimated rate are documented below. |
+| AWS teardown | Pending. The ALB, RDS instance, NAT gateway, and public NAT IPv4 address are still allocated. The budget remains active. |
 
-The Day 41 lab reuses the Day 40 task definitions and tracking resources. It uses private Fargate networking across two availability zones, one NAT gateway, a public HTTPS ALB and one encrypted RDS PostgreSQL instance with separate order and tracking databases. The dedicated MongoDB database and ACM certificate are supplied by the operator. The lab uses the in-process rate cache and skips optional OpenSearch. API and Tracking Service Compose containers run in development mode against their local PostgreSQL instances. Production API, worker and migration require `sslmode=verify-full`. The image downloads the AWS RDS CA bundle during the build and the lab URLs select that bundle with `sslrootcert`. [Day 40 plan](../../../docs/day40.md) · [RDS PostgreSQL TLS](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/PostgreSQL.Concepts.General.SSL.html)
+The Day 41 lab reuses the Day 40 task definitions and tracking resources. It uses private Fargate networking across two availability zones, one NAT gateway and one encrypted RDS PostgreSQL instance with separate order and tracking databases. The default entry point is the AWS-assigned CloudFront HTTPS hostname with an internal ALB as the VPC origin. Viewer TLS terminates at CloudFront. CloudFront forwards HTTP to the private ALB, and the application health checks use `/health/ready`. The alternative `HOSTING_MODE=alb` serves HTTPS directly from a public ALB with a custom hostname, ACM certificate and Route 53 alias. The lab uses the in-process rate cache and skips optional OpenSearch. API and Tracking Service Compose containers run in development mode against their local PostgreSQL instances. Production API, worker and migration require `sslmode=verify-full`. The image downloads the AWS RDS CA bundle during the build and the lab URLs select that bundle with `sslrootcert`. [Day 40 plan](../../../docs/day40.md) · [CloudFront VPC origins](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/private-content-vpc-origins.html) · [RDS PostgreSQL TLS](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/PostgreSQL.Concepts.General.SSL.html)
 
 ## Deployment runbook
 
@@ -23,9 +32,9 @@ In CloudFormation, look for the foundation stack `shiphup-web-application` and t
 
 You can run `bash infra/aws/deploy/lab.sh bootstrap` after verifying the budget to create the initial foundation stack with two empty image repositories and an ECS cluster. This phase leaves hosting disabled. The `foundation` phase enables hosting on the same stack after the full preflight passes.
 
-Use a fresh lab hostname in a public Route 53 zone, an issued ACM certificate in the selected region that covers that hostname, and a dedicated MongoDB `SecureString` with TLS enabled and valid certificate verification. Use a MongoDB deployment reachable over the lab NAT and add the lab's NAT IP to its access list if needed. Remove that access rule when the lab ends. Obtain the budget recipient and application admin email before starting. Use the same region, profile and state directory through teardown. The state directory holds release metadata and task definitions with SSM references. Keep it outside the repository.
+Use a dedicated MongoDB `SecureString` with TLS enabled and valid certificate verification. Use a MongoDB deployment reachable over the lab NAT and add the lab's NAT IP to its access list if needed. Remove that access rule when the lab ends. Obtain the budget recipient and application admin email before starting. Use the same region, profile and state directory through teardown. The state directory holds release metadata and task definitions with SSM references. Keep it outside the repository.
 
-1. Run the CI checks from [the CI workflow](../../../.github/workflows/ci.yml) locally, including the isolated PostgreSQL and MongoDB integrations. Start with a clean checkout of the tested commit. The release builds each missing image from `git archive` with `linux/amd64`. ECR rejects tag overwrites.
+1. Run the CI checks from [the CI workflow](../../../.github/workflows/ci.yml) locally, including the isolated PostgreSQL and MongoDB integrations. Check out the tested commit and keep the application image inputs clean. The release builds each missing image from `git archive` with `linux/amd64`. ECR rejects tag overwrites.
 
 2. Create and verify the budget before provisioning. The budget applies to account-wide monthly cost.
 
@@ -35,17 +44,17 @@ Use a fresh lab hostname in a public Route 53 zone, an issued ACM certificate in
    time bash infra/aws/deploy/budget.sh create
    ```
 
-3. Set `PUBLIC_HOSTNAME`, `ACM_CERTIFICATE_ARN`, `HOSTED_ZONE_ID`, `MONGO_PARAMETER_NAME` and `ADMIN_EMAIL`. These are references and configuration. The lab generates credentials in Parameter Store. Record the UTC start of the billable window and time each phase. If a phase fails, capture the applicable CloudFormation or ECS event and run teardown the same day.
+3. Set `MONGO_PARAMETER_NAME` and `ADMIN_EMAIL`. CloudFront assigns the public hostname and supplies the viewer certificate in the default mode. For `HOSTING_MODE=alb`, also set `PUBLIC_HOSTNAME`, `ACM_CERTIFICATE_ARN`, and `HOSTED_ZONE_ID`. The lab generates credentials in Parameter Store. Record the UTC start of the billable window and time each phase. If a phase fails, capture the applicable CloudFormation or ECS event and run teardown the same day.
 
    ```bash
-   export IMAGE_SHA="$(git rev-parse HEAD)"
+   export HOSTING_MODE=cloudfront IMAGE_SHA="$(git rev-parse HEAD)"
    bash infra/aws/deploy/lab.sh preflight
    export START_TIME="$(date -u +%FT%TZ)"
    time bash infra/aws/deploy/lab.sh foundation
    time bash infra/aws/deploy/lab.sh release
    ```
 
-   Preflight checks AWS and the checkout without provisioning. Foundation repeats these checks before creating resources and prints the address used for MongoDB egress. Allow it at the provider before running the release if the provider restricts source IPs. Release reruns the offline plan checks, registers the four definitions, waits for the one-off migration to stop, and requires exit code 0 before applying the services stack. A recorded successful migration is reused for the SHA. ECS circuit breaker and rollback are enabled on all three services.
+   Preflight checks AWS and the checkout without provisioning. Foundation repeats these checks before creating resources and prints the address used for MongoDB egress. You can also find it under the foundation stack's `NatAddress` output. Allow that IP as a `/32` at the provider before running the release if the provider restricts source IPs. Release reruns the offline plan checks, registers the four definitions, waits for the one-off migration to stop, and requires exit code 0 before applying the services stack. A recorded successful migration is reused for the SHA. ECS circuit breaker and rollback are enabled on all three services.
 
 4. Capture rollout, target health, public readiness and private readiness. The public check requires a 404 for the internal callback and document paths. The in-VPC probe records the worker's PostgreSQL and SQS readiness and shows the negotiated TLS version for each PostgreSQL connection.
 
@@ -57,7 +66,9 @@ Use a fresh lab hostname in a public Route 53 zone, an issued ACM certificate in
 5. Run the journey over HTTPS and use a private ECS task to submit the carrier event. Reuse the same ID for the order, label, carrier webhook, API callback and worker. The final check reads the label document through the API and verifies the shipment reached `PickedUp`.
 
    ```bash
-   export SHIPHUB_ORIGIN="https://$PUBLIC_HOSTNAME"
+   export SHIPHUB_ORIGIN="https://$(aws cloudformation describe-stacks \
+     --stack-name shiphup-web-application \
+     --query 'Stacks[0].Outputs[?OutputKey==`PublicHostname`].OutputValue | [0]' --output text)"
    journey="$(node infra/aws/deploy/journey.mjs order)"
    correlation="$(jq -er .correlationId <<<"$journey")"
    order="$(jq -er .orderId <<<"$journey")"
@@ -78,7 +89,7 @@ Use a fresh lab hostname in a public Route 53 zone, an issued ACM certificate in
    time bash infra/aws/deploy/lab.sh status
    ```
 
-7. Save redacted evidence and tear down the same day. Keep the budget. Teardown deletes ECS services, any remaining lab tasks, the logs, the bucket and all its versions, the queues, image repositories, the database and network. It also removes the lab SSM parameters. The inventory verifies the ECS cluster is empty before deletion and checks the exact ALB, RDS instance, NAT and public IPv4 allocation afterward. A deleted ALB releases its AWS-managed public addresses. Keep the account ID, presigned URLs, auth tokens, credentials and database addresses containing credentials out of PR evidence.
+7. Save redacted evidence and tear down the same day. Keep the budget. Teardown deletes ECS services, any remaining lab tasks, the logs, the bucket and all its versions, the queues, image repositories, the database and network. It also removes the lab SSM parameters. The inventory verifies the ECS cluster is empty before deletion and checks the exact CloudFront distribution, when present, ALB, RDS instance, NAT and public IPv4 allocation afterward. Keep the account ID, presigned URLs, auth tokens, credentials and database addresses containing credentials out of PR evidence.
 
    ```bash
    time bash infra/aws/deploy/lab.sh destroy
@@ -89,7 +100,7 @@ Use a fresh lab hostname in a public Route 53 zone, an issued ACM certificate in
 
 ## Sydney cost worksheet
 
-USD public on-demand rates checked against the AWS Price List for `ap-southeast-2`. This assumes one task per ECS service, one small Single-AZ PostgreSQL instance, twenty GiB of storage, two public ALB IPv4 addresses, one NAT public IPv4 address and 0.25 ALB LCU.
+USD public on-demand rates checked against the AWS Price List for `ap-southeast-2`. This worksheet assumes one task per ECS service, one small Single-AZ PostgreSQL instance, twenty GiB of storage, one NAT public IPv4 address and 0.25 ALB LCU. The default CloudFront mode uses a private ALB.
 
 | Resource | Calculation | USD per hour |
 | --- | --- | ---: |
@@ -98,7 +109,7 @@ USD public on-demand rates checked against the AWS Price List for `ap-southeast-
 | RDS PostgreSQL `db.t4g.micro` | 1 × 0.025 | 0.02500 |
 | RDS gp3 storage | 20 GiB × 0.138 USD per GiB-month ÷ 730 h | 0.00378 |
 | NAT gateway | 1 × 0.059 | 0.05900 |
-| Public IPv4 addresses | 3 × 0.005 | 0.01500 |
-| **Estimated steady-state total** | | **0.18918** |
+| NAT public IPv4 address | 1 × 0.005 | 0.00500 |
+| **Estimated steady-state total before CloudFront usage** | | **0.17918** |
 
-A five-minute migration at 0.25 vCPU and 0.5 GB adds about $0.00123. Other one-offs and overlapping tasks add Fargate usage. Data transfer, NAT traffic processing, S3, SQS, ECR storage, CloudWatch and the separate MongoDB provider can add charges. For the measured rate, record the real interval from first billable provisioning to final deletion and divide definitively attributed unblended charges by elapsed hours after the billing data posts. Keep estimates based on observed usage and published rates separate from that billed result. [Fargate pricing](https://aws.amazon.com/fargate/pricing/) · [ELB pricing](https://aws.amazon.com/elasticloadbalancing/pricing/) · [RDS pricing](https://aws.amazon.com/rds/postgresql/pricing/) · [VPC pricing](https://aws.amazon.com/vpc/pricing/)
+A five-minute migration at 0.25 vCPU and 0.5 GB adds about $0.00123. Other one-offs and overlapping tasks add Fargate usage. Direct ALB mode adds about $0.010/hour for two public ALB addresses. CloudFront requests or data transfer, NAT traffic processing, S3, SQS, ECR storage, CloudWatch and the separate MongoDB provider can add charges. For the measured rate, record the real interval from first billable provisioning to final deletion and divide definitively attributed unblended charges by elapsed hours after the billing data posts. Keep estimates based on observed usage and published rates separate from that billed result. [CloudFront pricing](https://aws.amazon.com/cloudfront/pricing/) · [Fargate pricing](https://aws.amazon.com/fargate/pricing/) · [ELB pricing](https://aws.amazon.com/elasticloadbalancing/pricing/) · [RDS pricing](https://aws.amazon.com/rds/postgresql/pricing/) · [VPC pricing](https://aws.amazon.com/vpc/pricing/)

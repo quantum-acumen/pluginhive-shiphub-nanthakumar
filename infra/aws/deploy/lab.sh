@@ -19,6 +19,7 @@ runtime="$foundation_stack-runtime"
 services="$foundation_stack-services"
 bucket="$lab-$account-$AWS_REGION"
 prefix="/$lab/prod"
+hosting_mode=${HOSTING_MODE:-cloudfront}
 target_names=("$lab-api" "$lab-tracking" "$lab-carrier")
 
 deploy_stack() {
@@ -58,12 +59,13 @@ check_stack_name() {
 
 get_parameter() { aws ssm get-parameter --name "$1" --with-decryption --query Parameter.Value --output text; }
 
-put_parameter() {
-  local name=$1 value
-  value=$(cat)
-  printf '%s' "$value" | jq -Rs --arg name "$name" '{Name:$name,Value:.,Type:"SecureString",Overwrite:true}' |
-    aws ssm put-parameter --cli-input-json file:///dev/stdin --query Version --output text
-}
+put_parameter() (
+  local name=$1 input
+  input=$(mktemp)
+  trap 'rm -f "$input"' EXIT
+  jq -Rs --arg name "$name" '{Name:$name,Value:.,Type:"SecureString",Overwrite:true}' > "$input"
+  aws ssm put-parameter --cli-input-json "file://$input" --query Version --output text
+)
 
 ensure_random() {
   local name="$prefix/$1" result
@@ -105,37 +107,58 @@ check_release_inputs() {
     echo 'Set ADMIN_EMAIL to the ShipHub administrator email.' >&2
     rc=1
   fi
-  if [[ ! ${IMAGE_SHA:-} =~ ^[a-f0-9]{40}$ || $(git rev-parse HEAD) != "$IMAGE_SHA" || -n $(git status --porcelain) ]]; then
-    echo 'Check out the clean, tested Day 41 commit and set IMAGE_SHA to its full SHA.' >&2
+  if [[ ! ${IMAGE_SHA:-} =~ ^[a-f0-9]{40}$ || $(git rev-parse HEAD) != "$IMAGE_SHA" ]] ||
+    [[ -n $(git status --porcelain -- Dockerfile .dockerignore package.json package-lock.json client server tracking-service carrier-mock observability) ]]; then
+    echo 'Set IMAGE_SHA to the tested commit at HEAD and keep the application image inputs clean.' >&2
     rc=1
   fi
   return "$rc"
 }
 
+cloudfront_prefix_list() {
+  aws ec2 describe-managed-prefix-lists --filters Name=prefix-list-name,Values=com.amazonaws.global.cloudfront.origin-facing \
+    --query 'PrefixLists[0].PrefixListId' --output text
+}
+
 preflight() {
   check
   local rc=0 setting stack
+  local required=(MONGO_PARAMETER_NAME)
+  case "$hosting_mode" in
+    cloudfront) ;;
+    alb) required+=(PUBLIC_HOSTNAME ACM_CERTIFICATE_ARN HOSTED_ZONE_ID) ;;
+    *) echo 'Set HOSTING_MODE to cloudfront or alb.' >&2; return 1 ;;
+  esac
   check_release_inputs || rc=1
-  for setting in PUBLIC_HOSTNAME ACM_CERTIFICATE_ARN HOSTED_ZONE_ID MONGO_PARAMETER_NAME; do
+  for setting in "${required[@]}"; do
     if [[ -z ${!setting:-} ]]; then
       echo "Set $setting before provisioning." >&2
       rc=1
     fi
   done
   (( rc == 0 )) || return "$rc"
-  if [[ ! $PUBLIC_HOSTNAME =~ ^[A-Za-z0-9][A-Za-z0-9.-]+[A-Za-z0-9]$ || $MONGO_PARAMETER_NAME != /* || $MONGO_PARAMETER_NAME == "$prefix/"* ]]; then
-    echo 'Use a public DNS hostname and an absolute MongoDB SSM parameter name outside the lab namespace.' >&2
+  if [[ $MONGO_PARAMETER_NAME != /* || $MONGO_PARAMETER_NAME == "$prefix/"* ]]; then
+    echo 'Use an absolute MongoDB SSM parameter name outside the lab namespace.' >&2
     return 1
   fi
-  aws acm describe-certificate --certificate-arn "$ACM_CERTIFICATE_ARN" --output json |
-    jq -e --arg domain "$PUBLIC_HOSTNAME" '
-      .Certificate | .Status == "ISSUED" and any(.SubjectAlternativeNames[];
-        . == $domain or . == ("*." + ($domain | split(".")[1:] | join("."))))' >/dev/null ||
-    { echo 'Choose an issued ACM certificate in the deployment region that covers PUBLIC_HOSTNAME.' >&2; return 1; }
-  aws route53 get-hosted-zone --id "$HOSTED_ZONE_ID" --output json |
-    jq -e --arg domain "$PUBLIC_HOSTNAME." '.HostedZone | (.Config.PrivateZone | not)
-      and (.Name == $domain or (.Name as $zone | $domain | endswith("." + $zone)))' >/dev/null ||
-    { echo 'Choose a public Route 53 hosted zone that contains PUBLIC_HOSTNAME.' >&2; return 1; }
+  if [[ $hosting_mode == alb ]]; then
+    [[ $PUBLIC_HOSTNAME =~ ^[A-Za-z0-9][A-Za-z0-9.-]+[A-Za-z0-9]$ ]] ||
+      { echo 'Set PUBLIC_HOSTNAME to a public DNS hostname.' >&2; return 1; }
+    aws acm describe-certificate --certificate-arn "$ACM_CERTIFICATE_ARN" --output json |
+      jq -e --arg domain "$PUBLIC_HOSTNAME" '
+        .Certificate | .Status == "ISSUED" and any(.SubjectAlternativeNames[];
+          . == $domain or . == ("*." + ($domain | split(".")[1:] | join("."))))' >/dev/null ||
+      { echo 'Choose an issued ACM certificate in the deployment region that covers PUBLIC_HOSTNAME.' >&2; return 1; }
+    aws route53 get-hosted-zone --id "$HOSTED_ZONE_ID" --output json |
+      jq -e --arg domain "$PUBLIC_HOSTNAME." '.HostedZone | (.Config.PrivateZone | not)
+        and (.Name == $domain or (.Name as $zone | $domain | endswith("." + $zone)))' >/dev/null ||
+      { echo 'Choose a public Route 53 hosted zone that contains PUBLIC_HOSTNAME.' >&2; return 1; }
+  else
+    local prefix_list
+    prefix_list=$(cloudfront_prefix_list)
+    [[ $prefix_list =~ ^pl-[a-f0-9]+$ ]] ||
+      { echo 'The AWS-managed CloudFront origin-facing prefix list is unavailable in this region.' >&2; return 1; }
+  fi
   for stack in "$foundation_stack" "$events" "$runtime" "$services"; do check_stack_name "$stack"; done
   [[ $(aws ssm get-parameter --name "$MONGO_PARAMETER_NAME" --query Parameter.Type --output text) == SecureString ]] ||
     { echo 'MONGO_PARAMETER_NAME must point to a SecureString in the deployment region.' >&2; return 1; }
@@ -150,17 +173,25 @@ foundation() {
   [[ ! ${mongo,,} =~ $tls_off ]] &&
     [[ $mongo == mongodb+srv://* || ( $mongo == mongodb://* && $mongo =~ [\?\&](tls|ssl)=true([\&]|$) ) ]] ||
     { echo 'The MongoDB SecureString must use a TLS-enabled MongoDB URI.' >&2; return 1; }
+  local -a hosting_parameters
+  if [[ $hosting_mode == cloudfront ]]; then
+    local prefix_list
+    prefix_list=$(cloudfront_prefix_list)
+    hosting_parameters=(CloudFrontOriginPrefixListId="$prefix_list")
+  else
+    hosting_parameters=(PublicHostname="$PUBLIC_HOSTNAME" CertificateArn="$ACM_CERTIFICATE_ARN" HostedZoneId="$HOSTED_ZONE_ID")
+  fi
   version=$(ensure_random database/admin-password)
-  deploy_stack "$foundation_stack" "$deploy_dir/foundation.yml" --parameter-overrides EnableHosting=true PublicHostname="$PUBLIC_HOSTNAME" \
-    CertificateArn="$ACM_CERTIFICATE_ARN" HostedZoneId="$HOSTED_ZONE_ID" DatabasePasswordVersion="$version"
+  deploy_stack "$foundation_stack" "$deploy_dir/foundation.yml" --parameter-overrides EnableHosting=true HostingMode="$hosting_mode" \
+    DatabasePasswordVersion="$version" "${hosting_parameters[@]}"
   outputs "$foundation_stack" > "$state/foundation.json"
-  printf '%s\n' "$PUBLIC_HOSTNAME" > "$state/hostname"
+  local public_hostname
+  public_hostname=$(out foundation PublicHostname)
+  printf '%s\n' "$public_hostname" > "$state/hostname"
+  echo "Public endpoint: https://$public_hostname"
   deploy_stack "$events" infra/aws/tracking-events.yml --parameter-overrides DocumentsBucketName="$bucket"
   outputs "$events" > "$state/events.json"
-  node "$deploy_dir/prepare.mjs" runtime "$state/runtime-template.json"
-  deploy_stack "$runtime" "$state/runtime-template.json" --parameter-overrides \
-    AppRepository="$(out foundation AppRepository)" CarrierRepository="$(out foundation CarrierRepository)"
-  outputs "$runtime" > "$state/runtime.json"
+  deploy_runtime
 
   for name in api/jwt-secret api/admin-password api/user-admin-api-key shared/internal-event-secret \
     shared/carrier-mock-api-key shared/carrier-webhook-secret database/orders-password database/tracking-password; do
@@ -180,20 +211,33 @@ foundation() {
   for name in api/mongodb-uri migration/mongodb-uri; do
     printf '%s' "$mongo" | put_parameter "$prefix/$name" >/dev/null
   done
-  echo 'Use this NAT egress IP if the dedicated MongoDB provider requires an allowlist entry.'
-  aws ec2 describe-addresses --allocation-ids "$(out foundation NatAddress)" --query 'Addresses[0].PublicIp' --output text
+  local nat_ip
+  nat_ip=$(out foundation NatAddress)
+  printf 'NAT egress IP for the MongoDB allowlist: %s/32\n' "$nat_ip"
+}
+
+deploy_runtime() {
+  node "$deploy_dir/prepare.mjs" runtime "$state/runtime-template.json"
+  deploy_stack "$runtime" "$state/runtime-template.json" --parameter-overrides \
+    AppRepository="$(out foundation AppRepository)" CarrierRepository="$(out foundation CarrierRepository)"
+  outputs "$runtime" > "$state/runtime.json"
 }
 
 network() {
-  jq -cn --arg ids "$(out foundation PrivateSubnets)" --arg sg "$(out foundation "$1")" \
+  local subnets security_group
+  subnets=$(out foundation PrivateSubnets) || return
+  security_group=$(out foundation "$1") || return
+  jq -cn --arg ids "$subnets" --arg sg "$security_group" \
     '{awsvpcConfiguration:{subnets:($ids | split(",")),securityGroups:[$sg],assignPublicIp:"DISABLED"}}'
 }
 
 settings() {
-  jq -cns --arg account "$account" --arg region "$AWS_REGION" --arg prefix "$lab" \
-    --arg origin "https://$(cat "$state/hostname")" --arg email "$ADMIN_EMAIL" \
-    --arg net "$(network MigrationGroup)" '
-    . as [$f,$e,$r] | $prefix + ".internal" as $dns | {
+  local hostname migration_network
+  hostname=$(cat "$state/hostname") || return
+  migration_network=$(network MigrationGroup) || return
+  jq -cs --arg account "$account" --arg region "$AWS_REGION" --arg prefix "$lab" \
+    --arg origin "https://$hostname" --arg email "$ADMIN_EMAIL" --arg net "$migration_network" '
+    . as [$f,$e,$r] | ($prefix + ".internal") as $dns | {
       AWS_REGION:$region,AWS_ACCOUNT_ID:$account,APP_REPOSITORY:$f.AppRepository,CARRIER_REPOSITORY:$f.CarrierRepository,
       ECS_CLUSTER:$f.Cluster,API_SERVICE:($prefix + "-api"),TRACKING_SERVICE:($prefix + "-tracking"),
       CARRIER_SERVICE:($prefix + "-carrier"),MIGRATION_NETWORK_CONFIGURATION:$net,CLIENT_ORIGIN:$origin,ADMIN_EMAIL:$email,
@@ -209,22 +253,25 @@ settings() {
     }' "$state/foundation.json" "$state/events.json" "$state/runtime.json"
 }
 
-release() {
-  check
-  check_release_inputs
-  if [[ ! -s "$state/foundation.json" || ! -s "$state/events.json" || ! -s "$state/runtime.json" || ! -s "$state/hostname" ]]; then
-    echo 'Run the foundation phase successfully in this account and region before release.' >&2
-    return 1
+push_image() (
+  local registry=$1 image=$2 config source_config context
+  source_config=${DOCKER_CONFIG:-"$HOME/.docker"}
+  [[ $source_config == /* ]] || source_config="$PWD/$source_config"
+  context=$(docker context show)
+  config=$(mktemp -d)
+  trap 'rm -rf "$config"' EXIT
+  if [[ -d "$source_config/contexts" ]]; then
+    ln -s "$source_config/contexts" "$config/contexts"
   fi
+  aws ecr get-authorization-token --query 'authorizationData[0].authorizationToken' --output text |
+    jq -eR --arg registry "$registry" --arg context "$context" '
+      select(length > 0 and . != "None") | {auths:{($registry):{auth:.}},currentContext:$context}
+    ' > "$config/config.json"
+  docker --config "$config" push "$image"
+)
 
-  local dir="$state/$IMAGE_SHA" registry="$account.dkr.ecr.$AWS_REGION.amazonaws.com"
-  local name repo image lookup cluster task_arn termination attempt=1 started=$SECONDS
-  cluster=$(out foundation Cluster)
-  mkdir -p "$dir"
-  DEPLOY_SETTINGS="$(settings)" node infra/aws/deploy/plan.mjs render "$dir"
-  node "$deploy_dir/prepare.mjs" tasks "$dir"
-
-  aws ecr get-login-password | docker login --username AWS --password-stdin "$registry" >/dev/null
+publish_images() {
+  local registry=$1 name repo image lookup
   for name in App Carrier; do
     repo=$(out foundation "${name}Repository")
     image="$registry/$repo:$IMAGE_SHA"
@@ -235,10 +282,38 @@ release() {
       else
         git archive "$IMAGE_SHA:carrier-mock" | docker build --platform linux/amd64 --tag "$image" -
       fi
-      docker push "$image"
+      push_image "$registry" "$image"
     fi
     echo "$name image ready at commit $IMAGE_SHA."
   done
+}
+
+release() {
+  check
+  check_release_inputs
+  if [[ ! -s "$state/foundation.json" || ! -s "$state/events.json" || ! -s "$state/runtime.json" || ! -s "$state/hostname" ]]; then
+    echo 'Run the foundation phase successfully in this account and region before release.' >&2
+    return 1
+  fi
+  if [[ -n ${DAY41_TASK_MONGO_PARAMETER:-} ]]; then
+    [[ $(aws ssm get-parameter --name "$DAY41_TASK_MONGO_PARAMETER" --query Parameter.Type --output text) == SecureString ]] ||
+      { echo 'The isolated Day 41 MongoDB parameter must be a SecureString.' >&2; return 1; }
+    check_stack_name "$runtime"
+    deploy_runtime
+  fi
+
+  local dir="$state/$IMAGE_SHA" registry="$account.dkr.ecr.$AWS_REGION.amazonaws.com"
+  local name cluster task_arn termination deploy_settings attempt=1 started=$SECONDS
+  cluster=$(out foundation Cluster)
+  mkdir -p "$dir"
+  if ! deploy_settings=$(settings); then
+    echo 'Could not build ECS deployment settings from the foundation, events, and runtime outputs.' >&2
+    return 1
+  fi
+  DEPLOY_SETTINGS="$deploy_settings" node "$deploy_dir/plan.mjs" render "$dir"
+  node "$deploy_dir/prepare.mjs" tasks "$dir"
+
+  publish_images "$registry"
   echo "Images finished in $((SECONDS - started))s."
   for name in api tracking carrier migration; do
     if [[ ! -s "$dir/$name.arn" ]]; then
@@ -265,7 +340,7 @@ release() {
     sed "s/$account/[account-id]/g" <<<"$termination"
     if ! jq -e '.exitCode == 0' <<<"$termination" >/dev/null; then
       date -u +%FT%TZ > "$dir/migration-$attempt.failed"
-      echo 'Migration failed. Inspect the migration log before retrying the release.' >&2
+      echo "Migration failed. Inspect /ecs/$lab/migration, stream ecs/migration/${task_arn##*/}." >&2
       return 1
     fi
     date -u +%FT%TZ > "$dir/migration.passed"
@@ -306,8 +381,13 @@ status() {
   (( rc == 0 )) || return "$rc"
   cluster=$(jq -er '.Cluster' <<<"$foundation_outputs")
   target=$(jq -er '.ApiTargets' <<<"$foundation_outputs")
-  origin="https://$(aws cloudformation describe-stacks --stack-name "$foundation_stack" \
-    --query "Stacks[0].Parameters[?ParameterKey=='PublicHostname'].ParameterValue | [0]" --output text)"
+  local public_hostname
+  public_hostname=$(jq -r '.PublicHostname // empty' <<<"$foundation_outputs")
+  if [[ -z $public_hostname ]]; then
+    public_hostname=$(aws cloudformation describe-stacks --stack-name "$foundation_stack" \
+      --query "Stacks[0].Parameters[?ParameterKey=='PublicHostname'].ParameterValue | [0]" --output text)
+  fi
+  origin="https://$public_hostname"
   aws ecs wait services-stable --cluster "$cluster" --services "${target_names[@]}"
   aws ecs describe-services --cluster "$cluster" --services "${target_names[@]}" --output json |
     jq -e '.services | select(length == 3 and all(.[]; .desiredCount == 1 and .runningCount == 1 and .pendingCount == 0
@@ -433,10 +513,18 @@ destroy() {
   done < <(jq -r '.Parameters[].Name' <<<"$result")
   aws ssm describe-parameters --parameter-filters "Key=Path,Option=Recursive,Values=$prefix" --output json |
     jq -e '(.Parameters // []) | length == 0'
+  if [[ -s "$state/cleanup.json" ]] && jq -e '.DistributionId' "$state/cleanup.json" >/dev/null; then
+    assert_gone 'CloudFront distribution' 'NoSuchDistribution' aws cloudfront get-distribution --id "$(out cleanup DistributionId)"
+  fi
   if [[ -s "$state/cleanup.json" ]] && jq -e '.LoadBalancer and .Database and .NatAddress and .NatGateway' "$state/cleanup.json" >/dev/null; then
     assert_gone 'ALB' 'LoadBalancerNotFound' aws elbv2 describe-load-balancers --load-balancer-arns "$(out cleanup LoadBalancer)"
     assert_gone 'RDS instance' 'DBInstanceNotFound' aws rds describe-db-instances --db-instance-identifier "$(out cleanup Database)"
-    assert_gone 'NAT public IPv4 allocation' 'InvalidAllocationID.NotFound' aws ec2 describe-addresses --allocation-ids "$(out cleanup NatAddress)"
+    if jq -e '.NatAllocationId' "$state/cleanup.json" >/dev/null; then
+      assert_gone 'NAT public IPv4 allocation' 'InvalidAllocationID.NotFound' aws ec2 describe-addresses --allocation-ids "$(out cleanup NatAllocationId)"
+    else
+      aws ec2 describe-addresses --filters "Name=public-ip,Values=$(out cleanup NatAddress)" --output json |
+        jq -e '.Addresses | length == 0' >/dev/null
+    fi
     aws ec2 describe-nat-gateways --filter "Name=nat-gateway-id,Values=$(out cleanup NatGateway)" --output json |
       jq -e '.NatGateways | all(.[]; .State == "deleted")'
     echo 'Verified NAT gateway deleted and the ALB, RDS instance, and NAT address absent.'
