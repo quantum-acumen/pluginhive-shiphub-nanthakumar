@@ -70,12 +70,22 @@ async function bootstrapPostgres(env, applicationUrls) {
         if (!existingRole.rowCount) {
           await client.query('SELECT pg_temp.shiphub_create_login($1, $2)', [username, decodeURIComponent(password)])
         }
+        // PostgreSQL 16+ grants the role creator ADMIN but may omit SET.
+        const membership = await client.query("SELECT pg_has_role(current_user, $1::name, 'SET') AS can_set", [username])
+        if (!membership.rows[0].can_set) {
+          await client.query(`GRANT "${username}" TO CURRENT_USER WITH SET TRUE`)
+        }
         const existingDb = await client.query('SELECT 1 FROM pg_database WHERE datname = $1', [username])
         if (!existingDb.rowCount) {
           const database = await client.query("SELECT format('CREATE DATABASE %1$I OWNER %1$I', $1::text) AS sql", [username])
           await client.query(database.rows[0].sql)
         }
-        await client.query(`REVOKE CONNECT ON DATABASE "${username}" FROM PUBLIC`)
+        await client.query(`SET ROLE "${username}"`)
+        try {
+          await client.query(`REVOKE CONNECT ON DATABASE "${username}" FROM PUBLIC`)
+        } finally {
+          await client.query('RESET ROLE')
+        }
       }
     } finally {
       client.release(true)
