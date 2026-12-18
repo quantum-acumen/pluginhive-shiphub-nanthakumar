@@ -76,7 +76,6 @@ function orderIdFromHash(): string | null {
 }
 
 const liveConnectionWaitMs = 500
-const searchDebounceMs = 150
 const shipmentRefreshDebounceMs = 120
 const shipmentRefreshMaxWaitMs = 400
 const dashboardPollMs = 3000
@@ -130,13 +129,12 @@ export default function SellerDashboard() {
   const [orderStatusFilter, setOrderStatusFilter] = useState<OrderStatus>()
   const filtered = Boolean(orderSearch || orderStatusFilter)
   const [form, setForm] = useState<CreateOrderInput>(emptyOrderForm)
-  const searchTimer = useRef<number | undefined>(undefined)
   const pendingCreatedOrders = useRef(new Map<string, ShippingOrder>())
   const submissionKey = useRef<string | null>(null)
   const activeSellers = useMemo(() => sellers.filter((seller) => seller.isActive === true), [sellers])
 
   const refreshLiveOrders = useEffectEvent((changedOrderIds?: ReadonlySet<string>) => {
-    setOrdersReload((value) => value + 1)
+    if (!orderSearch) setOrdersReload((value) => value + 1)
     if (selectedId && (!changedOrderIds || changedOrderIds.has(selectedId))) {
       setDetailReload((value) => value + 1)
     }
@@ -182,8 +180,6 @@ export default function SellerDashboard() {
     window.addEventListener('hashchange', syncRoute)
     return () => window.removeEventListener('hashchange', syncRoute)
   }, [])
-
-  useEffect(() => () => window.clearTimeout(searchTimer.current), [])
 
   useEffect(() => {
     if (!orderReadsReady) return
@@ -231,7 +227,7 @@ export default function SellerDashboard() {
   }, [orderSearch, orderStatusFilter, filtered, isAdmin, orderReadsReady, ordersReload, page])
 
   useEffect(() => {
-    if (isAdmin || activeSection !== 'orders' || selectedId) return
+    if (isAdmin || activeSection !== 'orders' || selectedId || orderSearch) return
     const refresh = () => {
       if (document.visibilityState === 'visible') setOrdersReload((value) => value + 1)
     }
@@ -241,7 +237,7 @@ export default function SellerDashboard() {
       window.clearInterval(id)
       document.removeEventListener('visibilitychange', refresh)
     }
-  }, [activeSection, isAdmin, selectedId])
+  }, [activeSection, isAdmin, selectedId, orderSearch])
 
   useEffect(() => {
     if (!orderReadsReady || !selectedId) return
@@ -437,23 +433,13 @@ export default function SellerDashboard() {
   }
 
   function applySearch(text: string) {
-    window.clearTimeout(searchTimer.current)
     const query = text.trim()
-    if (query === orderSearch && page === 1) return
+    if (!query && !orderSearch && page === 1) return
     setError(null)
     setLoading(true)
+    if (query === orderSearch && page === 1) setOrdersReload((value) => value + 1)
     setOrderSearch(query)
     setPage(1)
-  }
-
-  function updateSearchText(text: string) {
-    setSearchText(text)
-    window.clearTimeout(searchTimer.current)
-    if (!text.trim()) {
-      applySearch('')
-      return
-    }
-    searchTimer.current = window.setTimeout(() => applySearch(text), searchDebounceMs)
   }
 
   // Order Step 01 -> Submitting the create form runs this handler. The submit button is disabled while createLoading is true.
@@ -476,7 +462,7 @@ export default function SellerDashboard() {
       submissionKey.current ??= crypto.randomUUID()
       // Order Step 04A -> Pass the UUID and validated draft to the GraphQL client.
       const order = await createOrderRequest(
-        { ...form, productName: form.productName?.trim() || undefined },
+        { ...form, productName: form.productName?.trim() || undefined, productCategory: form.productCategory?.trim() || undefined },
         submissionKey.current,
         isAdmin ? assignedSellerId : undefined,
       )
@@ -640,6 +626,7 @@ export default function SellerDashboard() {
                   </div>
                   <dl className="detail-grid">
                     <div><dt>Customer</dt><dd>{selectedOrder.customerName}</dd></div>
+                    {selectedOrder.productCategory && <div><dt>Product category</dt><dd>{selectedOrder.productCategory}</dd></div>}
                     <div><dt>Shipment date</dt><dd>{formatOrderDate(selectedOrder.shipmentDate)}</dd></div>
                     <div><dt>Estimated delivery</dt><dd>{formatOrderDate(selectedOrder.estimatedDelivery)}</dd></div>
                     <div><dt>Packages</dt><dd>{selectedOrder.packageCount}</dd></div>
@@ -767,7 +754,7 @@ export default function SellerDashboard() {
                 event.preventDefault()
                 applySearch(searchText)
               }}>
-                <label htmlFor="customer-search">Search by customer or product</label>
+                {/* <label htmlFor="customer-search">Search by customer or product</label> */}
                 <div className="search-controls">
                   <input
                     id="customer-search"
@@ -775,7 +762,7 @@ export default function SellerDashboard() {
                     maxLength={120}
                     placeholder="Enter customer or product name"
                     value={searchText}
-                    onChange={(event) => updateSearchText(event.target.value)}
+                    onChange={(event) => setSearchText(event.target.value)}
                   />
                   <button className="secondary-button" type="submit">
                     Search
@@ -784,7 +771,7 @@ export default function SellerDashboard() {
                     <button
                       className="secondary-button"
                       type="button"
-                      onClick={() => updateSearchText('')}
+                      onClick={() => setSearchText('')}
                     >
                       Clear
                     </button>
@@ -792,7 +779,7 @@ export default function SellerDashboard() {
                 </div>
               </form>
               <div className="order-status-filter">
-                <label htmlFor="order-status-filter">Order status</label>
+                {/* <label htmlFor="order-status-filter">Order status</label> */}
                 <select
                   id="order-status-filter"
                   value={orderStatusFilter ?? ''}
@@ -899,6 +886,13 @@ export default function SellerDashboard() {
                       onChange={(event) => updateForm({ productName: event.target.value })}
                     />
                     {formErrors.productName && <span className="field-error" id="product-name-error">{formErrors.productName}</span>}
+                  </label>
+                  <label htmlFor="order-product-category">Product category (optional)
+                    <input id="order-product-category" maxLength={120} value={form.productCategory ?? ''}
+                      aria-invalid={Boolean(formErrors.productCategory)}
+                      aria-describedby={formErrors.productCategory ? 'product-category-error' : undefined}
+                      onChange={(event) => updateForm({ productCategory: event.target.value })} />
+                    {formErrors.productCategory && <span className="field-error" id="product-category-error">{formErrors.productCategory}</span>}
                   </label>
                   <label htmlFor="order-origin">
                     Origin

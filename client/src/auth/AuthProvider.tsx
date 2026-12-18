@@ -38,7 +38,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const currentRevision = revision.current
     window.addEventListener(unauthorizedEvent, expireSession)
 
-    if (session && !window.location.hash.startsWith('#/reset-password/')) {
+    if (session) {
       const expiresAt = sessionExpiresAt(session.token)
       if (expiresAt === null || expiresAt > Date.now()) {
         if (session.kind === 'password-change') {
@@ -68,7 +68,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [expireSession, returnToLogin])
 
   useEffect(() => {
-    if (state.status === 'unauthenticated' || window.location.hash.startsWith('#/reset-password/')) return
+    if (state.status === 'unauthenticated') return
     const session = getSession()
     if (!session) return
     const expiresAt = sessionExpiresAt(session.token)

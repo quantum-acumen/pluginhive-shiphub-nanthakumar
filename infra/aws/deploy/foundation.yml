@@ -1,0 +1,457 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: ShipHub Fargate network, HTTPS entry point, service discovery, and PostgreSQL for a disposable lab.
+
+Parameters:
+  EnableHosting:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['false', 'true']
+  HostingMode:
+    Type: String
+    Default: cloudfront
+    AllowedValues: [cloudfront, alb]
+  CloudFrontOriginPrefixListId:
+    Type: String
+    Default: ''
+  PublicHostname:
+    Type: String
+    Default: ''
+  CertificateArn:
+    Type: String
+    Default: ''
+  HostedZoneId:
+    Type: String
+    Default: ''
+  InstanceClass:
+    Type: String
+    Default: db.t4g.micro
+  DatabasePasswordVersion:
+    Type: Number
+    Default: 1
+    MinValue: 1
+
+Rules:
+  DirectAlbInputs:
+    RuleCondition: !And [!Equals [!Ref EnableHosting, 'true'], !Equals [!Ref HostingMode, alb]]
+    Assertions:
+      - Assert: !Not [!Equals [!Ref PublicHostname, '']]
+        AssertDescription: Set the public hostname before enabling hosting.
+      - Assert: !Not [!Equals [!Ref CertificateArn, '']]
+        AssertDescription: Set the ACM certificate ARN before enabling hosting.
+      - Assert: !Not [!Equals [!Ref HostedZoneId, '']]
+        AssertDescription: Set the public hosted zone ID before enabling hosting.
+  CloudFrontInputs:
+    RuleCondition: !And [!Equals [!Ref EnableHosting, 'true'], !Equals [!Ref HostingMode, cloudfront]]
+    Assertions:
+      - Assert: !Not [!Equals [!Ref CloudFrontOriginPrefixListId, '']]
+        AssertDescription: Set the AWS-managed CloudFront origin-facing prefix list ID.
+
+Conditions:
+  CreateHosting: !Equals [!Ref EnableHosting, 'true']
+  CloudFrontHosting: !And [!Condition CreateHosting, !Equals [!Ref HostingMode, cloudfront]]
+  DirectAlbHosting: !And [!Condition CreateHosting, !Equals [!Ref HostingMode, alb]]
+
+Resources:
+  AppRepository:
+    Type: AWS::ECR::Repository
+    Properties:
+      ImageTagMutability: IMMUTABLE
+      EmptyOnDelete: true
+      ImageScanningConfiguration:
+        ScanOnPush: true
+  CarrierRepository:
+    Type: AWS::ECR::Repository
+    Properties:
+      ImageTagMutability: IMMUTABLE
+      EmptyOnDelete: true
+      ImageScanningConfiguration:
+        ScanOnPush: true
+
+  Vpc:
+    Type: AWS::EC2::VPC
+    Condition: CreateHosting
+    Properties:
+      CidrBlock: 10.41.0.0/16
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+  InternetGateway:
+    Type: AWS::EC2::InternetGateway
+    Condition: CreateHosting
+  InternetAttachment:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Condition: CreateHosting
+    Properties:
+      VpcId: !Ref Vpc
+      InternetGatewayId: !Ref InternetGateway
+  PublicA:
+    Type: AWS::EC2::Subnet
+    Condition: CreateHosting
+    Properties:
+      VpcId: !Ref Vpc
+      AvailabilityZone: !Select [0, !GetAZs '']
+      CidrBlock: 10.41.0.0/24
+  PublicB:
+    Type: AWS::EC2::Subnet
+    Condition: CreateHosting
+    Properties:
+      VpcId: !Ref Vpc
+      AvailabilityZone: !Select [1, !GetAZs '']
+      CidrBlock: 10.41.1.0/24
+  PrivateA:
+    Type: AWS::EC2::Subnet
+    Condition: CreateHosting
+    Properties:
+      VpcId: !Ref Vpc
+      AvailabilityZone: !Select [0, !GetAZs '']
+      CidrBlock: 10.41.2.0/24
+  PrivateB:
+    Type: AWS::EC2::Subnet
+    Condition: CreateHosting
+    Properties:
+      VpcId: !Ref Vpc
+      AvailabilityZone: !Select [1, !GetAZs '']
+      CidrBlock: 10.41.3.0/24
+  PublicRoutes:
+    Type: AWS::EC2::RouteTable
+    Condition: CreateHosting
+    Properties:
+      VpcId: !Ref Vpc
+  PublicDefaultRoute:
+    Type: AWS::EC2::Route
+    Condition: CreateHosting
+    DependsOn: InternetAttachment
+    Properties:
+      RouteTableId: !Ref PublicRoutes
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref InternetGateway
+  PublicAssociationA:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Condition: CreateHosting
+    Properties:
+      RouteTableId: !Ref PublicRoutes
+      SubnetId: !Ref PublicA
+  PublicAssociationB:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Condition: CreateHosting
+    Properties:
+      RouteTableId: !Ref PublicRoutes
+      SubnetId: !Ref PublicB
+  NatAddress:
+    Type: AWS::EC2::EIP
+    Condition: CreateHosting
+    DependsOn: InternetAttachment
+    Properties:
+      Domain: vpc
+  Nat:
+    Type: AWS::EC2::NatGateway
+    Condition: CreateHosting
+    DependsOn: PublicDefaultRoute
+    Properties:
+      AllocationId: !GetAtt NatAddress.AllocationId
+      SubnetId: !Ref PublicA
+  PrivateRoutes:
+    Type: AWS::EC2::RouteTable
+    Condition: CreateHosting
+    Properties:
+      VpcId: !Ref Vpc
+  PrivateDefaultRoute:
+    Type: AWS::EC2::Route
+    Condition: CreateHosting
+    Properties:
+      RouteTableId: !Ref PrivateRoutes
+      DestinationCidrBlock: 0.0.0.0/0
+      NatGatewayId: !Ref Nat
+  PrivateAssociationA:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Condition: CreateHosting
+    Properties:
+      RouteTableId: !Ref PrivateRoutes
+      SubnetId: !Ref PrivateA
+  PrivateAssociationB:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Condition: CreateHosting
+    Properties:
+      RouteTableId: !Ref PrivateRoutes
+      SubnetId: !Ref PrivateB
+  S3Endpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Condition: CreateHosting
+    Properties:
+      VpcId: !Ref Vpc
+      VpcEndpointType: Gateway
+      ServiceName: !Sub com.amazonaws.${AWS::Region}.s3
+      RouteTableIds: [!Ref PrivateRoutes]
+
+  LoadBalancerGroup:
+    Type: AWS::EC2::SecurityGroup
+    Condition: CreateHosting
+    Properties:
+      VpcId: !Ref Vpc
+      GroupDescription: ShipHub ALB ingress from its configured entry point
+      SecurityGroupIngress:
+        - !If
+          - CloudFrontHosting
+          - {IpProtocol: tcp, FromPort: 80, ToPort: 80, SourcePrefixListId: !Ref CloudFrontOriginPrefixListId}
+          - {IpProtocol: tcp, FromPort: 443, ToPort: 443, CidrIp: 0.0.0.0/0}
+      SecurityGroupEgress:
+        - {IpProtocol: tcp, FromPort: 4000, ToPort: 4000, DestinationSecurityGroupId: !Ref ApiGroup}
+  ApiGroup:
+    Type: AWS::EC2::SecurityGroup
+    Condition: CreateHosting
+    Properties:
+      VpcId: !Ref Vpc
+      GroupDescription: ShipHub public API target and private event callback
+  ApiFromAlb:
+    Type: AWS::EC2::SecurityGroupIngress
+    Condition: CreateHosting
+    Properties:
+      GroupId: !Ref ApiGroup
+      SourceSecurityGroupId: !Ref LoadBalancerGroup
+      IpProtocol: tcp
+      FromPort: 4000
+      ToPort: 4000
+  ApiFromCarrier:
+    Type: AWS::EC2::SecurityGroupIngress
+    Condition: CreateHosting
+    Properties:
+      GroupId: !Ref ApiGroup
+      SourceSecurityGroupId: !Ref CarrierGroup
+      IpProtocol: tcp
+      FromPort: 4000
+      ToPort: 4000
+  ApiFromWorker:
+    Type: AWS::EC2::SecurityGroupIngress
+    Condition: CreateHosting
+    Properties:
+      GroupId: !Ref ApiGroup
+      SourceSecurityGroupId: !Ref WorkerGroup
+      IpProtocol: tcp
+      FromPort: 4007
+      ToPort: 4007
+  WorkerGroup:
+    Type: AWS::EC2::SecurityGroup
+    Condition: CreateHosting
+    Properties:
+      VpcId: !Ref Vpc
+      GroupDescription: ShipHub private Tracking Service
+      SecurityGroupIngress:
+        - {IpProtocol: tcp, FromPort: 4008, ToPort: 4008, SourceSecurityGroupId: !Ref ApiGroup}
+  CarrierGroup:
+    Type: AWS::EC2::SecurityGroup
+    Condition: CreateHosting
+    Properties:
+      VpcId: !Ref Vpc
+      GroupDescription: ShipHub private Carrier Mock
+      SecurityGroupIngress:
+        - {IpProtocol: tcp, FromPort: 4010, ToPort: 4010, SourceSecurityGroupId: !Ref ApiGroup}
+  MigrationGroup:
+    Type: AWS::EC2::SecurityGroup
+    Condition: CreateHosting
+    Properties:
+      VpcId: !Ref Vpc
+      GroupDescription: ShipHub one-off migration with no ingress
+  DatabaseGroup:
+    Type: AWS::EC2::SecurityGroup
+    Condition: CreateHosting
+    Properties:
+      VpcId: !Ref Vpc
+      GroupDescription: PostgreSQL from the database clients only
+      SecurityGroupIngress:
+        - {IpProtocol: tcp, FromPort: 5432, ToPort: 5432, SourceSecurityGroupId: !Ref ApiGroup}
+        - {IpProtocol: tcp, FromPort: 5432, ToPort: 5432, SourceSecurityGroupId: !Ref WorkerGroup}
+        - {IpProtocol: tcp, FromPort: 5432, ToPort: 5432, SourceSecurityGroupId: !Ref MigrationGroup}
+
+  DatabaseSubnets:
+    Type: AWS::RDS::DBSubnetGroup
+    Condition: CreateHosting
+    Properties:
+      DBSubnetGroupDescription: ShipHub PostgreSQL private subnets
+      SubnetIds: [!Ref PrivateA, !Ref PrivateB]
+  DatabaseParameters:
+    Type: AWS::RDS::DBParameterGroup
+    Condition: CreateHosting
+    Properties:
+      Description: Require TLS for ShipHub PostgreSQL
+      Family: postgres17
+      Parameters:
+        rds.force_ssl: '1'
+  Database:
+    Type: AWS::RDS::DBInstance
+    Condition: CreateHosting
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      Engine: postgres
+      EngineVersion: '17'
+      DBInstanceClass: !Ref InstanceClass
+      AllocatedStorage: '20'
+      StorageType: gp3
+      StorageEncrypted: true
+      MultiAZ: false
+      PubliclyAccessible: false
+      BackupRetentionPeriod: 0
+      DeleteAutomatedBackups: true
+      DeletionProtection: false
+      DBSubnetGroupName: !Ref DatabaseSubnets
+      DBParameterGroupName: !Ref DatabaseParameters
+      VPCSecurityGroups: [!Ref DatabaseGroup]
+      MasterUsername: labadmin
+      MasterUserPassword: !Sub '{{resolve:ssm-secure:/shiphub-day41/prod/database/admin-password:${DatabasePasswordVersion}}}'
+
+  Cluster:
+    Type: AWS::ECS::Cluster
+  Namespace:
+    Type: AWS::ServiceDiscovery::PrivateDnsNamespace
+    Condition: CreateHosting
+    Properties:
+      Name: shiphub-day41.internal
+      Vpc: !Ref Vpc
+  ApiDiscovery:
+    Type: AWS::ServiceDiscovery::Service
+    Condition: CreateHosting
+    Properties:
+      Name: api
+      NamespaceId: !Ref Namespace
+      DnsConfig:
+        RoutingPolicy: MULTIVALUE
+        DnsRecords: [{Type: A, TTL: 10}]
+      HealthCheckCustomConfig: {FailureThreshold: 1}
+  WorkerDiscovery:
+    Type: AWS::ServiceDiscovery::Service
+    Condition: CreateHosting
+    Properties:
+      Name: tracking
+      NamespaceId: !Ref Namespace
+      DnsConfig:
+        RoutingPolicy: MULTIVALUE
+        DnsRecords: [{Type: A, TTL: 10}]
+      HealthCheckCustomConfig: {FailureThreshold: 1}
+  CarrierDiscovery:
+    Type: AWS::ServiceDiscovery::Service
+    Condition: CreateHosting
+    Properties:
+      Name: carrier
+      NamespaceId: !Ref Namespace
+      DnsConfig:
+        RoutingPolicy: MULTIVALUE
+        DnsRecords: [{Type: A, TTL: 10}]
+      HealthCheckCustomConfig: {FailureThreshold: 1}
+
+  LoadBalancer:
+    Type: AWS::ElasticLoadBalancingV2::LoadBalancer
+    Condition: CreateHosting
+    DependsOn: [PublicAssociationA, PublicAssociationB, PublicDefaultRoute, PrivateAssociationA, PrivateAssociationB]
+    Properties:
+      Scheme: !If [CloudFrontHosting, internal, internet-facing]
+      Type: application
+      Subnets: !If [CloudFrontHosting, [!Ref PrivateA, !Ref PrivateB], [!Ref PublicA, !Ref PublicB]]
+      SecurityGroups: [!Ref LoadBalancerGroup]
+  ApiTargets:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Condition: CreateHosting
+    Properties:
+      VpcId: !Ref Vpc
+      TargetType: ip
+      Protocol: HTTP
+      Port: 4000
+      HealthCheckPath: /health/ready
+      HealthCheckIntervalSeconds: 15
+      HealthyThresholdCount: 2
+      Matcher: {HttpCode: '200'}
+      TargetGroupAttributes:
+        - {Key: deregistration_delay.timeout_seconds, Value: '15'}
+  HttpsListener:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Condition: DirectAlbHosting
+    Properties:
+      LoadBalancerArn: !Ref LoadBalancer
+      Port: 443
+      Protocol: HTTPS
+      SslPolicy: ELBSecurityPolicy-TLS13-1-2-2021-06
+      Certificates: [{CertificateArn: !Ref CertificateArn}]
+      DefaultActions: [{Type: forward, TargetGroupArn: !Ref ApiTargets}]
+  CloudFrontListener:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Condition: CloudFrontHosting
+    Properties:
+      LoadBalancerArn: !Ref LoadBalancer
+      Port: 80
+      Protocol: HTTP
+      DefaultActions: [{Type: forward, TargetGroupArn: !Ref ApiTargets}]
+  BlockInternal:
+    Type: AWS::ElasticLoadBalancingV2::ListenerRule
+    Condition: CreateHosting
+    Properties:
+      ListenerArn: !If [CloudFrontHosting, !Ref CloudFrontListener, !Ref HttpsListener]
+      Priority: 1
+      Conditions:
+        - Field: path-pattern
+          Values: [/internal, '/internal/*']
+      Actions:
+        - Type: fixed-response
+          FixedResponseConfig: {StatusCode: '404', ContentType: text/plain}
+  PublicDns:
+    Type: AWS::Route53::RecordSet
+    Condition: DirectAlbHosting
+    Properties:
+      HostedZoneId: !Ref HostedZoneId
+      Name: !Ref PublicHostname
+      Type: A
+      AliasTarget:
+        DNSName: !GetAtt LoadBalancer.DNSName
+        HostedZoneId: !GetAtt LoadBalancer.CanonicalHostedZoneID
+        EvaluateTargetHealth: false
+  CloudFrontOrigin:
+    Type: AWS::CloudFront::VpcOrigin
+    Condition: CloudFrontHosting
+    DependsOn: BlockInternal
+    Properties:
+      VpcOriginEndpointConfig:
+        Arn: !Ref LoadBalancer
+        Name: shiphub-day41-alb
+        HTTPPort: 80
+        HTTPSPort: 443
+        OriginProtocolPolicy: http-only
+  CloudFrontDistribution:
+    Type: AWS::CloudFront::Distribution
+    Condition: CloudFrontHosting
+    Properties:
+      DistributionConfig:
+        Enabled: true
+        Comment: ShipHub Day 41 lab
+        ViewerCertificate: {CloudFrontDefaultCertificate: true}
+        Origins:
+          - Id: ShipHubAlb
+            DomainName: !GetAtt LoadBalancer.DNSName
+            VpcOriginConfig: {VpcOriginId: !GetAtt CloudFrontOrigin.Id}
+        DefaultCacheBehavior:
+          TargetOriginId: ShipHubAlb
+          ViewerProtocolPolicy: redirect-to-https
+          AllowedMethods: [GET, HEAD, OPTIONS, PUT, POST, PATCH, DELETE]
+          CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad # CachingDisabled
+          OriginRequestPolicyId: b689b0a8-53d0-40ab-baf2-68738e2966ac # AllViewerExceptHostHeader
+
+Outputs:
+  Vpc: {Condition: CreateHosting, Value: !Ref Vpc}
+  AppRepository: {Value: !Ref AppRepository}
+  CarrierRepository: {Value: !Ref CarrierRepository}
+  Cluster: {Value: !Ref Cluster}
+  PrivateSubnets: {Condition: CreateHosting, Value: !Join [',', [!Ref PrivateA, !Ref PrivateB]]}
+  ApiGroup: {Condition: CreateHosting, Value: !Ref ApiGroup}
+  WorkerGroup: {Condition: CreateHosting, Value: !Ref WorkerGroup}
+  CarrierGroup: {Condition: CreateHosting, Value: !Ref CarrierGroup}
+  MigrationGroup: {Condition: CreateHosting, Value: !Ref MigrationGroup}
+  ApiDiscovery: {Condition: CreateHosting, Value: !GetAtt ApiDiscovery.Arn}
+  WorkerDiscovery: {Condition: CreateHosting, Value: !GetAtt WorkerDiscovery.Arn}
+  CarrierDiscovery: {Condition: CreateHosting, Value: !GetAtt CarrierDiscovery.Arn}
+  ApiTargets: {Condition: CreateHosting, Value: !Ref ApiTargets}
+  LoadBalancer: {Condition: CreateHosting, Value: !Ref LoadBalancer}
+  PublicHostname:
+    Condition: CreateHosting
+    Value: !If [CloudFrontHosting, !GetAtt CloudFrontDistribution.DomainName, !Ref PublicHostname]
+  DistributionId: {Condition: CloudFrontHosting, Value: !Ref CloudFrontDistribution}
+  NatGateway: {Condition: CreateHosting, Value: !Ref Nat}
+  NatAddress: {Condition: CreateHosting, Value: !Ref NatAddress}
+  NatAllocationId: {Condition: CreateHosting, Value: !GetAtt NatAddress.AllocationId}
+  Database: {Condition: CreateHosting, Value: !Ref Database}
+  DatabaseEndpoint: {Condition: CreateHosting, Value: !GetAtt Database.Endpoint.Address}

@@ -14,6 +14,7 @@ const orderSchema = new mongoose.Schema(
     },
     customerName: { type: String, required: true, trim: true, maxlength: 120 },
     productName: { type: String, trim: true, maxlength: 120 },
+    productCategory: { type: String, trim: true, maxlength: 120 },
     origin: { type: String, required: true, trim: true, maxlength: 120 },
     destination: { type: String, required: true, trim: true, maxlength: 120 },
     status: {
@@ -41,6 +42,16 @@ const orderSchema = new mongoose.Schema(
         heightCm: { type: Number, min: 0.01 },
       },
       selectedAt: { type: Date },
+      pricingBreakdown: {
+        configurationId: String,
+        revision: Number,
+        zone: String,
+        pricingType: String,
+        baseRate: Number,
+        chargeableWeightKg: Number,
+        volumetricWeightKg: Number,
+        total: Number,
+      },
     },
     cancellation: {
       cancelledAt: Date,

@@ -3,6 +3,7 @@ type Order {
   orderNumber: String!
   customerName: String!
   productName: String
+  productCategory: String
   origin: String!
   destination: String!
   status: String!
@@ -33,6 +34,18 @@ type CarrierRate {
   estimatedDeliveryDays: Int!
   dimensions: PackageDimensions
   selectedAt: String
+  pricingBreakdown: RatePricingBreakdown
+}
+
+type RatePricingBreakdown {
+  configurationId: ID
+  revision: Int
+  zone: String
+  pricingType: String
+  baseRate: Float!
+  chargeableWeightKg: Float
+  volumetricWeightKg: Float
+  total: Float!
 }
 
 type Pagination {
@@ -55,6 +68,8 @@ type Seller {
   carrierIds: [ID!]!
   carrierId: ID
   carrierName: String
+  businessCategories: [String!]!
+  otherBusinessCategory: String
   isActive: Boolean
   createdAt: String!
   updatedAt: String!
@@ -81,6 +96,7 @@ type UserPage {
 input CreateOrderInput {
   customerName: String!
   productName: String
+  productCategory: String
   origin: String!
   destination: String!
   shipmentDate: String!

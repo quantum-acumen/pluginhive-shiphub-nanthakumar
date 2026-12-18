@@ -22,6 +22,16 @@ export interface CarrierRate {
   estimatedDeliveryDays: number
   dimensions?: PackageDimensions
   selectedAt?: string
+  pricingBreakdown?: {
+    configurationId?: string
+    revision?: number
+    zone?: string
+    pricingType?: 'linear' | 'slab'
+    baseRate: number
+    chargeableWeightKg?: number
+    volumetricWeightKg?: number
+    total: number
+  } | null
 }
 
 export type ShipmentStatus =
@@ -65,6 +75,7 @@ export interface ShippingOrder {
   id: string
   orderNumber: string
   customerName: string
+  productCategory?: string
   origin: string
   destination: string
   status: OrderStatus
@@ -89,6 +100,7 @@ export type OrderListRow = Pick<ShippingOrder,
 
 export interface CreateOrderInput {
   productName?: string
+  productCategory?: string | null
   customerName: string
   origin: string
   destination: string

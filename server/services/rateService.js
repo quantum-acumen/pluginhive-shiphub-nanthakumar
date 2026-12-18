@@ -3,10 +3,10 @@ import { carrierCodes } from '../constants/carrierCodes.js'
 import { HttpError } from '../errors.js'
 import { createCircuitBreaker } from './circuitBreaker.js'
 import { logger } from '../logger.js'
-import { applyRateConfiguration } from './rateConfigurationService.js'
 import { rateCacheKey } from './rateCache.js'
 import { recordCacheResult } from '../../observability/metrics.js'
 import { startSpan } from '../../observability/tracing.js'
+import { sortRates } from './rateMoney.js'
 
 const dimensionFields = ['lengthCm', 'widthCm', 'heightCm']
 
@@ -43,20 +43,20 @@ function validateDimensions(input) {
   }
 }
 
-export function createRateService({ orderService, carrierClient, cache, listPermittedCarriers, rateConfigurations }) {
+export function createRateService({ orderService, carrierClient, cache, listPermittedCarriers, baseRates }) {
   const breakers = new Map(carrierCodes.map((code) => [code, createCircuitBreaker({
     threshold: 3,
     resetAfterMs: 15000,
     onStateChange: (state) => logger.warn('Carrier rate circuit state changed', { carrierCode: code, outcome: 'circuit_state', state }),
   })]))
 
-  async function permittedCodes(sellerId) {
+  async function permittedCarriers(sellerId) {
     // Rate Comparison Step 04 -> Read the seller's active carrier permissions from PostgreSQL.
     const permitted = await listPermittedCarriers(sellerId)
     if (!permitted.length) {
       throw new HttpError(409, 'NO_ACTIVE_CARRIERS', 'No active carriers are assigned to this seller. Contact an administrator to request access.')
     }
-    const carriers = permitted.map(({ code }) => code).filter((code) => breakers.has(code))
+    const carriers = permitted.filter(({ code }) => breakers.has(code))
     if (!carriers.length) {
       throw new HttpError(409, 'NO_CARRIER_RATE_INTEGRATIONS', 'The carriers assigned to this seller do not have a rate integration configured.')
     }
@@ -106,16 +106,11 @@ export function createRateService({ orderService, carrierClient, cache, listPerm
         return { carrierCode, error }
       }
     }))
-    const rates = results.flatMap(({ rate }) => rate ? [rate] : []).sort((left, right) => left.price - right.price)
+    const rates = results.flatMap(({ rate }) => rate ? [rate] : [])
     const unavailableCarriers = results.filter(({ error }) => error).map(({ carrierCode, error }) => ({
       carrierCode,
       reason: error.code === 'CARRIER_CIRCUIT_OPEN' ? 'circuit_open' : 'unavailable',
     }))
-    // Rate Comparison Step 06.1 -> Return 503 on total carrier outage. Partial quotes can still be displayed.
-    if (!rates.length && unavailableCarriers.length) {
-      logger.error('All carrier rate services are unavailable', { outcome: 'all_carriers_unavailable', carrierCodes: unavailableCarriers.map(({ carrierCode }) => carrierCode) })
-      throw new HttpError(503, 'ALL_CARRIERS_UNAVAILABLE', 'All carrier rate services are currently unavailable. Please try again shortly.', unavailableCarriers.map(({ carrierCode }) => `${carrierCode} is unavailable.`))
-    }
     if (unavailableCarriers.length) logger.warn('Some carrier rates are unavailable', { outcome: 'partial_carrier_rates', unavailableCarriers })
     const result = { rates, unavailableCarriers }
     if (!unavailableCarriers.length && cache?.available) {
@@ -147,31 +142,45 @@ export function createRateService({ orderService, carrierClient, cache, listPerm
         packageCount: order.packageCount,
         weightKg: order.weightKg,
         dimensions,
+        ...(order.productCategory ? { productCategory: order.productCategory } : {}),
       },
     }
   }
 
   async function authorizedRates(order, shipment) {
-    const carriers = await permittedCodes(order.sellerId)
-    const result = await rateShopping(shipment, order.sellerId, carriers)
-    const current = await permittedCodes(order.sellerId)
-    // Rate Configuration Step 06 -> Apply current seller-scoped pricing to raw carrier quotes, including cache hits.
-    const configurations = rateConfigurations ? await rateConfigurations.applicable(order.sellerId, current) : []
-    const quotes = result.rates.filter(({ carrierCode }) => current.includes(carrierCode))
-      .map((carrierRate) => ({ carrierRateId: carrierRate.rateId, rate: applyRateConfiguration(carrierRate, configurations) }))
-      .sort((left, right) => left.rate.price - right.rate.price)
-    return {
-      quotes,
-      unavailableCarriers: result.unavailableCarriers.filter(({ carrierCode }) => current.includes(carrierCode)),
+    const carriers = await permittedCarriers(order.sellerId)
+    const configured = baseRates ? await baseRates.configuredCarriers(carriers.map(({ code }) => code)) : new Map()
+    const legacy = carriers.filter(({ code }) => !configured.has(code)).map(({ code }) => code)
+    const results = await Promise.all([
+      legacy.length ? rateShopping(shipment, order.sellerId, legacy) : { rates: [], unavailableCarriers: [] },
+      ...carriers.filter(({ code }) => configured.has(code)).map(async (carrier) => {
+        const result = baseRates.quote(carrier, configured.get(carrier.code), shipment)
+        if (!result.rates.length) return result
+        try {
+          await breakers.get(carrier.code).execute(() => carrierClient.checkCarrierAvailability(shipment, carrier.code))
+          return result
+        } catch (error) {
+          return { rates: [], unavailableCarriers: [...result.unavailableCarriers,
+            ...result.rates.map(({ serviceName }) => ({ carrierCode: carrier.code, serviceName,
+              reason: error.code === 'CARRIER_CIRCUIT_OPEN' ? 'circuit_open' : 'unavailable' }))] }
+        }
+      }),
+    ])
+    const current = (await permittedCarriers(order.sellerId)).map(({ code }) => code)
+    const rates = results.flatMap((item) => item.rates).filter(({ carrierCode }) => current.includes(carrierCode))
+    const unavailableCarriers = results.flatMap((item) => item.unavailableCarriers).filter(({ carrierCode }) => current.includes(carrierCode))
+    // Return the existing outage error only when all reported failures are technical.
+    if (!rates.length && unavailableCarriers.length && unavailableCarriers.every(({ reason }) => ['unavailable', 'circuit_open'].includes(reason))) {
+      throw new HttpError(503, 'ALL_CARRIERS_UNAVAILABLE', 'All carrier rate services are currently unavailable. Please try again shortly.')
     }
+    return { rates: rates.sort(sortRates), unavailableCarriers }
   }
 
   return {
     async getRates(orderId, dimensions, sellerId) {
       // Rate Comparison Step 03 -> Validate dimensions and load the Pending order under the request's seller scope.
       const { order, shipment } = await getOrderShipment(orderId, dimensions, sellerId)
-      const { quotes, unavailableCarriers } = await authorizedRates(order, shipment)
-      return { rates: quotes.map(({ rate }) => rate), unavailableCarriers }
+      return authorizedRates(order, shipment)
     },
     // Rate Selection Step 03 -> Validate the rate identifier and reconstruct the shipment using the persisted order.
     async selectRate(orderId, input, sellerId) {
@@ -189,8 +198,8 @@ export function createRateService({ orderService, carrierClient, cache, listPerm
         sellerId,
       )
       // Rate Selection Step 04 -> Recheck permitted quotes and reject a stale or unavailable rate ID.
-      const { quotes } = await authorizedRates(order, shipment)
-      const selected = quotes.find(({ rate }) => rate.rateId === input.rateId)
+      const { rates } = await authorizedRates(order, shipment)
+      const selected = rates.find(({ rateId }) => rateId === input.rateId)
       if (!selected) {
         throw new HttpError(
           409,
@@ -201,8 +210,8 @@ export function createRateService({ orderService, carrierClient, cache, listPerm
       return orderService.selectOrderRate(
         order.id,
         {
-          ...selected.rate,
-          rateId: selected.carrierRateId,
+          ...selected,
+          pricingBreakdown: selected.pricingBreakdown ?? { baseRate: selected.price, total: selected.price },
           dimensions: shipment.dimensions,
           selectedAt: new Date().toISOString(),
         },

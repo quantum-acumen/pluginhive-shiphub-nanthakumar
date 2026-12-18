@@ -304,6 +304,10 @@ td .carrier-options {
   cursor: inherit;
 }
 
+.seller-category-picker .form-grid {
+  margin-top: 10px;
+}
+
 .field-error {
   color: #a82b2b;
   font-size: 12px;
@@ -1150,6 +1154,10 @@ td {
 .rate-dialog-header h2,
 .rate-dialog-header h3 {
   margin: 0;
+}
+
+.rate-dialog:has(.carrier-rate-form) .carrier-rate-summary {
+  display: none;
 }
 
 .rate-dialog .table-scroll {

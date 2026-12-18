@@ -12,12 +12,13 @@ import { graphqlQuery, graphqlRequest } from './graphql'
 import { ApiError } from '../utils/errorHandler'
 
 const ORDER_FIELDS = `
-  id orderNumber customerName origin destination status shipmentDate
+  id orderNumber customerName productCategory origin destination status shipmentDate
   estimatedDelivery sellerId packageCount weightKg createdAt
   selectedRate {
     rateId carrierCode carrierName serviceName price currency
     estimatedDeliveryDays selectedAt
     dimensions { lengthCm widthCm heightCm }
+    pricingBreakdown { configurationId revision zone pricingType baseRate chargeableWeightKg volumetricWeightKg total }
   }
 `
 
@@ -158,8 +159,8 @@ export function updateOrderStatus(
 export async function getCarrierRates(
   orderId: string,
   dimensions: PackageDimensions,
-): Promise<{ rates: CarrierRate[]; unavailableCarriers: { carrierCode: string; reason: string }[] }> {
-  const response = await request<{ data: CarrierRate[]; unavailableCarriers?: { carrierCode: string; reason: string }[] }>(
+): Promise<{ rates: CarrierRate[]; unavailableCarriers: { carrierCode: string; serviceName?: string; reason: string }[] }> {
+  const response = await request<{ data: CarrierRate[]; unavailableCarriers?: { carrierCode: string; serviceName?: string; reason: string }[] }>(
     `/api/v1/orders/${encodeURIComponent(orderId)}/rates`,
     { method: 'POST', body: JSON.stringify({ dimensions }) },
   )

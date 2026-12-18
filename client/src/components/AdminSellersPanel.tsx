@@ -1,22 +1,42 @@
 import ErrorMessage from './common/ErrorMessage'
-import ErrorBoundary from './common/ErrorBoundary'
-import PasswordResetRequests from './PasswordResetRequests'
 import { errorMessage } from '../utils/errorHandler'
 import { ReferencePagination } from './ReferencePagination'
 import { useReferencePage } from '../hooks/useReferencePage'
-import { memo, useEffect, useState } from 'react'
+import { Fragment, memo, useEffect, useState } from 'react'
 import type { Dispatch, FormEvent, SetStateAction } from 'react'
 import {
   createSellerAccount,
   getCarriers,
+  getSellerBusinessCategories,
   listSellerPage,
   updateSeller,
 } from '../api/references'
-import type { Carrier, Seller } from '../api/references'
+import type { BusinessCategorySelection, Carrier, Seller } from '../api/references'
+import SellerBusinessCategories from './SellerBusinessCategories'
 
 interface AdminSellersPanelProps {
   onRefresh: () => void
   onSellerChange: Dispatch<SetStateAction<Seller[]>>
+}
+
+const emptyBusinessCategories: BusinessCategorySelection = {
+  businessCategories: [], otherBusinessCategory: '',
+}
+
+function validateBusinessCategorySelection(selection: BusinessCategorySelection, options: string[]) {
+  const { businessCategories, otherBusinessCategory } = selection
+  if ((options.length && businessCategories.some((category) => !options.includes(category))) ||
+      new Set(businessCategories).size !== businessCategories.length) {
+    return 'Choose valid seller business categories.'
+  }
+  if (businessCategories.includes('Other')) {
+    const custom = otherBusinessCategory.trim()
+    if (!custom || custom.length > 80 || [...custom].some((character) => character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127) ||
+        options.some((category) => category.toLowerCase() === custom.toLowerCase())) {
+      return 'Enter a new custom category of 1 to 80 characters when selecting Other.'
+    }
+  }
+  return ''
 }
 
 function carrierLabel(carrier: Carrier) {
@@ -67,7 +87,12 @@ function AdminSellersPanel({
   const [carrierIds, setCarrierIds] = useState<string[]>([])
   const [editCarrierIds, setEditCarrierIds] = useState<string[] | null>(null)
   const [carrierRevision, setCarrierRevision] = useState(0)
-  const [showResetRequests, setShowResetRequests] = useState(false)
+  const [categoryOptions, setCategoryOptions] = useState<string[]>([])
+  const [categoryError, setCategoryError] = useState('')
+  const [categoryRevision, setCategoryRevision] = useState(0)
+  const [newCategories, setNewCategories] = useState(emptyBusinessCategories)
+  const [editCategories, setEditCategories] = useState(emptyBusinessCategories)
+  const [savingSeller, setSavingSeller] = useState(false)
   const rateCarriers = carriers?.filter((carrier) => carrier.isActive && carrier.hasRateIntegration) ?? []
 
   useEffect(() => {
@@ -79,6 +104,16 @@ function AdminSellersPanel({
     })
     return () => { active = false }
   }, [carrierRevision])
+
+  useEffect(() => {
+    let active = true
+    getSellerBusinessCategories().then((options) => {
+      if (active) setCategoryOptions(options)
+    }).catch((cause: unknown) => {
+      if (active) setCategoryError(errorMessage(cause, 'Unable to load seller business categories.'))
+    })
+    return () => { active = false }
+  }, [categoryRevision])
 
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -95,11 +130,17 @@ function AdminSellersPanel({
 
   const createAccount = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
+    const validationError = validateBusinessCategorySelection(newCategories, categoryOptions)
+    if (validationError) {
+      setError(validationError)
+      return
+    }
     setSubmitting(true)
     setError(null)
     try {
       const selectedCarrierIds = rateCarriers.filter(({ id }) => carrierIds.includes(id)).map(({ id }) => id)
-      const seller = await createSellerAccount({ name, email, address, password, carrierIds: selectedCarrierIds })
+      const seller = await createSellerAccount({ name, email, address, password,
+        carrierIds: selectedCarrierIds, ...newCategories })
       onSellerChange((current) => [seller, ...current])
       directory.refresh()
       setName('')
@@ -107,6 +148,7 @@ function AdminSellersPanel({
       setAddress('')
       setPassword('')
       setCarrierIds([])
+      setNewCategories(emptyBusinessCategories)
     } catch (cause) {
       setError(errorMessage(cause, 'Unable to create the seller account.', true))
     } finally {
@@ -130,9 +172,18 @@ function AdminSellersPanel({
   }
 
   const saveSeller = async (seller: Seller) => {
+    if (savingSeller) return
+    const validationError = validateBusinessCategorySelection(editCategories, categoryOptions)
+    if (validationError) {
+      setError(validationError)
+      return
+    }
     setError(null)
+    setSavingSeller(true)
     try {
-      const updated = await updateSeller(seller.id, { ...editValues, ...(editCarrierIds ? { carrierIds: editCarrierIds } : {}) })
+      const updated = await updateSeller(seller.id, {
+        ...editValues, ...editCategories, ...(editCarrierIds ? { carrierIds: editCarrierIds } : {}),
+      })
       onSellerChange((current) =>
         current.map((item) => item.id === seller.id ? updated : item),
       )
@@ -140,6 +191,8 @@ function AdminSellersPanel({
       setEditingSellerId(null)
     } catch (cause) {
       setError(errorMessage(cause, 'Unable to update seller.'))
+    } finally {
+      setSavingSeller(false)
     }
   }
 
@@ -151,10 +204,6 @@ function AdminSellersPanel({
           <h1 id="sellers-heading">Seller accounts</h1>
         </div>
         <div className="reference-actions">
-          <button className="secondary-button" type="button" aria-expanded={showResetRequests}
-            onClick={() => setShowResetRequests((visible) => !visible)}>
-            {showResetRequests ? 'Hide reset requests' : 'Password reset requests'}
-          </button>
           <button
             className="secondary-button"
             type="button"
@@ -173,7 +222,6 @@ function AdminSellersPanel({
         </div>
       </div>
 
-      {showResetRequests && <ErrorBoundary><PasswordResetRequests /></ErrorBoundary>}
       <form className="create-form" onSubmit={createAccount}>
         <h2>Create a seller account</h2>
         <div className="form-grid">
@@ -237,6 +285,11 @@ function AdminSellersPanel({
           setCarrierError(null)
           setCarrierRevision((current) => current + 1)
         }} />}
+        <SellerBusinessCategories options={categoryOptions} value={newCategories} onChange={setNewCategories} disabled={submitting} />
+        <ErrorMessage message={categoryError} onRetry={() => {
+          setCategoryError('')
+          setCategoryRevision((current) => current + 1)
+        }} />
         <div className="form-actions">
           <button className="create-button" type="submit" disabled={submitting}>
             {submitting ? 'Creating…' : 'Create seller'}
@@ -260,13 +313,15 @@ function AdminSellersPanel({
                   <th>Email</th>
                   <th>Address</th>
                   <th>Permitted carriers</th>
+                  <th>Business categories</th>
                   <th>Account</th>
                   <th>Action</th>
                 </tr>
               </thead>
               <tbody>
                 {sellers.map((seller) => (
-                  <tr key={seller.id}>
+                  <Fragment key={seller.id}>
+                  <tr>
                     <td>
                       {editingSellerId === seller.id ? (
                         <input
@@ -327,6 +382,9 @@ function AdminSellersPanel({
                         .filter((carrier) => carrier !== undefined)
                         .map(carrierLabel).join(', ') || '—'}
                     </td>
+                    <td>{(seller.businessCategories ?? []).map((category) =>
+                      category === 'Other' && seller.otherBusinessCategory ? `Other: ${seller.otherBusinessCategory}` : category,
+                    ).join(', ') || '—'}</td>
                     <td>
                       {seller.isActive === null
                         ? 'No login account'
@@ -340,6 +398,7 @@ function AdminSellersPanel({
                           <button
                             className="secondary-button"
                             type="button"
+                            disabled={savingSeller}
                             onClick={() => void saveSeller(seller)}
                           >
                             Save
@@ -347,6 +406,7 @@ function AdminSellersPanel({
                           <button
                             className="secondary-button"
                             type="button"
+                            disabled={savingSeller}
                             onClick={() => setEditingSellerId(null)}
                           >
                             Cancel
@@ -356,9 +416,15 @@ function AdminSellersPanel({
                         <button
                           className="secondary-button"
                           type="button"
+                          disabled={savingSeller}
                           onClick={() => {
+                            setError(null)
                             setEditingSellerId(seller.id)
                             setEditCarrierIds(null)
+                            setEditCategories({
+                              businessCategories: seller.businessCategories ?? [],
+                              otherBusinessCategory: seller.otherBusinessCategory ?? '',
+                            })
                             setEditValues({
                               name: seller.name,
                               email: seller.email,
@@ -380,6 +446,11 @@ function AdminSellersPanel({
                       )}
                     </td>
                   </tr>
+                  {editingSellerId === seller.id && <tr><td colSpan={7}>
+                    <SellerBusinessCategories options={categoryOptions} value={editCategories}
+                      onChange={setEditCategories} disabled={savingSeller} />
+                  </td></tr>}
+                  </Fragment>
                 ))}
               </tbody>
             </table>

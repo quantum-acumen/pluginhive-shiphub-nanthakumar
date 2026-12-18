@@ -40,6 +40,7 @@ export function toOrderResponse(order) {
     orderNumber: order.orderNumber,
     customerName: order.customerName,
     ...(order.productName ? { productName: order.productName } : {}),
+    ...(order.productCategory ? { productCategory: order.productCategory } : {}),
     origin: order.origin,
     destination: order.destination,
     status: order.status,

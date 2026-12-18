@@ -1,5 +1,6 @@
 import ErrorMessage from './common/ErrorMessage'
 import { ApiError, errorMessage } from '../utils/errorHandler'
+import { rateMoney, rateUnavailableMessage } from '../utils/rateDisplay'
 import { memo, useEffect, useMemo, useState } from 'react'
 import type { FormEvent } from 'react'
 import {
@@ -170,7 +171,8 @@ function FulfilmentPanel({ order, onOrderUpdated, onLabelGenerated }: Fulfilment
       const result = await getCarrierRates(order.id, dimensions)
       // Rate Comparison Step 07 -> Display quotes and identify carriers that could not return rates.
       setRates(result.rates)
-      setUnavailableCarriers(result.unavailableCarriers.map(({ carrierCode }) => carrierCode))
+      setUnavailableCarriers(result.unavailableCarriers.map(({ carrierCode, serviceName, reason }) =>
+        `${serviceName ? `${carrierCode} / ${serviceName}` : carrierCode} — ${rateUnavailableMessage(reason)}`))
       setHasRequestedRates(true)
     } catch (cause) {
       setError(errorMessage(cause, 'Unable to retrieve carrier rates.', true))
@@ -346,7 +348,7 @@ function FulfilmentPanel({ order, onOrderUpdated, onLabelGenerated }: Fulfilment
             )}
             <div>
               <dt>Shipping cost</dt>
-              <dd>{shipment.currency} {shipment.price.toFixed(2)}</dd>
+              <dd>{rateMoney(shipment.price, shipment.currency)}</dd>
             </div>
           </dl>
           <h3>Tracking activity</h3>
@@ -428,7 +430,7 @@ function FulfilmentPanel({ order, onOrderUpdated, onLabelGenerated }: Fulfilment
                   {order.selectedRate.carrierName} · {order.selectedRate.serviceName}
                 </strong>
                 <span>
-                  {order.selectedRate.currency} {order.selectedRate.price.toFixed(2)}
+                  {rateMoney(order.selectedRate.price, order.selectedRate.currency)}
                   {' · '}
                   {order.selectedRate.estimatedDeliveryDays} day
                   {order.selectedRate.estimatedDeliveryDays === 1 ? '' : 's'}
@@ -480,18 +482,16 @@ function FulfilmentPanel({ order, onOrderUpdated, onLabelGenerated }: Fulfilment
                   {ratesLoading ? 'Comparing rates…' : 'Compare rates'}
                 </button>
               </div>
-              {rates.length === 0 && !ratesLoading && (
+              {rates.length === 0 && !ratesLoading && unavailableCarriers.length === 0 && (
                 <p className="muted-copy">
-                  {unavailableCarriers.length
-                    ? `Carrier unavailable: ${unavailableCarriers.join(', ')}. Please try again shortly.`
-                    : hasRequestedRates
+                  {hasRequestedRates
                     ? 'No carrier services can deliver this shipment with those details.'
                     : 'Compare rates to see available carrier services and prices.'}
                 </p>
               )}
-              {rates.length > 0 && unavailableCarriers.length > 0 && <ErrorMessage
+              {unavailableCarriers.length > 0 && <ErrorMessage
                 type="warning"
-                message={`Showing available rates. Temporarily unavailable: ${unavailableCarriers.join(', ')}.`}
+                message={unavailableCarriers.join('. ') + '.'}
               />}
               {rates.length > 0 && (
                 <ul className="rate-list">
@@ -504,7 +504,7 @@ function FulfilmentPanel({ order, onOrderUpdated, onLabelGenerated }: Fulfilment
                           {rate.estimatedDeliveryDays === 1 ? '' : 's'}
                         </span>
                       </div>
-                      <strong>{rate.currency} {rate.price.toFixed(2)}</strong>
+                      <strong>{rateMoney(rate.price, rate.currency)}</strong>
                       <button
                         className="secondary-button"
                         type="button"

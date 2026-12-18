@@ -116,9 +116,13 @@ export function createShipmentService({
             packageCount: order.packageCount,
             weightKg: order.weightKg,
             dimensions: order.selectedRate.dimensions,
+            ...(order.selectedRate.pricingBreakdown?.configurationId ? {
+              configuredService: { carrierCode, serviceName: order.selectedRate.serviceName },
+            } : {}),
           })
           labelReturned = true
-          if (label.carrierCode !== carrierCode) {
+          if (label.carrierCode !== carrierCode || (order.selectedRate.pricingBreakdown?.configurationId &&
+              (label.serviceName !== order.selectedRate.serviceName || label.rateId !== order.selectedRate.rateId))) {
             throw new HttpError(502, 'INVALID_CARRIER_RESPONSE', 'The carrier returned a label for a different carrier.')
           }
           // Save the carrier result and edit lock together against the order used for the label.

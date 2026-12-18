@@ -54,8 +54,8 @@ export function shipmentSearchPipeline({ carrier, trackingNumber, shipmentStatus
 }
 
 function rateInputs(order) {
-  const { origin, destination, packageCount, weightKg } = order
-  return { origin, destination, packageCount, weightKg }
+  const { origin, destination, packageCount, weightKg, productCategory } = order
+  return { origin, destination, packageCount, weightKg, productCategory: productCategory ?? null }
 }
 
 function labelInputs(order) {
@@ -156,7 +156,7 @@ export const orderRepository = {
       },
       withDashboardEvent('OrderDetailsChanged', {
         $set: changes,
-        ...(Object.entries(rateInputs(expectedOrder)).some(([key, value]) => changes[key] !== value)
+        ...(Object.entries(rateInputs(expectedOrder)).some(([key, value]) => Object.hasOwn(changes, key) && changes[key] !== value)
           ? { $unset: { selectedRate: 1 } } : {}),
       }),
       { new: true, runValidators: true },

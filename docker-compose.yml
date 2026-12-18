@@ -4,7 +4,7 @@ services:
       context: .
       dockerfile: Dockerfile
     environment:
-      NODE_ENV: production
+      NODE_ENV: development
       LOG_LEVEL: ${COMPOSE_LOG_LEVEL:-info}
       PORT: ${API_CONTAINER_PORT:-4000}
       HOST: 0.0.0.0
@@ -70,7 +70,7 @@ services:
       dockerfile: Dockerfile
     command: ["node", "tracking-service/index.js"]
     environment:
-      NODE_ENV: production
+      NODE_ENV: development
       LOG_LEVEL: ${COMPOSE_LOG_LEVEL:-info}
       TRACKING_SERVICE_HOST: 0.0.0.0
       TRACKING_SERVICE_PORT: ${TRACKING_SERVICE_PORT:-4008}

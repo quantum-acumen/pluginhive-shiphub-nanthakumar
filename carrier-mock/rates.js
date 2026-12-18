@@ -3,7 +3,7 @@ import { carrierProfiles } from './rateCards.js'
 
 export { carrierProfiles }
 
-function validateShipment(input) {
+export function validateShipment(input) {
   const errors = []
   for (const field of ['origin', 'destination']) {
     if (
@@ -100,9 +100,19 @@ export function createMockLabel(input) {
     error.status = 400
     throw error
   }
-  const selectedRate = calculateRates(input).find(
-    (rate) => rate.rateId === input.rateId,
-  )
+  let selectedRate
+  if (input.configuredService !== undefined) {
+    // The API-key-protected mock receives the confirmed service from ShipHub's stored quote.
+    validateShipment(input)
+    const { carrierCode, serviceName } = input.configuredService ?? {}
+    const carrier = carrierProfiles.find(({ code }) => code === carrierCode)
+    if (carrier && typeof serviceName === 'string' && serviceName.trim() && serviceName.length <= 120 &&
+        typeof input.rateId === 'string' && /^RATE-[a-f\d]{16}$/i.test(input.rateId)) {
+      selectedRate = { carrierCode, carrierName: carrier.name, serviceName, rateId: input.rateId }
+    }
+  } else {
+    selectedRate = calculateRates(input).find((rate) => rate.rateId === input.rateId)
+  }
   if (!selectedRate) {
     const error = new Error('The selected carrier rate is no longer available.')
     error.status = 409

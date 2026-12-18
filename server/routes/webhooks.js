@@ -24,7 +24,7 @@ export function createWebhookRouter(
         const event = request.body
         if (
           !event || typeof event !== 'object' || Array.isArray(event) ||
-          !/^[a-z0-9-]{2,40}$/i.test(request.params.carrierCode) ||
+          !/^[a-z0-9_-]{2,40}$/i.test(request.params.carrierCode) ||
           typeof event.eventId !== 'string' || !event.eventId.trim() || event.eventId.length > 128 ||
           typeof event.trackingNumber !== 'string' || !event.trackingNumber.trim() || event.trackingNumber.length > 80 ||
           !Object.hasOwn(eventStatuses, event.eventType) ||
