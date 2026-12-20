@@ -3,7 +3,7 @@ import { carrierProfiles } from './rateCards.js'
 
 export { carrierProfiles }
 
-function validateShipment(input) {
+export function validateShipment(input) {
   const errors = []
   for (const field of ['origin', 'destination']) {
     if (
@@ -72,6 +72,7 @@ export function calculateRates(input) {
         carrier.code,
         input.origin.trim().toLowerCase(),
         input.destination.trim().toLowerCase(),
+        ...(input.shipmentType ? [input.shipmentType, input.senderCountryCode, input.receiverCountryCode] : []),
         input.weightKg,
         input.packageCount,
         lengthCm,
@@ -100,9 +101,19 @@ export function createMockLabel(input) {
     error.status = 400
     throw error
   }
-  const selectedRate = calculateRates(input).find(
-    (rate) => rate.rateId === input.rateId,
-  )
+  let selectedRate
+  if (input.configuredService !== undefined) {
+    // The API-key-protected mock receives the confirmed service from ShipHub's stored quote.
+    validateShipment(input)
+    const { carrierCode, serviceName } = input.configuredService ?? {}
+    const carrier = carrierProfiles.find(({ code }) => code === carrierCode)
+    if (carrier && typeof serviceName === 'string' && serviceName.trim() && serviceName.length <= 120 &&
+        typeof input.rateId === 'string' && /^RATE-[a-f\d]{16}$/i.test(input.rateId)) {
+      selectedRate = { carrierCode, carrierName: carrier.name, serviceName, rateId: input.rateId }
+    }
+  } else {
+    selectedRate = calculateRates(input).find((rate) => rate.rateId === input.rateId)
+  }
   if (!selectedRate) {
     const error = new Error('The selected carrier rate is no longer available.')
     error.status = 409
@@ -112,7 +123,10 @@ export function createMockLabel(input) {
     typeof input.clientOrderId === 'string' && input.clientOrderId.length <= 128
       ? input.clientOrderId
       : input.orderNumber
-  const labelKey = `${clientOrderId}:${input.orderNumber}:${input.rateId}`
+  // Label Generation Step 05.2 -> Use one stable label identity per structured order across carrier retries.
+  const labelKey = input.shipmentType
+    ? `${clientOrderId}:${input.orderNumber}`
+    : `${clientOrderId}:${input.orderNumber}:${input.rateId}`
   const suffix = createHash('sha256').update(labelKey).digest('hex').slice(0, 20).toUpperCase()
   return {
     carrierCode: selectedRate.carrierCode,

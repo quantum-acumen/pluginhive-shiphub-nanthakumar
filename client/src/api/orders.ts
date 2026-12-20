@@ -1,5 +1,7 @@
 import type {
   CreateOrderInput,
+  CustomsDocumentType,
+  ShipmentType,
   CarrierRate,
   OrderListRow,
   OrderStatus,
@@ -12,14 +14,36 @@ import { graphqlQuery, graphqlRequest } from './graphql'
 import { ApiError } from '../utils/errorHandler'
 
 const ORDER_FIELDS = `
-  id orderNumber customerName origin destination status shipmentDate
+  id orderNumber customerName productName productCategory origin destination status shipmentDate shipmentType
   estimatedDelivery sellerId packageCount weightKg createdAt
   selectedRate {
     rateId carrierCode carrierName serviceName price currency
     estimatedDeliveryDays selectedAt
     dimensions { lengthCm widthCm heightCm }
+    pricingBreakdown { configurationId revision zone pricingType baseRate chargeableWeightKg volumetricWeightKg total surcharge customsProcessingFee estimatedDutiesAndTaxes }
   }
 `
+
+const ORDER_DETAILS = `
+  ${ORDER_FIELDS}
+  senderCountryCode receiverCountryCode productId productQuantity
+  senderAddress { name street city region postalCode countryCode }
+  receiverAddress { name street city region postalCode countryCode }
+  dimensions { lengthCm widthCm heightCm }
+  customs { description hsCode countryOfOrigin declaredValue currency purpose incoterm senderTaxId receiverTaxId customsReference }
+`
+
+export interface SellerProduct { id: string; name: string; category: string }
+
+const productsPath = (sellerId: string) => `/api/v1/products?sellerId=${encodeURIComponent(sellerId)}`
+
+export async function getSellerProducts(sellerId: string) {
+  return (await read<{ data: SellerProduct[] }>(productsPath(sellerId))).data
+}
+
+export function addSellerProduct(sellerId: string, product: Omit<SellerProduct, 'id'>) {
+  return request<SellerProduct>(productsPath(sellerId), { method: 'POST', body: JSON.stringify(product) })
+}
 
 export interface OrderPage<T = ShippingOrder> {
   data: T[]
@@ -31,10 +55,11 @@ export interface OrderPage<T = ShippingOrder> {
   }
 }
 
-export async function searchOrders(text: string, page: number, pageSize: number, status?: OrderStatus): Promise<OrderPage<OrderListRow>> {
+export async function searchOrders(text: string, page: number, pageSize: number, status?: OrderStatus, shipmentType?: ShipmentType): Promise<OrderPage<OrderListRow>> {
   // Order Filter Step 02 -> Send the selected order status and any search term in the REST request.
   const query = new URLSearchParams({ page: String(page), limit: String(pageSize) })
   if (status) query.set('status', status)
+  if (shipmentType) query.set('shipmentType', shipmentType)
   if (text) query.set('q', text)
   const { data, pagination } = await read<{
     data: OrderListRow[]
@@ -81,7 +106,7 @@ export function getOrders(
 
 export function getOrder(id: string, revision = 0): Promise<ShippingOrder> {
   return graphqlQuery<{ order: ShippingOrder | null }, { id: string }>(
-    `query Order($id: ID!) { order(id: $id) { ${ORDER_FIELDS} shippingLabelGenerated } }`,
+    `query Order($id: ID!) { order(id: $id) { ${ORDER_DETAILS} shippingLabelGenerated } }`,
     { id },
     revision,
   ).then(({ order }) => {
@@ -103,7 +128,7 @@ export function createOrder(
   }>(
     `mutation CreateOrder($input: CreateOrderInput!, $sellerId: ID, $idempotencyKey: String) {
       createOrder(input: $input, sellerId: $sellerId, idempotencyKey: $idempotencyKey) {
-        ${ORDER_FIELDS}
+        ${ORDER_DETAILS}
       }
     }`,
     { input, ...(sellerId ? { sellerId } : {}), idempotencyKey },
@@ -120,16 +145,16 @@ export function updateOrder(
     input: CreateOrderInput
   }>(
     `mutation UpdateOrder($id: ID!, $input: CreateOrderInput!) {
-      updateOrder(id: $id, input: $input) { ${ORDER_FIELDS} shippingLabelGenerated }
+      updateOrder(id: $id, input: $input) { ${ORDER_DETAILS} shippingLabelGenerated }
     }`,
     { id, input },
   ).then(({ updateOrder }) => updateOrder)
 }
 
-export function assignOrder(id: string, sellerId: string): Promise<ShippingOrder> {
+export function assignOrder(id: string, sellerId: string, productId?: string): Promise<ShippingOrder> {
   return request<ShippingOrder>(
     `/api/v1/orders/${encodeURIComponent(id)}/seller`,
-    { method: 'PATCH', body: JSON.stringify({ sellerId }) },
+    { method: 'PATCH', body: JSON.stringify({ sellerId, productId }) },
   )
 }
 
@@ -158,8 +183,8 @@ export function updateOrderStatus(
 export async function getCarrierRates(
   orderId: string,
   dimensions: PackageDimensions,
-): Promise<{ rates: CarrierRate[]; unavailableCarriers: { carrierCode: string; reason: string }[] }> {
-  const response = await request<{ data: CarrierRate[]; unavailableCarriers?: { carrierCode: string; reason: string }[] }>(
+): Promise<{ rates: CarrierRate[]; unavailableCarriers: { carrierCode: string; serviceName?: string; reason: string }[] }> {
+  const response = await request<{ data: CarrierRate[]; unavailableCarriers?: { carrierCode: string; serviceName?: string; reason: string }[] }>(
     `/api/v1/orders/${encodeURIComponent(orderId)}/rates`,
     { method: 'POST', body: JSON.stringify({ dimensions }) },
   )
@@ -194,6 +219,13 @@ export function getShipmentDocument(
   type: 'label' | 'manifest',
 ): Promise<Record<string, unknown>> {
   return request<Record<string, unknown>>(
+    `/api/v1/orders/${encodeURIComponent(orderId)}/shipment/documents/${type}?format=preview`,
+  )
+}
+
+export function getCustomsDocument(orderId: string, type: CustomsDocumentType) {
+  // International Shipment Step 03 -> Read the generated document through GET /api/v1/orders/:id/shipment/documents/:type.
+  return request<{ fileName: string; html: string }>(
     `/api/v1/orders/${encodeURIComponent(orderId)}/shipment/documents/${type}?format=preview`,
   )
 }

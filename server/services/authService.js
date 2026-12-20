@@ -23,7 +23,7 @@ function invalidPasswordChangeSession() {
   return new HttpError(401, 'UNAUTHORIZED', 'Sign in again to set a new password.')
 }
 
-export function validateNewPassword({ password, confirmation }, email) {
+function validateNewPassword({ password, confirmation }, email) {
   if (typeof password !== 'string' || password.length > 128 || [...password.trim()].length < 15) {
     throw new HttpError(400, 'WEAK_PASSWORD', 'Use a password with at least 15 characters and at most 128.')
   }
@@ -135,7 +135,7 @@ export function createAuthService({
   }
 
   return {
-    async registerSeller(input, { carrierIds, actor } = {}) {
+    async registerSeller(input, { carrierIds, businessCategories, otherBusinessCategory, actor } = {}) {
       ensureJwtSecret(secret)
       const data = validateRegistration(input)
       if (await users.findByEmail(data.email)) {
@@ -144,6 +144,8 @@ export function createAuthService({
 
       const profile = { name: data.name, email: data.email, address: data.address }
       if (carrierIds !== undefined) profile.carrierIds = carrierIds
+      if (businessCategories !== undefined) profile.businessCategories = businessCategories
+      if (otherBusinessCategory !== undefined) profile.otherBusinessCategory = otherBusinessCategory
       const seller = actor ? await referenceService.createSeller(profile, actor) : await referenceService.createSeller(profile)
       let user
       try {

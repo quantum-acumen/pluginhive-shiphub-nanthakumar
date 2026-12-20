@@ -13,7 +13,7 @@ const eventFields = 'dashboardRevision dashboardChangedAt dashboardEvent dashboa
 const batchSize = 50
 const abandonedHoldMs = 30_000
 const sources = {
-  order: { model: Order, fields: 'sellerId orderNumber customerName productName origin destination shipmentDate estimatedDelivery status dashboardDeleted' },
+  order: { model: Order, fields: 'sellerId orderNumber customerName productName shipmentType origin destination shipmentDate estimatedDelivery status dashboardDeleted' },
   shipment: { model: Shipment, fields: 'orderId status carrierCode carrierName trackingNumber' },
 }
 
@@ -28,7 +28,7 @@ function orderFields(record) {
   return {
     ...searchChange,
     sellerId, deleted: false, orderNumber, customerName, productName: record.productName ?? null,
-    origin, destination, shipmentDate, estimatedDelivery, orderStatus: status, createdAt,
+    shipmentType: record.shipmentType ?? null, origin, destination, shipmentDate, estimatedDelivery, orderStatus: status, createdAt,
   }
 }
 

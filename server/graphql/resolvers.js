@@ -24,6 +24,7 @@ function toSellerResponse(seller, isActive = seller?.isActive ?? null) {
   return {
     ...seller,
     carrierIds: seller.carrierIds ?? [],
+    businessCategories: seller.businessCategories ?? [],
     isActive,
     createdAt:
       seller.createdAt instanceof Date

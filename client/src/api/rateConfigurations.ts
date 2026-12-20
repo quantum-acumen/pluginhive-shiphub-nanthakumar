@@ -1,3 +1,4 @@
+import type { PackageDimensions, ShipmentType } from '../types/order'
 import { read, request } from './request'
 
 export interface CarrierRateCard {
@@ -12,50 +13,84 @@ export interface CarrierRateCard {
   maximumWeightKg: number
 }
 
-export interface RateConfigurationInput {
-  sellerId: string | null
-  service: string
-  currency: string
-  markupType: 'fixed' | 'percentage'
-  markup: number
-  shippingCharge: number
-  surcharge: number
-  isActive: boolean
-  revision?: number
-}
-
-export interface RateConfiguration extends RateConfigurationInput {
-  id: string
-  revision: number
-}
-
-interface RateConfigurationPage {
-  data: RateConfiguration[]
-  pagination: { page: number; totalPages: number }
-}
-
-function path(carrierId: string) {
-  return `/api/v1/carriers/${encodeURIComponent(carrierId)}/rate-configurations`
-}
-
 export async function getCarrierRateCard(carrierId: string) {
   const result = await read<{ data: CarrierRateCard }>(`/api/v1/carriers/${encodeURIComponent(carrierId)}/rate-card`)
   return result.data
 }
 
-export function listRateConfigurations(carrierId: string, page: number) {
-  return read<RateConfigurationPage>(`${path(carrierId)}?page=${page}`)
+export interface WeightSlab {
+  fromKg: number
+  toKg: number
+  price: number
 }
 
-export function saveRateConfiguration(carrierId: string, input: RateConfigurationInput, id?: string) {
-  return request<RateConfiguration>(id ? `${path(carrierId)}/${encodeURIComponent(id)}` : path(carrierId), {
-    method: id ? 'PATCH' : 'POST',
-    body: JSON.stringify(input),
+export interface BaseRateConfigurationInput {
+  serviceName: string
+  shipmentType?: ShipmentType
+  originCountries?: string[]
+  destinationCountries?: string[]
+  surcharge?: number
+  customsProcessingFee?: number
+  estimatedDutiesAndTaxes?: number
+  zone: string
+  currency: string
+  pricingType: 'linear' | 'slab'
+  basePrice?: number
+  pricePerKg?: number
+  slabs: WeightSlab[]
+  minimumWeightKg: number
+  maximumWeightKg: number
+  volumetricDivisor: number
+  roundingIncrementKg: number
+  maximumDimensions: PackageDimensions
+  origins: string[]
+  destinations: string[]
+  productCategories: string[]
+  deliveryDays: number
+  effectiveStart: string
+  effectiveEnd: string | null
+  isActive: boolean
+  revision?: number
+}
+
+export interface BaseRateConfiguration extends BaseRateConfigurationInput {
+  id: string
+  revision: number
+  createdBy: string
+  updatedBy: string
+  createdAt: string
+  updatedAt: string
+}
+
+const baseRatePath = (carrierId: string) => `/api/v1/carriers/${encodeURIComponent(carrierId)}/rate-card/configurations`
+
+function prepareBaseRate(input: BaseRateConfigurationInput) {
+  const entries = (values: string[]) => values.map((value) => value.trim()).filter(Boolean)
+  return { ...input, origins: entries(input.origins), destinations: entries(input.destinations),
+    productCategories: entries(input.productCategories),
+    originCountries: entries(input.originCountries ?? []), destinationCountries: entries(input.destinationCountries ?? []),
+    ...(input.shipmentType !== 'INTERNATIONAL' ? { customsProcessingFee: undefined, estimatedDutiesAndTaxes: undefined } : {}),
+  }
+}
+
+export function listBaseRates(carrierId: string) {
+  return read<{ data: BaseRateConfiguration[]; currencies: string[] }>(baseRatePath(carrierId))
+}
+
+export function saveBaseRate(carrierId: string, input: BaseRateConfigurationInput, id?: string) {
+  return request<BaseRateConfiguration>(baseRatePath(carrierId) + (id ? `/${encodeURIComponent(id)}` : ''), {
+    method: id ? 'PATCH' : 'POST', body: JSON.stringify(prepareBaseRate(input)),
   })
 }
 
-export function listRateConfigurationHistory(carrierId: string, configurationId: string, page: number) {
-  return read<{ data: { revision: number; actor: string; changedAt: string; after: RateConfigurationInput }[] }>(
-    `${path(carrierId)}/${encodeURIComponent(configurationId)}/history?page=${page}`,
+export function setBaseRateStatus(carrierId: string, rate: BaseRateConfiguration) {
+  return request<BaseRateConfiguration>(`${baseRatePath(carrierId)}/${encodeURIComponent(rate.id)}/status`, {
+    method: 'PATCH', body: JSON.stringify({ revision: rate.revision, isActive: !rate.isActive }),
+  })
+}
+
+export function getBaseRateHistory(carrierId: string, id: string, page: number) {
+  return read<{ data: { revision: number; changedAt: string; actor: string; after: BaseRateConfigurationInput }[] }>(
+    `${baseRatePath(carrierId)}/${encodeURIComponent(id)}/history?page=${page}`,
   )
 }

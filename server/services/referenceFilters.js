@@ -1,6 +1,7 @@
 import { HttpError } from '../errors.js'
 import { isValidDate, validateId } from '../utils/commons.js'
 import { parseOrderListQuery } from '../utils/validations.js'
+import { sellerBusinessCategories } from './sellerBusinessCategories.js'
 
 export async function listReferencePage(repository, kind, query, getAccountStatuses) {
   const { page, pageSize } = parseOrderListQuery(query)
@@ -20,6 +21,12 @@ export async function listReferencePage(repository, kind, query, getAccountStatu
   const name = text('name', 120)
   const service = text('service', 120)
   const email = text('email', 254)
+  const businessCategory = kind === 'seller' ? text('businessCategory', 80) : null
+  const otherBusinessCategory = kind === 'seller' ? text('otherBusinessCategory', 80) : null
+  if ((businessCategory && !sellerBusinessCategories.includes(businessCategory)) ||
+      (otherBusinessCategory && businessCategory !== 'Other')) {
+    throw new HttpError(400, 'INVALID_FILTER', 'Select a valid seller business category.')
+  }
   const assignmentId = kind === 'seller' ? query.carrierId : query.sellerId
   if (assignmentId !== undefined) validateId(assignmentId)
   const { createdFrom = null, createdTo = null } = query
@@ -30,6 +37,7 @@ export async function listReferencePage(repository, kind, query, getAccountStatu
   const isActive = status === undefined ? null : status === 'active'
   const allStatuses = kind === 'seller' && isActive !== null ? await getAccountStatuses() : null
   const { data, total } = await repository({ page, pageSize, isActive, sort, name, email,
+    businessCategory, otherBusinessCategory,
     service, assignmentId: assignmentId ?? null, createdFrom, createdTo,
     activeIds: allStatuses?.filter((item) => item.isActive).map(({ sellerId }) => sellerId) ?? [],
     inactiveIds: allStatuses?.filter((item) => item.isActive === false).map(({ sellerId }) => sellerId) ?? [],

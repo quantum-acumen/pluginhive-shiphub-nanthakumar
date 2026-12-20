@@ -1,3 +1,28 @@
+x-postgres-ca: &postgres-ca
+  type: bind
+  source: ./secrets/compose-postgres-tls/ca.crt
+  target: /run/shiphub-postgres-ca.crt
+  read_only: true
+  bind:
+    create_host_path: false
+
+x-postgres-startup: &postgres-startup
+  type: bind
+  source: ./infra/local/postgres-tls-entrypoint.sh
+  target: /usr/local/bin/shiphub-postgres-tls
+  read_only: true
+  bind:
+    create_host_path: false
+
+x-postgres-health: &postgres-health
+  test:
+    - CMD-SHELL
+    - 'PGPASSWORD="$${POSTGRES_PASSWORD}" PGSSLMODE=verify-full PGSSLROOTCERT=/run/shiphub-postgres-ca.crt psql -h "$$(hostname)" -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}" -Atqc "SELECT 1"'
+  interval: 5s
+  timeout: 3s
+  retries: 10
+  start_period: 10s
+
 services:
   api:
     build:
@@ -12,7 +37,7 @@ services:
       INTERNAL_API_HOST: 0.0.0.0
       CLIENT_ORIGIN: ${CLIENT_ORIGIN:?Set CLIENT_ORIGIN in .env}
       MONGODB_URI: mongodb://mongo:27017/shiphub
-      DATABASE_URL: postgresql://shiphub:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/shiphub
+      DATABASE_URL: postgresql://shiphub:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/shiphub?sslmode=verify-full&sslrootcert=/run/shiphub-postgres-ca.crt
       MONGO_SERVER_SELECTION_TIMEOUT_MS: ${MONGO_SERVER_SELECTION_TIMEOUT_MS:-5000}
       POSTGRES_CONNECTION_TIMEOUT_MS: ${POSTGRES_CONNECTION_TIMEOUT_MS:-5000}
       POSTGRES_POOL_MAX: ${POSTGRES_POOL_MAX:-10}
@@ -41,6 +66,8 @@ services:
       REDIS_URL: redis://redis:6379
       OTEL_SERVICE_NAME: order-service
       OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
+    volumes:
+      - *postgres-ca
     ports:
       - "${API_PORT:-4000}:${API_CONTAINER_PORT:-4000}"
     depends_on:
@@ -74,7 +101,7 @@ services:
       LOG_LEVEL: ${COMPOSE_LOG_LEVEL:-info}
       TRACKING_SERVICE_HOST: 0.0.0.0
       TRACKING_SERVICE_PORT: ${TRACKING_SERVICE_PORT:-4008}
-      TRACKING_DATABASE_URL: postgresql://shiphub:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@tracking-postgres:5432/shiphub_tracking
+      TRACKING_DATABASE_URL: postgresql://shiphub:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@tracking-postgres:5432/shiphub_tracking?sslmode=verify-full&sslrootcert=/run/shiphub-postgres-ca.crt
       POSTGRES_CONNECTION_TIMEOUT_MS: ${POSTGRES_CONNECTION_TIMEOUT_MS:-5000}
       POSTGRES_POOL_MAX: ${POSTGRES_POOL_MAX:-10}
       AWS_REGION: ${AWS_REGION:?Set AWS_REGION in .env}
@@ -92,6 +119,8 @@ services:
       S3_FORCE_PATH_STYLE: ${S3_FORCE_PATH_STYLE:-false}
       OTEL_SERVICE_NAME: tracking-service
       OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
+    volumes:
+      - *postgres-ca
     ports:
       - "127.0.0.1:${TRACKING_SERVICE_PORT:-4008}:${TRACKING_SERVICE_PORT:-4008}"
     depends_on:
@@ -111,20 +140,25 @@ services:
 
   tracking-postgres:
     image: postgres:17-alpine
+    entrypoint: ["sh", "/usr/local/bin/shiphub-postgres-tls"]
+    hostname: tracking-postgres
     environment:
       POSTGRES_DB: shiphub_tracking
       POSTGRES_USER: shiphub
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
     volumes:
       - tracking-postgres-data:/var/lib/postgresql/data
+      - *postgres-ca
+      - *postgres-startup
+      - type: bind
+        source: ./secrets/compose-postgres-tls/tracking-postgres
+        target: /run/shiphub-postgres-source
+        read_only: true
+        bind:
+          create_host_path: false
     ports:
       - "127.0.0.1:${TRACKING_POSTGRES_LOCAL_PORT:-5434}:5432"
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
-      interval: 5s
-      timeout: 3s
-      retries: 10
-      start_period: 10s
+    healthcheck: *postgres-health
     restart: unless-stopped
 
   redis:
@@ -212,18 +246,23 @@ services:
 
   postgres:
     image: postgres:17-alpine
+    entrypoint: ["sh", "/usr/local/bin/shiphub-postgres-tls"]
+    hostname: postgres
     environment:
       POSTGRES_DB: shiphub
       POSTGRES_USER: shiphub
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
     volumes:
       - postgres-data:/var/lib/postgresql/data
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
-      interval: 5s
-      timeout: 3s
-      retries: 10
-      start_period: 10s
+      - *postgres-ca
+      - *postgres-startup
+      - type: bind
+        source: ./secrets/compose-postgres-tls/postgres
+        target: /run/shiphub-postgres-source
+        read_only: true
+        bind:
+          create_host_path: false
+    healthcheck: *postgres-health
     restart: unless-stopped
 
 volumes:

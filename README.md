@@ -32,7 +32,7 @@ Use `GET /search/orders` with a seller or admin bearer token. The same handler i
 - Supply `q` for typo-tolerant search across customer and product names. Include the optional `productName` field in order create or update requests to make new product names searchable. Existing orders are still searchable by customer name.
 - Use `page` and `limit` for pagination. Filter-only results sort by newest shipment date and order ID. Free-text results sort by relevance and paginate matching, authorized orders within the first 1,000 ranked candidates. Admins can supply `sellerId`; seller requests always use the account from the bearer token.
 
-Start the local OpenSearch container and enable it for the Compose API with the local override. The override binds OpenSearch to loopback and disables its security plugin for development.
+Generate the local PostgreSQL TLS files as shown below, then start the local OpenSearch container and enable it for the Compose API with the local override. The override binds OpenSearch to loopback and disables its security plugin for development.
 
 ```sh
 docker compose -f docker-compose.yml -f docker-compose.local.yml up -d --build opensearch api
@@ -55,6 +55,8 @@ See the [Day 39 ADR](./docs/iteration-9.md#keep-opensearch-local-for-order-searc
 
 ## Run the complete stack with Docker Compose
 
+Use Bash and OpenSSL 3 to create the local PostgreSQL CA and the certificates for the two database hostnames. Compose runs the API and Tracking Service in production mode and uses `sslmode=verify-full`. Each database receives its own key pair. The application containers mount the CA certificate.
+
 ```sh
 test -f .env || cp .env.example .env
 # Set ADMIN_EMAIL, ADMIN_PASSWORD, USER_ADMIN_API_KEY, JWT_SECRET,
@@ -64,6 +66,7 @@ test -f .env || cp .env.example .env
 # copy the queue and bucket names from its outputs. Generate secrets with:
 # node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"
 chmod 600 .env
+bash infra/local/create-postgres-tls.sh
 docker compose up --build
 ```
 
@@ -87,6 +90,7 @@ npm ci
 npm ci --prefix client
 test -f .env || cp .env.example .env
 test -f client/.env || cp client/.env.example client/.env
+bash infra/local/create-postgres-tls.sh
 docker compose -f docker-compose.yml -f docker-compose.local.yml up -d mongo postgres tracking-postgres
 npm run dev
 ```
@@ -142,7 +146,8 @@ npm run test:carrier
 To run the real database boundary tests locally, start isolated services and set the two test-only URLs. Do not point these variables at development or production databases; the Mongo test drops its selected database.
 
 ```sh
-docker compose up -d mongo postgres
+bash infra/local/create-postgres-tls.sh
+docker compose -f docker-compose.yml -f docker-compose.local.yml up -d mongo postgres
 docker compose exec postgres psql -U shiphub -d postgres -c 'CREATE DATABASE shiphub_test;'
 export TEST_MONGODB_URI=mongodb://127.0.0.1:27018/shiphub_test
 export TEST_DATABASE_URL=postgresql://shiphub:shiphub_local@127.0.0.1:5433/shiphub_test

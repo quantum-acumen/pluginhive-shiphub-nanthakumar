@@ -186,53 +186,20 @@ INSERT INTO seller_carriers (seller_id, carrier_id)
 SELECT id, carrier_id FROM sellers WHERE carrier_id IS NOT NULL
 ON CONFLICT (seller_id, carrier_id) DO NOTHING;
 
-DO $migration$
-DECLARE seller_id_type TEXT;
-DECLARE carrier_id_type TEXT;
-BEGIN
-  SELECT format_type(atttypid, atttypmod) INTO seller_id_type
-  FROM pg_attribute WHERE attrelid = 'sellers'::regclass AND attname = 'id';
-  SELECT format_type(atttypid, atttypmod) INTO carrier_id_type
-  FROM pg_attribute WHERE attrelid = 'carriers'::regclass AND attname = 'id';
-
-  EXECUTE format($schema$
-    CREATE TABLE IF NOT EXISTS rate_configurations (
-      id UUID PRIMARY KEY,
-      carrier_id %s NOT NULL REFERENCES carriers(id) ON DELETE CASCADE,
-      seller_id %s REFERENCES sellers(id) ON DELETE CASCADE,
-      service VARCHAR(120) NOT NULL CHECK (length(trim(service)) > 0),
-      service_key VARCHAR(120) GENERATED ALWAYS AS (lower(trim(service))) STORED,
-      currency VARCHAR(3) NOT NULL CHECK (currency ~ '^[A-Z]{3}$'),
-      markup_type VARCHAR(10) NOT NULL CHECK (markup_type IN ('fixed', 'percentage')),
-      markup NUMERIC(10, 2) NOT NULL CHECK (markup BETWEEN 0 AND 1000000),
-      shipping_charge NUMERIC(10, 2) NOT NULL CHECK (shipping_charge BETWEEN 0 AND 1000000),
-      surcharge NUMERIC(10, 2) NOT NULL CHECK (surcharge BETWEEN 0 AND 1000000),
-      is_active BOOLEAN NOT NULL DEFAULT TRUE,
-      revision INTEGER NOT NULL DEFAULT 1,
-      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-      CHECK (markup_type <> 'percentage' OR markup <= 1000)
-    )
-  $schema$, carrier_id_type, seller_id_type);
-END
-$migration$;
-
-CREATE UNIQUE INDEX IF NOT EXISTS rate_configuration_default_scope_idx
-  ON rate_configurations(carrier_id, service_key, currency) WHERE seller_id IS NULL;
-CREATE UNIQUE INDEX IF NOT EXISTS rate_configuration_seller_scope_idx
-  ON rate_configurations(carrier_id, seller_id, service_key, currency) WHERE seller_id IS NOT NULL;
-
-CREATE INDEX IF NOT EXISTS rate_configuration_active_scope_idx
-  ON rate_configurations(carrier_id, seller_id) WHERE is_active;
-
-CREATE TABLE IF NOT EXISTS rate_configuration_history (
-  configuration_id UUID NOT NULL,
-  revision INTEGER NOT NULL,
-  actor TEXT NOT NULL,
-  before_change JSONB,
-  after_change JSONB NOT NULL,
-  changed_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-  PRIMARY KEY (configuration_id, revision)
-);
-
 CREATE INDEX IF NOT EXISTS sellers_created_id_idx ON sellers(created_at, id);
 CREATE INDEX IF NOT EXISTS carriers_created_id_idx ON carriers(created_at, id);
+
+ALTER TABLE sellers
+  ADD COLUMN IF NOT EXISTS business_categories TEXT[] NOT NULL DEFAULT '{}';
+
+ALTER TABLE sellers
+  ADD COLUMN IF NOT EXISTS other_business_category VARCHAR(80)
+    CHECK (CASE WHEN 'Other' = ANY(business_categories)
+      THEN other_business_category IS NOT NULL AND LENGTH(TRIM(other_business_category)) > 0
+      ELSE other_business_category IS NULL END);
+
+CREATE INDEX IF NOT EXISTS sellers_business_categories_idx ON sellers USING GIN (business_categories);
+
+-- A NULL policy preserves the existing domestic carrier integration.
+ALTER TABLE carriers ADD COLUMN IF NOT EXISTS shipping_capabilities JSONB
+  CHECK (shipping_capabilities IS NULL OR jsonb_typeof(shipping_capabilities) = 'object');

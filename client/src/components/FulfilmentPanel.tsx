@@ -1,5 +1,6 @@
 import ErrorMessage from './common/ErrorMessage'
 import { ApiError, errorMessage } from '../utils/errorHandler'
+import { rateMoney, rateUnavailableMessage } from '../utils/rateDisplay'
 import { memo, useEffect, useMemo, useState } from 'react'
 import type { FormEvent } from 'react'
 import {
@@ -9,6 +10,7 @@ import {
   getCarrierRates,
   getShipment,
   getShipmentDocument,
+  getCustomsDocument,
   markShipmentStatus,
   selectCarrierRate,
 } from '../api/orders'
@@ -20,6 +22,7 @@ import {
 } from '../utils/shippingLabel'
 import type {
   CarrierRate,
+  CustomsDocumentType,
   PackageDimensions,
   ShippingOrder,
   ShippingShipment,
@@ -31,11 +34,7 @@ interface FulfilmentPanelProps {
   onLabelGenerated: (orderId: string) => void
 }
 
-const initialDimensions: PackageDimensions = {
-  lengthCm: 30,
-  widthCm: 20,
-  heightCm: 10,
-}
+import { defaultPackageDimensions } from '../utils/shipmentDraft'
 
 type ManualShipmentStatus = 'PickedUp' | 'InTransit' | 'OutForDelivery' | 'Delivered'
 
@@ -61,8 +60,8 @@ const trackingTimeFormatter = new Intl.DateTimeFormat('en', {
 const trackingPollIntervalMs = 8000
 
 function FulfilmentPanel({ order, onOrderUpdated, onLabelGenerated }: FulfilmentPanelProps) {
-  const [dimensions, setDimensions] =
-    useState<PackageDimensions>(initialDimensions)
+  const [draftDimensions, setDimensions] = useState<PackageDimensions>(defaultPackageDimensions)
+  const dimensions = order.dimensions ?? draftDimensions
   const [changingRate, setChangingRate] = useState(false)
   const cancelled = order.status === 'Cancelled'
   const [rates, setRates] = useState<CarrierRate[]>([])
@@ -77,6 +76,7 @@ function FulfilmentPanel({ order, onOrderUpdated, onLabelGenerated }: Fulfilment
   const [manifestLoading, setManifestLoading] = useState(false)
   const [statusLoading, setStatusLoading] = useState(false)
   const [documentLoading, setDocumentLoading] = useState<'label' | 'manifest' | null>(null)
+  const [customsDocumentLoading, setCustomsDocumentLoading] = useState<CustomsDocumentType | null>(null)
   const [error, setError] = useState<string | null>(null)
   const events = shipment?.events
   const trackingActivity = useMemo(() => (
@@ -90,6 +90,24 @@ function FulfilmentPanel({ order, onOrderUpdated, onLabelGenerated }: Fulfilment
   const shouldPoll = shipmentStatus !== undefined &&
     shipmentStatus !== 'Delivered' && shipmentStatus !== 'Cancelled' &&
     !shipmentLoading && !manifestLoading && !statusLoading
+
+  async function downloadCustomsDocument(type: CustomsDocumentType) {
+    setCustomsDocumentLoading(type)
+    setError(null)
+    try {
+      const document = await getCustomsDocument(order.id, type)
+      const url = URL.createObjectURL(new Blob([document.html], { type: 'text/html' }))
+      const link = window.document.createElement('a')
+      link.href = url
+      link.download = document.fileName
+      link.click()
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+    } catch (cause) {
+      setError(errorMessage(cause, 'Unable to download the customs document.'))
+    } finally {
+      setCustomsDocumentLoading(null)
+    }
+  }
 
   const refreshShipment = async () => {
     setShipmentLoading(true)
@@ -170,7 +188,8 @@ function FulfilmentPanel({ order, onOrderUpdated, onLabelGenerated }: Fulfilment
       const result = await getCarrierRates(order.id, dimensions)
       // Rate Comparison Step 07 -> Display quotes and identify carriers that could not return rates.
       setRates(result.rates)
-      setUnavailableCarriers(result.unavailableCarriers.map(({ carrierCode }) => carrierCode))
+      setUnavailableCarriers(result.unavailableCarriers.map(({ carrierCode, serviceName, reason }) =>
+        `${serviceName ? `${carrierCode} / ${serviceName}` : carrierCode} — ${rateUnavailableMessage(reason)}`))
       setHasRequestedRates(true)
     } catch (cause) {
       setError(errorMessage(cause, 'Unable to retrieve carrier rates.', true))
@@ -341,13 +360,23 @@ function FulfilmentPanel({ order, onOrderUpdated, onLabelGenerated }: Fulfilment
           <dl className="detail-grid shipment-details">
             <div><dt>Carrier</dt><dd>{shipment.carrierName} · {shipment.serviceName}</dd></div>
             <div><dt>Label reference</dt><dd>{shipment.labelReference}</dd></div>
+            {shipment.customsDocuments?.map(({ type, title }) => (
+              <button key={type} className="secondary-button" type="button"
+                disabled={customsDocumentLoading !== null} onClick={() => void downloadCustomsDocument(type)}>
+                {customsDocumentLoading === type ? 'Downloading…' : `Download ${title.toLowerCase()}`}
+              </button>
+            ))}
             {shipment.manifestReference && (
               <div><dt>Manifest</dt><dd>{shipment.manifestReference}</dd></div>
             )}
             <div>
               <dt>Shipping cost</dt>
-              <dd>{shipment.currency} {shipment.price.toFixed(2)}</dd>
+              <dd>{rateMoney(shipment.price, shipment.currency)}</dd>
             </div>
+            {order.selectedRate?.pricingBreakdown?.estimatedDutiesAndTaxes != null && <div>
+              <dt>Estimated duties and taxes</dt>
+              <dd>{rateMoney(order.selectedRate.pricingBreakdown.estimatedDutiesAndTaxes, shipment.currency)}</dd>
+            </div>}
           </dl>
           <h3>Tracking activity</h3>
           {trackingActivity.length ? (
@@ -382,6 +411,12 @@ function FulfilmentPanel({ order, onOrderUpdated, onLabelGenerated }: Fulfilment
               {documentLoading === 'label' ? 'Preparing label…' : 'Open stored label'}
               
             </button> */}
+            {shipment.customsDocuments?.map(({ type, title }) => (
+              <button key={type} className="secondary-button" type="button"
+                disabled={customsDocumentLoading !== null} onClick={() => void downloadCustomsDocument(type)}>
+                {customsDocumentLoading === type ? 'Downloading…' : `Download ${title.toLowerCase()}`}
+              </button>
+            ))}
             {shipment.manifestReference && (
               <button
                 className="secondary-button"
@@ -427,9 +462,8 @@ function FulfilmentPanel({ order, onOrderUpdated, onLabelGenerated }: Fulfilment
                 <strong>
                   {order.selectedRate.carrierName} · {order.selectedRate.serviceName}
                 </strong>
+                <RateCharges rate={order.selectedRate} />
                 <span>
-                  {order.selectedRate.currency} {order.selectedRate.price.toFixed(2)}
-                  {' · '}
                   {order.selectedRate.estimatedDeliveryDays} day
                   {order.selectedRate.estimatedDeliveryDays === 1 ? '' : 's'}
                 </span>
@@ -457,9 +491,10 @@ function FulfilmentPanel({ order, onOrderUpdated, onLabelGenerated }: Fulfilment
                     <input
                       id={`${field}-${order.id}`}
                       type="number"
-                      min="0.1"
+                      min="0.01"
                       max="300"
-                      step="0.1"
+                      step="any"
+                      readOnly={Boolean(order.dimensions)}
                       required
                       value={dimensions[field]}
                       onChange={(event) =>
@@ -480,18 +515,16 @@ function FulfilmentPanel({ order, onOrderUpdated, onLabelGenerated }: Fulfilment
                   {ratesLoading ? 'Comparing rates…' : 'Compare rates'}
                 </button>
               </div>
-              {rates.length === 0 && !ratesLoading && (
+              {rates.length === 0 && !ratesLoading && unavailableCarriers.length === 0 && (
                 <p className="muted-copy">
-                  {unavailableCarriers.length
-                    ? `Carrier unavailable: ${unavailableCarriers.join(', ')}. Please try again shortly.`
-                    : hasRequestedRates
+                  {hasRequestedRates
                     ? 'No carrier services can deliver this shipment with those details.'
                     : 'Compare rates to see available carrier services and prices.'}
                 </p>
               )}
-              {rates.length > 0 && unavailableCarriers.length > 0 && <ErrorMessage
+              {unavailableCarriers.length > 0 && <ErrorMessage
                 type="warning"
-                message={`Showing available rates. Temporarily unavailable: ${unavailableCarriers.join(', ')}.`}
+                message={unavailableCarriers.join('. ') + '.'}
               />}
               {rates.length > 0 && (
                 <ul className="rate-list">
@@ -504,7 +537,7 @@ function FulfilmentPanel({ order, onOrderUpdated, onLabelGenerated }: Fulfilment
                           {rate.estimatedDeliveryDays === 1 ? '' : 's'}
                         </span>
                       </div>
-                      <strong>{rate.currency} {rate.price.toFixed(2)}</strong>
+                      <RateCharges rate={rate} />
                       <button
                         className="secondary-button"
                         type="button"
@@ -524,6 +557,16 @@ function FulfilmentPanel({ order, onOrderUpdated, onLabelGenerated }: Fulfilment
       {error && <ErrorMessage message={error} />}
     </section>
   )
+}
+
+function RateCharges({ rate }: { rate: CarrierRate }) {
+  const { surcharge, customsProcessingFee, estimatedDutiesAndTaxes } = rate.pricingBreakdown ?? {}
+  return <div>
+    <strong>Shipping {rateMoney(rate.price, rate.currency)}</strong>
+    {!!surcharge && <span>Includes surcharge {rateMoney(surcharge, rate.currency)}</span>}
+    {!!customsProcessingFee && <span>Includes customs processing {rateMoney(customsProcessingFee, rate.currency)}</span>}
+    {estimatedDutiesAndTaxes != null && <span>Estimated duties and taxes {rateMoney(estimatedDutiesAndTaxes, rate.currency)}</span>}
+  </div>
 }
 
 export default memo(FulfilmentPanel)

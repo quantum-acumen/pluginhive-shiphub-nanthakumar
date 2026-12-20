@@ -19,14 +19,14 @@ try {
   await client.query(schema)
   const transactionTables = await client.query(`
     SELECT table_name FROM information_schema.tables
-    WHERE table_schema = current_schema() AND table_name IN ('carriers', 'sellers', 'seller_carriers', 'rate_configurations', 'rate_configuration_history')
+    WHERE table_schema = current_schema() AND table_name IN ('carriers', 'sellers', 'seller_carriers')
   `)
-  if (transactionTables.rowCount !== 5) throw new Error('Schema did not create the reference tables and carrier assignments.')
+  if (transactionTables.rowCount !== 3) throw new Error('Schema did not create the reference tables and carrier assignments.')
   await client.query('ROLLBACK')
 
   const afterRollback = await client.query(`
     SELECT table_name FROM information_schema.tables
-    WHERE table_schema = current_schema() AND table_name IN ('carriers', 'sellers', 'seller_carriers', 'rate_configurations', 'rate_configuration_history')
+    WHERE table_schema = current_schema() AND table_name IN ('carriers', 'sellers', 'seller_carriers')
   `)
   if (afterRollback.rowCount !== 0) throw new Error('Schema rollback left reference tables behind.')
 
@@ -42,6 +42,14 @@ try {
   `)
   if (carrierType.rows[0]?.data_type !== 'uuid' || sellerCarrierType.rows[0]?.data_type !== 'uuid') {
     throw new Error('Seller carrier reference must use the carriers UUID type.')
+  }
+  const capability = { shipmentTypes: ['DOMESTIC'], originCountries: ['US'] }
+  await client.query("UPDATE carriers SET shipping_capabilities = $1 WHERE code = 'swiftship'", [capability])
+  await client.query(schema)
+  const { rows: [carrier] } = await client.query("SELECT shipping_capabilities FROM carriers WHERE code = 'swiftship'")
+  if (JSON.stringify(carrier?.shipping_capabilities?.shipmentTypes) !== JSON.stringify(capability.shipmentTypes) ||
+      carrier?.shipping_capabilities?.originCountries?.[0] !== 'US') {
+    throw new Error('Repeating the migration changed carrier shipping capabilities.')
   }
   await client.query('BEGIN')
   try {
@@ -76,6 +84,16 @@ try {
     await client.query(schema)
     const { rowCount } = await client.query('SELECT 1 FROM seller_carriers WHERE is_active')
     if (rowCount !== 0) throw new Error('Repeating the migration reactivated a revoked assignment.')
+    const { rows: [categories] } = await client.query('SELECT business_categories, other_business_category FROM sellers WHERE id = 1')
+    if (categories?.business_categories.length !== 0 || categories.other_business_category !== null) {
+      throw new Error('Existing sellers must start with empty business categories.')
+    }
+    await client.query("UPDATE sellers SET business_categories = ARRAY['Electronics', 'Other'], other_business_category = 'Instruments' WHERE id = 1")
+    await client.query(schema)
+    const { rows: [savedCategories] } = await client.query('SELECT business_categories, other_business_category FROM sellers WHERE id = 1')
+    if (savedCategories.business_categories.join(',') !== 'Electronics,Other' || savedCategories.other_business_category !== 'Instruments') {
+      throw new Error('Repeating the migration changed seller business categories.')
+    }
   } finally {
     await client.query('ROLLBACK')
   }

@@ -1,4 +1,4 @@
-import type { ShippingOrder, ShippingShipment } from '../types/order'
+import type { ShippingAddress, ShippingOrder, ShippingShipment } from '../types/order'
 
 type DocumentView = 'parcel-label' | 'stored-label' | 'manifest'
 type StoredDocument = Record<string, unknown>
@@ -121,6 +121,11 @@ function writeDocument(
   tab.focus()
 }
 
+function addressText(address: ShippingAddress) {
+  return [address.street, [address.city, address.region, address.postalCode].filter(Boolean).join(' '), address.countryCode]
+    .filter(Boolean).join('\n')
+}
+
 export function renderShippingLabel(tab: Window, order: ShippingOrder, shipment: ShippingShipment): void {
   const dimensions = order.selectedRate?.dimensions
   const size = dimensions ? ` · ${dimensions.lengthCm} × ${dimensions.widthCm} × ${dimensions.heightCm} cm` : ''
@@ -130,10 +135,11 @@ export function renderShippingLabel(tab: Window, order: ShippingOrder, shipment:
       <header><h1>Shipping label</h1><strong>${escapeHtml(shipment.carrierName)} / ${escapeHtml(shipment.serviceName)}</strong></header>
       <section class="recipient">
         <h2>Ship to</h2>
-        <strong>${escapeHtml(order.customerName)}</strong>
-        <p class="route">${escapeHtml(order.destination)}</p>
+        <strong>${escapeHtml(order.receiverAddress?.name ?? order.customerName)}</strong>
+        <p class="route">${escapeHtml(order.receiverAddress ? addressText(order.receiverAddress) : order.destination)}</p>
       </section>
-      <section><h2>Ship from</h2><p class="route">${escapeHtml(order.origin)}</p></section>
+      <section><h2>Ship from</h2><p class="route">${escapeHtml(order.senderAddress
+        ? `${order.senderAddress.name}\n${addressText(order.senderAddress)}` : order.origin)}</p></section>
       <section class="tracking"><h2>Tracking number</h2><strong class="identifier">${escapeHtml(shipment.trackingNumber)}</strong></section>
       <footer>
         <p>${escapeHtml(packages)} · ${escapeHtml(order.weightKg)} kg${escapeHtml(size)}</p>

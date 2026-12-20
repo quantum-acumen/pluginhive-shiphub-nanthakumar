@@ -65,6 +65,12 @@ export function createCarrierClient({
   }
 
   return {
+    async checkCarrierAvailability(shipment, carrierCode) {
+      const result = await post('/rates', { ...shipment, carrierCode, availabilityOnly: true })
+      if (result?.available !== true) {
+        throw new HttpError(503, 'CARRIER_UNAVAILABLE', 'The carrier is temporarily unavailable.')
+      }
+    },
     getRates: async (shipment) => {
       const result = await post('/rates', shipment)
       if (!Array.isArray(result?.rates)) {

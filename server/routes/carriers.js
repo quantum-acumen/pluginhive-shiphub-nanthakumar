@@ -5,7 +5,8 @@ import { asyncHandler } from '../controllers/asyncHandler.js'
 import { createReferenceController } from '../controllers/referenceController.js'
 import { createUserAdminAuth } from '../middleware/userAdminAuth.js'
 
-export function createCarriersRouter(service, authenticate = createUserAdminAuth(), authenticateUser, rateConfigurations, rateAdminAuth = authenticate) {
+export function createCarriersRouter(service, authenticate = createUserAdminAuth(), authenticateUser,
+  rateAdminAuth = authenticate, baseRates) {
   const router = Router()
   const controller = createReferenceController(service, 'carriers')
   if (authenticateUser) {
@@ -16,27 +17,36 @@ export function createCarriersRouter(service, authenticate = createUserAdminAuth
       response.json({ data: await service.listPermittedCarriers(request.auth.sellerId) })
     }))
   }
-  if (rateConfigurations) {
-    if (rateConfigurations.getRateCard) {
-      router.get('/:id/rate-card', rateAdminAuth, asyncHandler(async (request, response) => {
-        response.set('Cache-Control', 'no-store').json({ data: await rateConfigurations.getRateCard(request.params.id) })
-      }))
-    }
-    // Rate Configuration Step 02 -> Require an admin JWT before handling configuration requests.
-    const path = '/:id/rate-configurations'
-    router.get(path, rateAdminAuth, asyncHandler(async (request, response) => {
-      response.set('Cache-Control', 'no-store').json(await rateConfigurations.list(request.params.id, request.query))
+  if (baseRates) {
+    router.get('/:id/rate-card', rateAdminAuth, asyncHandler(async (request, response) => {
+      const rateCard = await baseRates.defaultCard(request.params.id)
+      response.set('Cache-Control', 'no-store').json({ data: rateCard })
     }))
-    router.post(path, rateAdminAuth, asyncHandler(async (request, response) => {
-      response.status(201).json(await rateConfigurations.save(request.params.id, request.body, adminActor(request.auth)))
+    const path = '/:id/rate-card/configurations'
+    router.use(path, rateAdminAuth, (_request, response, next) => {
+      response.set('Cache-Control', 'no-store')
+      next()
+    })
+    router.get(path, asyncHandler(async (request, response) => {
+      response.json(await baseRates.list(request.params.id))
     }))
-    router.patch(path + '/:configurationId', rateAdminAuth, asyncHandler(async (request, response) => {
+    router.post(path, asyncHandler(async (request, response) => {
+      response.status(201).json(await baseRates.save(request.params.id, request.body, adminActor(request.auth)))
+    }))
+    router.post(path + '/preview', asyncHandler(async (request, response) => {
+      response.json(await baseRates.preview(request.params.id, request.body))
+    }))
+    router.patch(path + '/:configurationId', asyncHandler(async (request, response) => {
       const { id, configurationId } = request.params
-      response.json(await rateConfigurations.save(id, request.body, adminActor(request.auth), configurationId))
+      response.json(await baseRates.save(id, request.body, adminActor(request.auth), configurationId))
     }))
-    router.get(path + '/:configurationId/history', rateAdminAuth, asyncHandler(async (request, response) => {
+    router.patch(path + '/:configurationId/status', asyncHandler(async (request, response) => {
       const { id, configurationId } = request.params
-      response.set('Cache-Control', 'no-store').json({ data: await rateConfigurations.history(id, configurationId, request.query) })
+      response.json(await baseRates.setStatus(id, configurationId, request.body, adminActor(request.auth)))
+    }))
+    router.get(path + '/:configurationId/history', asyncHandler(async (request, response) => {
+      const { id, configurationId } = request.params
+      response.json(await baseRates.history(id, configurationId, request.query))
     }))
   }
   router.use(authenticate)

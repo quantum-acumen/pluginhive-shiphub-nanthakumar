@@ -76,6 +76,7 @@ docker compose exec -T api node -e "for (const name of ['JWT_SECRET','USER_ADMIN
 ```sh
 test -f .env || cp .env.example .env
 # Add independently generated secrets to .env before startup.
+bash infra/local/create-postgres-tls.sh
 docker compose config --quiet
 docker compose up --build -d
 docker compose ps
@@ -85,6 +86,8 @@ curl -fsS http://localhost:4000/health/ready
 curl -fsS http://localhost:4000/metrics
 curl -fsS http://localhost:4008/metrics
 ```
+
+Compose uses `NODE_ENV=production` for the API and worker. Both PostgreSQL URLs use `sslmode=verify-full` with the generated local CA. Each certificate names its Compose service via a DNS subject alternative name. The health checks connect by that name and execute `SELECT 1` over verified TLS. To rotate expired local certificates, move `secrets/compose-postgres-tls` aside, rerun the generator, then recreate the two databases, API and worker with their existing named volumes. [PostgreSQL certificate verification](https://www.postgresql.org/docs/current/libpq-ssl.html)
 
 The normal Compose network keeps MongoDB and PostgreSQL private. The local override publishes them on loopback only. Confirm API-to-carrier DNS and health from inside the API container without printing secrets:
 

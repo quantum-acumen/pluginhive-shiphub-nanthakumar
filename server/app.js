@@ -8,10 +8,10 @@ import { listDashboardOrders } from './services/dashboardService.js'
 import { createOrdersRouter } from './routes/orders.js'
 import { createOrderController } from './controllers/orderController.js'
 import { createSellersRouter } from './routes/sellers.js'
+import { createProductsRouter } from './routes/products.js'
 import { createCarriersRouter } from './routes/carriers.js'
 import { createGraphqlHandler } from './graphql/index.js'
 import { createUsersRouter } from './routes/users.js'
-import { createPasswordResetAdminRouter, createPasswordResetRouter } from './routes/passwordResets.js'
 import { createAuthRouter } from './routes/auth.js'
 import { createWebhookRouter } from './routes/webhooks.js'
 import { createSellerAuth } from './middleware/sellerAuth.js'
@@ -34,8 +34,7 @@ export function createApp({
   userService,
   authService,
   rateService,
-  rateConfigurations,
-  passwordResets,
+  baseRates,
   shipmentService,
   trackingClient,
   searchIndex,
@@ -130,10 +129,6 @@ export function createApp({
     response.set('Cache-Control', 'private, no-store').json(await listDashboardOrders(request.query, sellerId))
   })
   const jwtAdminAuth = createAdminAuth(authService, null)
-  if (passwordResets) {
-    app.use('/api/v1/auth/password/reset', createPasswordResetRouter(passwordResets, loginCredentials))
-    app.use('/api/v1/admin/password-resets', createPasswordResetAdminRouter(passwordResets, jwtAdminAuth))
-  }
   app.use('/api/v1/auth', createAuthRouter(authService, loginCredentials))
   app.use(
     '/api/v1/orders',
@@ -153,7 +148,8 @@ export function createApp({
     '/api/v1/sellers',
     createSellersRouter(referenceService, adminAuth, { userService, authService }),
   )
-  app.use('/api/v1/carriers', createCarriersRouter(referenceService, adminAuth, authenticate, rateConfigurations, jwtAdminAuth))
+  app.use('/api/v1/products', createProductsRouter(authenticate, referenceService))
+  app.use('/api/v1/carriers', createCarriersRouter(referenceService, adminAuth, authenticate, jwtAdminAuth, baseRates))
   app.use('/api/v1/users', createUsersRouter(userService, adminAuth))
   app.use('/api/v1', (_request, _response, next) => {
     next(new HttpError(404, 'ENDPOINT_NOT_FOUND', 'API endpoint not found.'))

@@ -72,11 +72,12 @@ jobs:
       - name: Build frontend
         run: npm run build
 
-      - name: Check the Day 40 deployment plan offline
+      - name: Check the deployment plans offline
         run: |
-          node infra/aws/day-40/plan.mjs check
-          bash -n infra/aws/day-40/deploy.sh
-          bash infra/aws/day-40/test-rollout.sh
+          node infra/aws/deploy/plan.mjs check
+          for script in infra/aws/deploy/*.sh; do bash -n "$script" || exit; done
+          bash infra/aws/deploy/test-rollout.sh
+          node infra/aws/deploy/prepare.mjs check
 
       - name: Validate PostgreSQL schema and rollback
         run: npm run validate:migrations

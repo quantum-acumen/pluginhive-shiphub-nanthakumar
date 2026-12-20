@@ -1,3 +1,5 @@
+import CarrierCapabilitiesFields from './CarrierCapabilitiesFields'
+import { prepareCarrierCapabilities } from '../utils/carrierCapabilities'
 import ErrorMessage from './common/ErrorMessage'
 import { errorMessage } from '../utils/errorHandler'
 import { ReferencePagination } from './ReferencePagination'
@@ -321,6 +323,7 @@ function CarriersPanel() {
   const editCarrier = (carrier: Carrier) => {
     setForm({
       name: carrier.name,
+      shippingCapabilities: carrier.shippingCapabilities,
       code: carrier.code,
       trackingUrlTemplate: carrier.trackingUrlTemplate ?? '',
       contactEmail: carrier.contactEmail ?? '',
@@ -336,6 +339,7 @@ function CarriersPanel() {
     setError(null)
     const input: CarrierInput = {
       name: form.name,
+      shippingCapabilities: prepareCarrierCapabilities(form.shippingCapabilities),
       code: form.code.trim(),
       trackingUrlTemplate: form.trackingUrlTemplate.trim(),
       contactEmail: form.contactEmail?.trim() || null,
@@ -441,6 +445,8 @@ function CarriersPanel() {
             </span>
           </label>
         </div>
+        <CarrierCapabilitiesFields value={form.shippingCapabilities}
+          onChange={(shippingCapabilities) => setForm((current) => ({ ...current, shippingCapabilities }))} />
         {error && <ErrorMessage message={error} />}
         <div className="form-actions">
           {editingId && (

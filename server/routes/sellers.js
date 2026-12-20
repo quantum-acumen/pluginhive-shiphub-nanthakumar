@@ -4,6 +4,7 @@ import { createAdminAuth } from '../middleware/adminAuth.js'
 import { adminActor } from '../middleware/adminAuth.js'
 import { logger } from '../logger.js'
 import { legacyNumericSellerIdPattern, sellerUuidPattern } from '../utils/regex.js'
+import { sellerBusinessCategories } from '../services/sellerBusinessCategories.js'
 
 
 
@@ -14,6 +15,10 @@ export function createSellersRouter(
 ) {
   const router = Router()
   router.use(authenticate ?? createAdminAuth(authService))
+
+  router.get('/business-categories', (_request, response) => {
+    response.json({ data: sellerBusinessCategories })
+  })
 
   router.get(
     '/',
@@ -42,8 +47,14 @@ export function createSellersRouter(
     '/',
     asyncHandler(async (request, response) => {
       if (typeof request.body?.password === 'string' && authService) {
-        const { carrierIds, ...registration } = request.body
-        const { user } = await authService.registerSeller(registration, { carrierIds, actor: adminActor(request.auth) })
+        const { carrierIds, businessCategories, otherBusinessCategory, ...registration } = request.body
+        const categoryInput = {
+          ...(Object.hasOwn(request.body, 'businessCategories') ? { businessCategories } : {}),
+          ...(Object.hasOwn(request.body, 'otherBusinessCategory') ? { otherBusinessCategory } : {}),
+        }
+        const { user } = await authService.registerSeller(registration, {
+          carrierIds, actor: adminActor(request.auth), ...categoryInput,
+        })
         const seller = await referenceService.getSeller(user.sellerId)
         response.status(201).json({ ...seller, isActive: true })
         return
