@@ -288,6 +288,20 @@ publish_images() {
   done
 }
 
+release_directory() {
+  local stack_id generation mongo_binding=standard
+  stack_id=$(aws cloudformation describe-stacks --stack-name "$foundation_stack" --query 'Stacks[0].StackId' --output text) || return
+  generation=${stack_id##*/}
+  [[ $generation =~ ^[a-f0-9-]{36}$ ]] || { echo 'Could not identify the live Day 41 foundation.' >&2; return 1; }
+  # Bind cached task definitions and migration results to the actual foundation and MongoDB binding.
+  if [[ -n ${DAY41_TASK_MONGO_PARAMETER:-} ]]; then
+    [[ $DAY41_TASK_MONGO_PARAMETER =~ ^/shiphub-day41/prod/isolated/[a-z0-9-]+$ ]] ||
+      { echo 'DAY41_TASK_MONGO_PARAMETER must name an isolated Day 41 SSM parameter.' >&2; return 1; }
+    mongo_binding="isolated-${DAY41_TASK_MONGO_PARAMETER##*/}"
+  fi
+  printf '%s/releases/%s/%s/%s\n' "$state" "$generation" "$mongo_binding" "$IMAGE_SHA"
+}
+
 release() {
   check
   check_release_inputs
@@ -302,8 +316,10 @@ release() {
     deploy_runtime
   fi
 
-  local dir="$state/$IMAGE_SHA" registry="$account.dkr.ecr.$AWS_REGION.amazonaws.com"
-  local name cluster task_arn termination deploy_settings attempt=1 started=$SECONDS
+  local dir registry="$account.dkr.ecr.$AWS_REGION.amazonaws.com"
+  local name cluster task_arn termination deploy_settings migration_token unauthorized attempt=1 started=$SECONDS
+  require_owned_stack "$foundation_stack"
+  dir=$(release_directory)
   cluster=$(out foundation Cluster)
   mkdir -p "$dir"
   if ! deploy_settings=$(settings); then
@@ -327,7 +343,8 @@ release() {
     started=$SECONDS
     while [[ -s "$dir/migration-$attempt.failed" ]]; do (( attempt += 1 )); done
     if [[ ! -s "$dir/migration-$attempt.arn" ]]; then
-      aws ecs run-task --cluster "$cluster" --launch-type FARGATE --started-by "$IMAGE_SHA" --client-token "migration-$IMAGE_SHA-$attempt" \
+      migration_token=$(printf '%s:%s' "${dir#"$state"/}" "$attempt" | sha256sum | cut -d ' ' -f 1)
+      aws ecs run-task --cluster "$cluster" --launch-type FARGATE --started-by "$IMAGE_SHA" --client-token "$migration_token" \
         --tags "key=Project,value=$lab" \
         --task-definition "$(cat "$dir/migration.arn")" --network-configuration "$(network MigrationGroup)" --count 1 --output json |
         jq -er 'select(.failures | length == 0) | .tasks[0].taskArn' > "$dir/migration-$attempt.arn.pending"
@@ -341,10 +358,18 @@ release() {
     if ! jq -e '.exitCode == 0' <<<"$termination" >/dev/null; then
       date -u +%FT%TZ > "$dir/migration-$attempt.failed"
       echo "Migration failed. Inspect /ecs/$lab/migration, stream ecs/migration/${task_arn##*/}." >&2
+      if unauthorized=$(aws logs get-log-events --log-group-name "/ecs/$lab/migration" \
+        --log-stream-name "ecs/migration/${task_arn##*/}" \
+        --query "length(events[?message=='Migration failed (13).'])" --output text 2>/dev/null) &&
+        [[ $unauthorized =~ ^[1-9][0-9]*$ ]]; then
+        echo 'MongoDB rejected collection or index setup. Verify readWrite on the database named by MONGODB_URI.' >&2
+      fi
       return 1
     fi
     date -u +%FT%TZ > "$dir/migration.passed"
     echo "Migration finished in $((SECONDS - started))s."
+  else
+    echo "Migration exit code 0 was recorded for this foundation and release at $(cat "$dir/migration.passed")."
   fi
   deploy_stack "$services" "$deploy_dir/services.yml" --parameter-overrides Cluster="$cluster" \
     Subnets="$(out foundation PrivateSubnets)" ApiGroup="$(out foundation ApiGroup)" WorkerGroup="$(out foundation WorkerGroup)" \
@@ -409,7 +434,9 @@ status() {
 one_off() {
   : "${IMAGE_SHA:?Set IMAGE_SHA to the deployed SHA}"
   [[ $IMAGE_SHA =~ ^[a-f0-9]{40}$ ]]
-  local name=migration command expected=0 cluster arn started=$SECONDS termination
+  local name=migration command expected=0 cluster arn started=$SECONDS termination dir
+  require_owned_stack "$foundation_stack"
+  dir=$(release_directory)
   cluster=$(out foundation Cluster)
   case "$action" in
     event)
@@ -432,7 +459,11 @@ one_off() {
       ' '["node","--input-type=module","-e",$js]')
       ;;
   esac
-  arn=$(aws ecs run-task --cluster "$cluster" --launch-type FARGATE --task-definition "$(cat "$state/$IMAGE_SHA/$name.arn")" \
+  if [[ ! -s "$dir/$name.arn" ]]; then
+    echo 'Run release for this foundation and MongoDB binding before starting a diagnostic task.' >&2
+    return 1
+  fi
+  arn=$(aws ecs run-task --cluster "$cluster" --launch-type FARGATE --task-definition "$(cat "$dir/$name.arn")" \
     --tags "key=Project,value=$lab" \
     --network-configuration "$(network ApiGroup)" --count 1 --output json \
     --overrides "$(jq -cn --arg name "$name" --argjson command "$command" '{containerOverrides:[{name:$name,command:$command}]}')" |
@@ -467,20 +498,36 @@ delete_stack() {
 }
 
 destroy() {
-  local rc=0 cluster task_arn name result count stack
+  local rc=0 cluster task_arn name result count stack snapshot
+  local -a tasks=()
+  echo "Day 41 teardown started at $(date -u +%FT%TZ) in $AWS_REGION."
   for stack in "$foundation_stack" "$events" "$runtime" "$services"; do check_stack_name "$stack"; done
   require_owned_stack "$foundation_stack" || rc=$?
-  if (( rc == 0 )); then outputs "$foundation_stack" > "$state/cleanup.json"; fi
+  (( rc < 2 )) || return "$rc"
+  if (( rc == 0 )); then
+    snapshot=$(outputs "$foundation_stack")
+    # Preserve the last complete inventory if a partial teardown has cleared the stack outputs.
+    if jq -e '.LoadBalancer and .Database and .NatGateway and .NatAddress' <<<"$snapshot" >/dev/null; then
+      printf '%s\n' "$snapshot" > "$state/cleanup.json"
+    fi
+  fi
   delete_stack "$services"
-  if (( rc == 0 )) && jq -e '.Cluster' "$state/cleanup.json" >/dev/null; then
-    cluster=$(out cleanup Cluster)
-    mapfile -t tasks < <(aws ecs list-tasks --cluster "$cluster" --output json | jq -r '.taskArns[]')
-    for task_arn in "${tasks[@]}"; do
-      aws ecs stop-task --cluster "$cluster" --task "$task_arn" >/dev/null
-    done
-    if (( ${#tasks[@]} )); then aws ecs wait tasks-stopped --cluster "$cluster" --tasks "${tasks[@]}"; fi
-    aws ecs list-tasks --cluster "$cluster" --output json | jq -e '.taskArns | length == 0'
-    aws ecs list-services --cluster "$cluster" --output json | jq -e '.serviceArns | length == 0'
+  if (( rc == 0 )) && cluster=$(jq -er '.Cluster' <<<"$snapshot"); then
+    if result=$(aws ecs list-tasks --cluster "$cluster" --output json 2>&1); then
+      mapfile -t tasks < <(jq -r '.taskArns[]' <<<"$result")
+      for task_arn in "${tasks[@]}"; do
+        aws ecs stop-task --cluster "$cluster" --task "$task_arn" >/dev/null
+      done
+      if (( ${#tasks[@]} )); then aws ecs wait tasks-stopped --cluster "$cluster" --tasks "${tasks[@]}"; fi
+      aws ecs list-tasks --cluster "$cluster" --output json | jq -e '.taskArns | length == 0' >/dev/null
+      aws ecs list-services --cluster "$cluster" --output json | jq -e '.serviceArns | length == 0' >/dev/null
+      echo 'Verified zero ECS tasks and services before deleting the cluster.'
+    elif [[ $result == *ClusterNotFoundException* ]]; then
+      echo 'The ECS cluster was already absent.'
+    else
+      printf '%s\n' "$result" >&2
+      return 1
+    fi
   fi
   for name in api tracking carrier migration; do
     result=$(aws ecs list-task-definitions --family-prefix "$lab-$name" --status ACTIVE --output json)
@@ -496,11 +543,15 @@ destroy() {
     if bucket=$(jq -er '.TrackingDocumentsBucketName' <<<"$result"); then
       while :; do
         result=$(aws s3api list-object-versions --bucket "$bucket" --max-keys 1000 --no-paginate --output json |
-          jq -c '{Objects: [((.Versions // []) + (.DeleteMarkers // []))[] | {Key,VersionId}],Quiet:true}')
+          jq -c '{Objects: [((.Versions // []) + (.DeleteMarkers // []))[] | {Key,VersionId}],Quiet:false}')
         count=$(jq '.Objects | length' <<<"$result")
         (( count )) || break
         printf '%s' "$result" | aws s3api delete-objects --bucket "$bucket" --delete file:///dev/stdin --output json |
-          jq -e '(.Errors // []) | length == 0' >/dev/null
+          jq -e --argjson expected "$count" '((.Errors // []) | length == 0)
+            and ((.Deleted // []) | length == $expected)' >/dev/null || {
+          echo 'S3 did not confirm deletion of every listed object version.' >&2
+          return 1
+        }
       done
     fi
   fi
@@ -528,7 +579,10 @@ destroy() {
     aws ec2 describe-nat-gateways --filter "Name=nat-gateway-id,Values=$(out cleanup NatGateway)" --output json |
       jq -e '.NatGateways | all(.[]; .State == "deleted")'
     echo 'Verified NAT gateway deleted and the ALB, RDS instance, and NAT address absent.'
+  else
+    echo 'No saved hosting resource IDs were available for exact ALB, RDS, NAT, and IPv4 verification.'
   fi
+  echo "Day 41 teardown checks finished at $(date -u +%FT%TZ) in $AWS_REGION."
 }
 
 assert_gone() {

@@ -29,21 +29,38 @@ const runDatabaseIntegration = Boolean(process.env.TEST_MONGODB_URI && process.e
 const integration = runDatabaseIntegration ? describe : describe.skip
 
 integration('database integration boundaries (dedicated test databases only)', () => {
+  const schema = `shiphub_test_${randomUUID().replaceAll('-', '')}`
+  let setupPool
+  let schemaCreated = false
   let pool
   let references
 
   beforeAll(async () => {
     await mongoose.connect(process.env.TEST_MONGODB_URI)
     await mongoose.connection.dropDatabase()
-    pool = createPostgresPool(process.env.TEST_DATABASE_URL)
+    // Seed this suite in a fresh schema so previous test runs and carrier policies cannot affect quotes.
+    setupPool = createPostgresPool(process.env.TEST_DATABASE_URL)
+    await setupPool.query(`CREATE SCHEMA ${schema}`)
+    schemaCreated = true
+    const databaseUrl = new URL(process.env.TEST_DATABASE_URL)
+    const options = databaseUrl.searchParams.get('options') ?? ''
+    databaseUrl.searchParams.set('options', `${options} -c search_path=${schema}`.trim())
+    pool = createPostgresPool(databaseUrl.toString())
     await initializePostgres(pool)
     references = createReferenceRepository(pool)
   })
 
   afterAll(async () => {
-    await mongoose.connection.dropDatabase()
-    await mongoose.disconnect()
-    await pool.end()
+    try {
+      if (mongoose.connection.readyState === 1) await mongoose.connection.dropDatabase()
+    } finally {
+      try {
+        await pool?.end()
+        if (schemaCreated) await setupPool.query(`DROP SCHEMA ${schema} CASCADE`)
+      } finally {
+        await Promise.all([setupPool?.end(), mongoose.disconnect()])
+      }
+    }
   })
 
   test('admin-managed base rates protect overlapping zones and preserve a selected order quote', async () => {

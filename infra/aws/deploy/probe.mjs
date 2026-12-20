@@ -8,6 +8,13 @@ try {
     throw new Error('Tracking Service readiness failed.')
   }
   console.log(JSON.stringify(readiness))
+
+  const carrierResponse = await fetch('http://carrier.shiphub-day41.internal:4010/health/live', {
+    signal: AbortSignal.timeout(8000),
+  })
+  const carrier = await carrierResponse.json()
+  if (!carrierResponse.ok || carrier.status !== 'ok') throw new Error('Carrier Mock health check failed.')
+  console.log(JSON.stringify({ service: 'carrier-mock', check: 'liveness', status: carrier.status }))
   for (const name of ['DATABASE_URL', 'TRACKING_DATABASE_URL']) {
     const pool = createPostgresPool(databaseAddress(process.env, name), 5000, 1)
     try {
