@@ -94,7 +94,7 @@ export function createReferenceRepository(pool) {
 
   const carrierFields = `c.id::text AS id, c.name, c.code, c.carrier_code AS "carrierCode",
     c.tracking_url_template AS "trackingUrlTemplate", c.is_active AS "isActive",
-    c.contact_email AS "contactEmail", c.phone, c.created_at AS "createdAt", c.updated_at AS "updatedAt"`
+    c.shipping_capabilities AS "shippingCapabilities", c.contact_email AS "contactEmail", c.phone, c.created_at AS "createdAt", c.updated_at AS "updatedAt"`
 
   async function filteredPage({ from, fields, filters, values, sort, page, pageSize, alias }) {
     const sorting = { name: `${alias}.name ASC`, newest: `${alias}.created_at DESC`, oldest: `${alias}.created_at ASC` }
@@ -275,7 +275,7 @@ export function createReferenceRepository(pool) {
     },
     async listPermittedCarriers(id) {
       const { rows } = await pool.query(`
-        SELECT c.id::text AS id, c.name, c.code FROM carriers c
+        SELECT c.id::text AS id, c.name, c.code, c.shipping_capabilities AS "shippingCapabilities" FROM carriers c
         JOIN seller_carriers sc ON sc.carrier_id = c.id
         WHERE sc.seller_id = $1 AND sc.is_active AND c.is_active
         ORDER BY c.code
@@ -290,7 +290,7 @@ export function createReferenceRepository(pool) {
       const { rows } = await pool.query(`
         SELECT c.id::text AS id, c.name, c.code, c.carrier_code AS "carrierCode",
                c.tracking_url_template AS "trackingUrlTemplate",
-               c.is_active AS "isActive", c.contact_email AS "contactEmail", c.phone,
+               c.is_active AS "isActive", c.shipping_capabilities AS "shippingCapabilities", c.contact_email AS "contactEmail", c.phone,
                c.created_at AS "createdAt", c.updated_at AS "updatedAt",
                COUNT(sc.seller_id)::int AS "sellerCount"
         FROM carriers c
@@ -310,7 +310,10 @@ export function createReferenceRepository(pool) {
         fields: `${carrierFields}, (SELECT count(*)::integer FROM seller_carriers sc
           WHERE sc.carrier_id = c.id AND sc.is_active) AS "sellerCount"`,
         filters: `($1::text IS NULL OR strpos(lower(c.name), lower($1)) > 0)
-          AND ($2::text IS NULL OR c.code = ANY($5::text[]))
+          AND ($2::text IS NULL OR c.code = ANY($5::text[]) OR EXISTS (
+            SELECT 1 FROM jsonb_array_elements_text(c.shipping_capabilities->'services') AS service(name)
+            WHERE strpos(lower(service.name), lower($2)) > 0
+          ))
           AND ($3::boolean IS NULL OR c.is_active = $3)
           AND ($4::text IS NULL OR EXISTS (
             SELECT 1 FROM seller_carriers sc WHERE sc.carrier_id = c.id AND sc.seller_id::text = $4 AND sc.is_active
@@ -322,7 +325,7 @@ export function createReferenceRepository(pool) {
       const { rows } = await pool.query(`
         SELECT c.id::text AS id, c.name, c.code, c.carrier_code AS "carrierCode",
                c.tracking_url_template AS "trackingUrlTemplate",
-               c.is_active AS "isActive", c.contact_email AS "contactEmail", c.phone,
+               c.is_active AS "isActive", c.shipping_capabilities AS "shippingCapabilities", c.contact_email AS "contactEmail", c.phone,
                c.created_at AS "createdAt", c.updated_at AS "updatedAt",
                COUNT(sc.seller_id)::int AS "sellerCount"
         FROM carriers c
@@ -334,10 +337,10 @@ export function createReferenceRepository(pool) {
     },
     async createCarrier(carrier) {
       const { id } = await getColumnInfo('carriers')
-      const fields = ['name', 'contact_email', 'phone', 'code', 'carrier_code', 'tracking_url_template', 'is_active']
+      const fields = ['name', 'contact_email', 'phone', 'code', 'carrier_code', 'tracking_url_template', 'is_active', 'shipping_capabilities']
       const values = [
         carrier.name, carrier.contactEmail, carrier.phone, carrier.code,
-        carrier.code.toUpperCase(), carrier.trackingUrlTemplate, carrier.isActive ?? true,
+        carrier.code.toUpperCase(), carrier.trackingUrlTemplate, carrier.isActive ?? true, carrier.shippingCapabilities ?? null,
       ]
       if (id.dataType === 'uuid') {
         fields.unshift('id')
@@ -359,6 +362,7 @@ export function createReferenceRepository(pool) {
         code: 'code',
         trackingUrlTemplate: 'tracking_url_template',
         isActive: 'is_active',
+        shippingCapabilities: 'shipping_capabilities',
       }
       const entries = Object.entries(changes)
       const assignments = entries.map(

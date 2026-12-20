@@ -8,6 +8,7 @@ import { listDashboardOrders } from './services/dashboardService.js'
 import { createOrdersRouter } from './routes/orders.js'
 import { createOrderController } from './controllers/orderController.js'
 import { createSellersRouter } from './routes/sellers.js'
+import { createProductsRouter } from './routes/products.js'
 import { createCarriersRouter } from './routes/carriers.js'
 import { createGraphqlHandler } from './graphql/index.js'
 import { createUsersRouter } from './routes/users.js'
@@ -147,6 +148,7 @@ export function createApp({
     '/api/v1/sellers',
     createSellersRouter(referenceService, adminAuth, { userService, authService }),
   )
+  app.use('/api/v1/products', createProductsRouter(authenticate, referenceService))
   app.use('/api/v1/carriers', createCarriersRouter(referenceService, adminAuth, authenticate, jwtAdminAuth, baseRates))
   app.use('/api/v1/users', createUsersRouter(userService, adminAuth))
   app.use('/api/v1', (_request, _response, next) => {

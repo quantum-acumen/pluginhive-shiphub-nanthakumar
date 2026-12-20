@@ -32,6 +32,7 @@ const shipmentSchema = new mongoose.Schema(
     currency: { type: String, required: true },
     trackingNumber: { type: String, required: true },
     labelReference: { type: String, required: true },
+    customsDocuments: { type: [{ _id: false, type: { type: String }, title: String, fileName: String, html: String }], default: undefined },
     manifestReference: { type: String },
     manifestCreatedAt: { type: Date },
     status: {

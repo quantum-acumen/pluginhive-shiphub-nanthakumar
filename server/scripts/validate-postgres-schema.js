@@ -43,6 +43,14 @@ try {
   if (carrierType.rows[0]?.data_type !== 'uuid' || sellerCarrierType.rows[0]?.data_type !== 'uuid') {
     throw new Error('Seller carrier reference must use the carriers UUID type.')
   }
+  const capability = { shipmentTypes: ['DOMESTIC'], originCountries: ['US'] }
+  await client.query("UPDATE carriers SET shipping_capabilities = $1 WHERE code = 'swiftship'", [capability])
+  await client.query(schema)
+  const { rows: [carrier] } = await client.query("SELECT shipping_capabilities FROM carriers WHERE code = 'swiftship'")
+  if (JSON.stringify(carrier?.shipping_capabilities?.shipmentTypes) !== JSON.stringify(capability.shipmentTypes) ||
+      carrier?.shipping_capabilities?.originCountries?.[0] !== 'US') {
+    throw new Error('Repeating the migration changed carrier shipping capabilities.')
+  }
   await client.query('BEGIN')
   try {
     // Exercise a pre-existing installation with generated numeric seller IDs.

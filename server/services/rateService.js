@@ -8,40 +8,8 @@ import { recordCacheResult } from '../../observability/metrics.js'
 import { startSpan } from '../../observability/tracing.js'
 import { sortRates } from './rateMoney.js'
 
-const dimensionFields = ['lengthCm', 'widthCm', 'heightCm']
-
-function validateDimensions(input) {
-  if (!input || typeof input !== 'object' || Array.isArray(input)) {
-    throw new HttpError(
-      400,
-      'VALIDATION_ERROR',
-      'Package dimensions are required.',
-    )
-  }
-  const errors = []
-  for (const field of dimensionFields) {
-    if (
-      typeof input[field] !== 'number' ||
-      !Number.isFinite(input[field]) ||
-      input[field] <= 0 ||
-      input[field] > 300
-    ) {
-      errors.push(`${field} must be greater than 0 and no more than 300 cm.`)
-    }
-  }
-  const unknownFields = Object.keys(input).filter(
-    (field) => !dimensionFields.includes(field),
-  )
-  if (unknownFields.length) errors.push(`Unsupported fields: ${unknownFields.join(', ')}.`)
-  if (errors.length) {
-    throw new HttpError(400, 'VALIDATION_ERROR', 'Package dimensions are invalid.', errors)
-  }
-  return {
-    lengthCm: input.lengthCm,
-    widthCm: input.widthCm,
-    heightCm: input.heightCm,
-  }
-}
+import { validateCustoms, validateDimensions } from './shipmentDetails.js'
+import { carrierRejection, requireAvailableServices } from './carrierCapabilities.js'
 
 export function createRateService({ orderService, carrierClient, cache, listPermittedCarriers, baseRates }) {
   const breakers = new Map(carrierCodes.map((code) => [code, createCircuitBreaker({
@@ -56,7 +24,7 @@ export function createRateService({ orderService, carrierClient, cache, listPerm
     if (!permitted.length) {
       throw new HttpError(409, 'NO_ACTIVE_CARRIERS', 'No active carriers are assigned to this seller. Contact an administrator to request access.')
     }
-    const carriers = permitted.filter(({ code }) => breakers.has(code))
+    const carriers = permitted.filter(({ code, isActive }) => isActive !== false && breakers.has(code))
     if (!carriers.length) {
       throw new HttpError(409, 'NO_CARRIER_RATE_INTEGRATIONS', 'The carriers assigned to this seller do not have a rate integration configured.')
     }
@@ -125,7 +93,6 @@ export function createRateService({ orderService, carrierClient, cache, listPerm
     if (!mongoose.isObjectIdOrHexString(id)) {
       throw new HttpError(400, 'INVALID_ORDER_ID', 'Order ID must be a valid identifier.')
     }
-    const dimensions = validateDimensions(dimensionsInput)
     const order = await orderService.getOrder(id, undefined, sellerId)
     if (order.status !== 'Pending') {
       throw new HttpError(
@@ -134,6 +101,7 @@ export function createRateService({ orderService, carrierClient, cache, listPerm
         'Carrier rates are only available for pending orders.',
       )
     }
+    const dimensions = validateDimensions(order.dimensions ?? dimensionsInput)
     return {
       order,
       shipment: {
@@ -143,21 +111,48 @@ export function createRateService({ orderService, carrierClient, cache, listPerm
         weightKg: order.weightKg,
         dimensions,
         ...(order.productCategory ? { productCategory: order.productCategory } : {}),
+        ...(order.shipmentType ? {
+          shipmentType: order.shipmentType,
+          senderCountryCode: order.senderCountryCode,
+          receiverCountryCode: order.receiverCountryCode,
+          ...(order.shipmentType === 'INTERNATIONAL' ? { customs: validateCustoms(order.customs, order.productQuantity) } : {}),
+        } : {}),
       },
     }
   }
 
   async function authorizedRates(order, shipment) {
-    const carriers = await permittedCarriers(order.sellerId)
-    const configured = baseRates ? await baseRates.configuredCarriers(carriers.map(({ code }) => code)) : new Map()
-    const legacy = carriers.filter(({ code }) => !configured.has(code)).map(({ code }) => code)
+    // Service Availability Step 01 -> Load assigned active carriers and enforce route, package and product limits.
+    const permitted = await permittedCarriers(order.sellerId)
+    const rejected = permitted.flatMap((carrier) => {
+      const reason = carrierRejection(carrier, shipment)
+      return reason ? [{ carrierCode: carrier.code, reason }] : []
+    })
+    const carriers = permitted.filter(({ code }) => !rejected.some(({ carrierCode }) => carrierCode === code))
+    const allConfigurations = baseRates && carriers.length
+      ? await baseRates.configuredCarriers(carriers.map(({ code }) => code)) : new Map()
+    const configured = new Map()
+    for (const [code, configurations] of allConfigurations) {
+      const matching = configurations.filter(({ shipmentType }) =>
+        (shipmentType ?? 'DOMESTIC') === (shipment.shipmentType ?? 'DOMESTIC'))
+      if (matching.length) configured.set(code, matching)
+    }
+    const legacy = carriers.filter(({ code }) => !configured.has(code) && shipment.shipmentType !== 'INTERNATIONAL').map(({ code }) => code)
+    const carrierRequest = { ...shipment }
+    delete carrierRequest.customs
     const results = await Promise.all([
-      legacy.length ? rateShopping(shipment, order.sellerId, legacy) : { rates: [], unavailableCarriers: [] },
+      legacy.length ? rateShopping(carrierRequest, order.sellerId, legacy) : { rates: [], unavailableCarriers: [] },
       ...carriers.filter(({ code }) => configured.has(code)).map(async (carrier) => {
-        const result = baseRates.quote(carrier, configured.get(carrier.code), shipment)
+        let result
+        try {
+          result = baseRates.quote(carrier, configured.get(carrier.code), shipment)
+        } catch (error) {
+          logger.error('Configured rate calculation failed', { carrierCode: carrier.code, error })
+          return { rates: [], unavailableCarriers: [{ carrierCode: carrier.code, reason: 'rate_calculation_failed' }] }
+        }
         if (!result.rates.length) return result
         try {
-          await breakers.get(carrier.code).execute(() => carrierClient.checkCarrierAvailability(shipment, carrier.code))
+          await breakers.get(carrier.code).execute(() => carrierClient.checkCarrierAvailability(carrierRequest, carrier.code))
           return result
         } catch (error) {
           return { rates: [], unavailableCarriers: [...result.unavailableCarriers,
@@ -166,13 +161,25 @@ export function createRateService({ orderService, carrierClient, cache, listPerm
         }
       }),
     ])
-    const current = (await permittedCarriers(order.sellerId)).map(({ code }) => code)
-    const rates = results.flatMap((item) => item.rates).filter(({ carrierCode }) => current.includes(carrierCode))
-    const unavailableCarriers = results.flatMap((item) => item.unavailableCarriers).filter(({ carrierCode }) => current.includes(carrierCode))
-    // Return the existing outage error only when all reported failures are technical.
-    if (!rates.length && unavailableCarriers.length && unavailableCarriers.every(({ reason }) => ['unavailable', 'circuit_open'].includes(reason))) {
+    // Service Availability Step 02 -> Check the current assignment and service policy again before returning quotes.
+    const current = new Map((await permittedCarriers(order.sellerId)).map((carrier) => [carrier.code, carrier]))
+    const attemptedFailures = results.flatMap((item) => item.unavailableCarriers).filter(({ carrierCode }) => current.has(carrierCode))
+    const unavailableCarriers = [...rejected.filter(({ carrierCode }) => current.has(carrierCode)), ...attemptedFailures]
+    const rates = results.flatMap((item) => item.rates).filter(({ carrierCode, serviceName }) => {
+      const carrier = current.get(carrierCode)
+      if (!carrier) return false
+      const reason = carrierRejection(carrier, shipment, serviceName)
+      if (reason) unavailableCarriers.push({ carrierCode, serviceName, reason })
+      return !reason
+    })
+    const technical = ['unavailable', 'circuit_open', 'rate_calculation_failed']
+    if (!rates.length && attemptedFailures.length && attemptedFailures.every(({ reason }) => technical.includes(reason))) {
+      if (attemptedFailures.some(({ reason }) => reason === 'rate_calculation_failed')) {
+        throw new HttpError(503, 'RATE_CALCULATION_FAILED', 'Carrier rates could not be calculated. Please try again or contact an administrator.')
+      }
       throw new HttpError(503, 'ALL_CARRIERS_UNAVAILABLE', 'All carrier rate services are currently unavailable. Please try again shortly.')
     }
+    if (!rates.length && shipment.shipmentType) requireAvailableServices(unavailableCarriers)
     return { rates: rates.sort(sortRates), unavailableCarriers }
   }
 

@@ -3,17 +3,18 @@ import { escapeRegex } from '../utils/regex.js'
 import { parseOrderListQuery } from '../utils/validations.js'
 
 export async function listDashboardOrders(query, sellerId) {
-  const { page, pageSize, customerName } = parseOrderListQuery(query)
+  const { page, pageSize, customerName, shipmentType } = parseOrderListQuery(query)
   const filter = {
     sellerId,
     deleted: false,
+    ...(shipmentType ? { shipmentType } : {}),
     $expr: { $gte: ['$orderRevision', { $ifNull: ['$minimumOrderRevision', 0] }] },
   }
   if (customerName) filter.customerName = { $regex: escapeRegex(customerName), $options: 'i' }
 
   const [rows, totalRecords] = await Promise.all([
     OrderStatusView.find(filter)
-      .select('orderNumber customerName origin destination shipmentDate estimatedDelivery orderStatus shipmentStatus carrierCode carrierName trackingNumber')
+      .select('orderNumber customerName shipmentType origin destination shipmentDate estimatedDelivery orderStatus shipmentStatus carrierCode carrierName trackingNumber')
       .sort({ createdAt: -1, _id: -1 })
       .skip((page - 1) * pageSize)
       .limit(pageSize)

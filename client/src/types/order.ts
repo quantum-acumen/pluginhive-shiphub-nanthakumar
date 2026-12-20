@@ -12,6 +12,40 @@ export interface PackageDimensions {
   heightCm: number
 }
 
+export type ShipmentType = 'DOMESTIC' | 'INTERNATIONAL'
+export type CustomsDocumentType = 'commercial-invoice' | 'customs-declaration'
+
+export interface ShippingAddress {
+  name: string
+  street: string
+  city: string
+  region?: string
+  postalCode?: string
+  countryCode: string
+}
+
+export interface CustomsDeclaration {
+  description: string
+  hsCode: string
+  countryOfOrigin: string
+  declaredValue: number
+  currency: string
+  purpose: string
+  incoterm?: string
+  senderTaxId?: string
+  receiverTaxId?: string
+  customsReference?: string
+}
+
+interface StructuredShipment {
+  senderAddress?: ShippingAddress | null
+  receiverAddress?: ShippingAddress | null
+  productId?: string
+  productQuantity?: number
+  dimensions?: PackageDimensions
+  customs?: CustomsDeclaration | null
+}
+
 export interface CarrierRate {
   rateId: string
   carrierCode: string
@@ -28,6 +62,9 @@ export interface CarrierRate {
     zone?: string
     pricingType?: 'linear' | 'slab'
     baseRate: number
+    surcharge?: number | null
+    customsProcessingFee?: number | null
+    estimatedDutiesAndTaxes?: number | null
     chargeableWeightKg?: number
     volumetricWeightKg?: number
     total: number
@@ -63,6 +100,7 @@ export interface ShippingShipment {
   currency: string
   trackingNumber: string
   labelReference: string
+  customsDocuments?: { type: CustomsDocumentType; title: string }[]
   manifestReference: string | null
   manifestCreatedAt: string | null
   status: ShipmentStatus
@@ -71,7 +109,11 @@ export interface ShippingShipment {
   updatedAt: string
 }
 
-export interface ShippingOrder {
+export interface ShippingOrder extends StructuredShipment {
+  shipmentType?: ShipmentType | null
+  productName?: string
+  senderCountryCode?: string
+  receiverCountryCode?: string
   id: string
   orderNumber: string
   customerName: string
@@ -90,7 +132,7 @@ export interface ShippingOrder {
 }
 
 export type OrderListRow = Pick<ShippingOrder,
-  'id' | 'orderNumber' | 'customerName' | 'origin' | 'destination' | 'status' | 'shipmentDate' | 'estimatedDelivery'
+  'id' | 'orderNumber' | 'customerName' | 'origin' | 'destination' | 'status' | 'shipmentDate' | 'estimatedDelivery' | 'shipmentType'
 > & {
   productName?: string
   shipmentStatus?: ShipmentStatus | null
@@ -98,7 +140,7 @@ export type OrderListRow = Pick<ShippingOrder,
   trackingNumber?: string | null
 }
 
-export interface CreateOrderInput {
+export interface CreateOrderInput extends StructuredShipment {
   productName?: string
   productCategory?: string | null
   customerName: string

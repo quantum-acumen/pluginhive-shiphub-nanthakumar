@@ -19,12 +19,14 @@ import { getSellers } from '../api/references'
 import type { Seller } from '../api/references'
 import { useAuth } from '../auth/AuthContext'
 import { ORDER_STATUSES } from '../types/order'
-import type { CreateOrderInput, OrderListRow, OrderStatus, ShippingOrder } from '../types/order'
+import type { CreateOrderInput, OrderListRow, OrderStatus, ShipmentType, ShippingOrder } from '../types/order'
 import internetIcon from '../assets/internet.png'
 import noInternetIcon from '../assets/no-internet.png'
 import settingsIcon from '../assets/setting.png'
 import userIcon from '../assets/user.png'
 import OrderTable from './OrderTable'
+import { PackageDimensionFields, ProductPicker, ProductQuantityField, ShippingAddressFields } from './ShipmentFields'
+import { defaultPackageDimensions, draftShipmentType, shipmentTypeLabel } from '../utils/shipmentDraft'
 import { formatOrderDate } from '../utils/formatOrderDate'
 import backIcon from '../assets/back.png'
 
@@ -67,6 +69,8 @@ function emptyOrderForm(): CreateOrderInput {
     estimatedDelivery: dateOffset(2),
     packageCount: 1,
     weightKg: 1,
+    productQuantity: 1,
+    dimensions: defaultPackageDimensions,
   }
 }
 
@@ -98,6 +102,7 @@ export default function SellerDashboard() {
   const [sellersReload, setSellersReload] = useState(0)
   const [activeSection, setActiveSection] = useState<'orders' | 'sellers' | 'carriers'>('orders')
   const [assignedSellerId, setAssignedSellerId] = useState('')
+  const [replacement, setReplacement] = useState<{ orderId: string; sellerId: string; productId: string }>()
   const [page, setPage] = useState(1)
   const [pagination, setPagination] = useState({
     page: 1,
@@ -127,8 +132,10 @@ export default function SellerDashboard() {
   const [searchText, setSearchText] = useState('')
   const [orderSearch, setOrderSearch] = useState('')
   const [orderStatusFilter, setOrderStatusFilter] = useState<OrderStatus>()
-  const filtered = Boolean(orderSearch || orderStatusFilter)
+  const [shipmentTypeFilter, setShipmentTypeFilter] = useState<ShipmentType>()
+  const filtered = Boolean(orderSearch || orderStatusFilter || shipmentTypeFilter)
   const [form, setForm] = useState<CreateOrderInput>(emptyOrderForm)
+  const draftType = draftShipmentType(form)
   const pendingCreatedOrders = useRef(new Map<string, ShippingOrder>())
   const submissionKey = useRef<string | null>(null)
   const activeSellers = useMemo(() => sellers.filter((seller) => seller.isActive === true), [sellers])
@@ -185,7 +192,7 @@ export default function SellerDashboard() {
     if (!orderReadsReady) return
     let active = true
     const resultRequest = filtered
-      ? fetchOrderSearch(orderSearch, page, 10, orderStatusFilter)
+      ? fetchOrderSearch(orderSearch, page, 10, orderStatusFilter, shipmentTypeFilter)
       : isAdmin ? getOrders(page, 10, '', ordersReload) : getDashboardOrders(page, 10)
     resultRequest
       .then((result) => {
@@ -224,7 +231,7 @@ export default function SellerDashboard() {
     return () => {
       active = false
     }
-  }, [orderSearch, orderStatusFilter, filtered, isAdmin, orderReadsReady, ordersReload, page])
+  }, [orderSearch, orderStatusFilter, shipmentTypeFilter, filtered, isAdmin, orderReadsReady, ordersReload, page])
 
   useEffect(() => {
     if (isAdmin || activeSection !== 'orders' || selectedId || orderSearch) return
@@ -365,12 +372,15 @@ export default function SellerDashboard() {
 
   const cancelOrderEdit = useCallback(() => setEditOrderOpen(false), [])
 
+  const replacementProductId = replacement && replacement.orderId === selectedOrder?.id &&
+    replacement.sellerId === assignedSellerId ? replacement.productId : undefined
+
   const assignSelectedOrder = async () => {
     if (!selectedOrder || !assignedSellerId) return
     setAdminActionLoading(true)
     setDetailError(null)
     try {
-      const updated = await assignOrder(selectedOrder.id, assignedSellerId)
+      const updated = await assignOrder(selectedOrder.id, assignedSellerId, replacementProductId)
       applyOrderUpdate(updated)
       toast.success('Order assignment updated.')
     } catch (cause) {
@@ -462,7 +472,7 @@ export default function SellerDashboard() {
       submissionKey.current ??= crypto.randomUUID()
       // Order Step 04A -> Pass the UUID and validated draft to the GraphQL client.
       const order = await createOrderRequest(
-        { ...form, productName: form.productName?.trim() || undefined, productCategory: form.productCategory?.trim() || undefined },
+        form,
         submissionKey.current,
         isAdmin ? assignedSellerId : undefined,
       )
@@ -616,15 +626,22 @@ export default function SellerDashboard() {
                   <div className="route-panel">
                     <div>
                       <span className="field-label">From</span>
-                      <strong>{selectedOrder.origin}</strong>
+                      <strong>{selectedOrder.origin}{selectedOrder.senderCountryCode && `, ${selectedOrder.senderCountryCode}`}</strong>
+                      {selectedOrder.senderAddress && <span>{[selectedOrder.senderAddress.name, selectedOrder.senderAddress.street,
+                        selectedOrder.senderAddress.region, selectedOrder.senderAddress.postalCode].filter(Boolean).join(', ')}</span>}
                     </div>
                     <span className="route-arrow" aria-hidden="true">→</span>
                     <div>
                       <span className="field-label">To</span>
-                      <strong>{selectedOrder.destination}</strong>
+                      <strong>{selectedOrder.destination}{selectedOrder.receiverCountryCode && `, ${selectedOrder.receiverCountryCode}`}</strong>
+                      {selectedOrder.receiverAddress && <span>{[selectedOrder.receiverAddress.name, selectedOrder.receiverAddress.street,
+                        selectedOrder.receiverAddress.region, selectedOrder.receiverAddress.postalCode].filter(Boolean).join(', ')}</span>}
                     </div>
                   </div>
                   <dl className="detail-grid">
+                    <div><dt>Shipment type</dt><dd>{shipmentTypeLabel(selectedOrder.shipmentType)}</dd></div>
+                    {selectedOrder.productName && <div><dt>Product</dt><dd>{selectedOrder.productName}{selectedOrder.productQuantity ? ` × ${selectedOrder.productQuantity}` : ''}</dd></div>}
+                    {selectedOrder.customs && <div><dt>Declared value</dt><dd>{selectedOrder.customs.declaredValue} {selectedOrder.customs.currency}</dd></div>}
                     <div><dt>Customer</dt><dd>{selectedOrder.customerName}</dd></div>
                     {selectedOrder.productCategory && <div><dt>Product category</dt><dd>{selectedOrder.productCategory}</dd></div>}
                     <div><dt>Shipment date</dt><dd>{formatOrderDate(selectedOrder.shipmentDate)}</dd></div>
@@ -685,12 +702,19 @@ export default function SellerDashboard() {
                           ))}
                         </select>
                       </label>
+                      {selectedOrder.productId && canEditOrder && !selectedOrder.selectedRate &&
+                        assignedSellerId && assignedSellerId !== selectedOrder.sellerId && (
+                          <ProductPicker key={`${selectedOrder.id}:${assignedSellerId}`} sellerId={assignedSellerId}
+                            value={replacementProductId} onChange={(productId) =>
+                              setReplacement({ orderId: selectedOrder.id, sellerId: assignedSellerId, productId })} />
+                        )}
                       <button
                         className="secondary-button"
                         type="button"
                         disabled={
                           adminActionLoading ||
                           selectedOrder.status !== 'Pending' || Boolean(selectedOrder.selectedRate) ||
+                          (Boolean(selectedOrder.productId) && !replacementProductId) ||
                           !assignedSellerId ||
                           assignedSellerId === selectedOrder.sellerId
                         }
@@ -795,6 +819,19 @@ export default function SellerDashboard() {
                   {ORDER_STATUSES.map((status) => <option key={status} value={status}>{status}</option>)}
                 </select>
               </div>
+              <div className="order-status-filter">
+                <select aria-label="Shipment type" value={shipmentTypeFilter ?? ''} onChange={(event) => {
+                  // Order Filter Step 01 -> Apply the shipment type to GET /api/v1/search/orders and reset pagination.
+                  setShipmentTypeFilter((event.target.value || undefined) as ShipmentType | undefined)
+                  setPage(1)
+                  setError(null)
+                  setLoading(true)
+                }}>
+                  <option value="">All Shipments</option>
+                  <option value="DOMESTIC">Domestic</option>
+                  <option value="INTERNATIONAL">International</option>
+                </select>
+              </div>
               <div className="create-order-container">
                 <button
                   className="create-button"
@@ -839,166 +876,116 @@ export default function SellerDashboard() {
               )}
 
             {createOpen && (
-              <form className="create-form" onSubmit={submitOrder}>
-                <h2>Create a shipping order</h2>
-                <div className="form-grid">
-                  {isAdmin && (
-                    <label htmlFor="order-seller">
-                      Assign seller
-                      <select
-                        id="order-seller"
-                        required
-                        value={assignedSellerId}
-                        onChange={(event) => setAssignedSellerId(event.target.value)}
-                      >
-                        <option value="" disabled>Select an active seller</option>
-                        {activeSellers.map((seller) => (
-                          <option key={seller.id} value={seller.id}>
-                            {seller.name} ({seller.email})
-                          </option>
-                        ))}
-                      </select>
+              <form className="order-create-form" onSubmit={submitOrder}
+                onInvalid={() => setCreateError('Check the required order, address and package fields.')}>
+                <h2>Create Order</h2>
+                <section className="order-form-card" aria-labelledby="create-order-details">
+                  <h3 id="create-order-details">Order Details</h3>
+                  <div className="form-grid order-details-grid" data-admin={isAdmin}>
+                    {isAdmin && (
+                      <label htmlFor="order-seller">
+                        <span>Seller<span className="order-field-required" aria-hidden="true"> *</span></span>
+                        <select id="order-seller" required value={assignedSellerId} onChange={(event) => {
+                          setAssignedSellerId(event.target.value)
+                          updateForm({ productId: undefined })
+                        }}>
+                          <option value="" disabled>Select an active seller</option>
+                          {activeSellers.map((seller) => (
+                            <option key={seller.id} value={seller.id}>{seller.name} ({seller.email})</option>
+                          ))}
+                        </select>
+                      </label>
+                    )}
+                    <ProductPicker key={isAdmin ? assignedSellerId : user?.sellerId} compact
+                      sellerId={isAdmin ? assignedSellerId : user?.sellerId ?? undefined} value={form.productId}
+                      onChange={(productId) => updateForm({ productId })} />
+                    <label htmlFor="order-shipment-date">
+                      <span>Shipment date<span className="order-field-required" aria-hidden="true"> *</span></span>
+                      <input id="order-shipment-date" required type="date" value={form.shipmentDate}
+                        aria-invalid={Boolean(formErrors.shipmentDate)}
+                        aria-describedby={formErrors.shipmentDate ? 'shipment-date-error' : undefined}
+                        onChange={(event) => updateForm({ shipmentDate: event.target.value })} />
+                      {formErrors.shipmentDate && <span className="field-error" id="shipment-date-error">{formErrors.shipmentDate}</span>}
                     </label>
-                  )}
-                  <label htmlFor="order-customer-name">
-                    Customer name
-                    <input
-                      id="order-customer-name"
-                      required
-                      maxLength={120}
-                      aria-invalid={Boolean(formErrors.customerName)}
-                      aria-describedby={formErrors.customerName ? 'customer-name-error' : undefined}
-                      value={form.customerName}
-                      onChange={(event) =>
-                        updateForm({ customerName: event.target.value })
-                      }
-                    />
-                    {formErrors.customerName && <span className="field-error" id="customer-name-error">{formErrors.customerName}</span>}
-                  </label>
-                  <label htmlFor="order-product-name">
-                    Product name (optional)
-                    <input
-                      id="order-product-name"
-                      maxLength={120}
-                      aria-invalid={Boolean(formErrors.productName)}
-                      aria-describedby={formErrors.productName ? 'product-name-error' : undefined}
-                      value={form.productName ?? ''}
-                      onChange={(event) => updateForm({ productName: event.target.value })}
-                    />
-                    {formErrors.productName && <span className="field-error" id="product-name-error">{formErrors.productName}</span>}
-                  </label>
-                  <label htmlFor="order-product-category">Product category (optional)
-                    <input id="order-product-category" maxLength={120} value={form.productCategory ?? ''}
-                      aria-invalid={Boolean(formErrors.productCategory)}
-                      aria-describedby={formErrors.productCategory ? 'product-category-error' : undefined}
-                      onChange={(event) => updateForm({ productCategory: event.target.value })} />
-                    {formErrors.productCategory && <span className="field-error" id="product-category-error">{formErrors.productCategory}</span>}
-                  </label>
-                  <label htmlFor="order-origin">
-                    Origin
-                    <input
-                      id="order-origin"
-                      required
-                      maxLength={120}
-                      aria-invalid={Boolean(formErrors.origin)}
-                      aria-describedby={formErrors.origin ? 'origin-error' : undefined}
-                      value={form.origin}
-                      onChange={(event) =>
-                        updateForm({ origin: event.target.value })
-                      }
-                    />
-                    {formErrors.origin && <span className="field-error" id="origin-error">{formErrors.origin}</span>}
-                  </label>
-                  <label htmlFor="order-destination">
-                    Destination
-                    <input
-                      id="order-destination"
-                      required
-                      maxLength={120}
-                      aria-invalid={Boolean(formErrors.destination)}
-                      aria-describedby={formErrors.destination ? 'destination-error' : undefined}
-                      value={form.destination}
-                      onChange={(event) =>
-                        updateForm({ destination: event.target.value })
-                      }
-                    />
-                    {formErrors.destination && <span className="field-error" id="destination-error">{formErrors.destination}</span>}
-                  </label>
-                  <label htmlFor="order-shipment-date">
-                    Shipment date
-                    <input
-                      id="order-shipment-date"
-                      required
-                      type="date"
-                      aria-invalid={Boolean(formErrors.shipmentDate)}
-                      aria-describedby={formErrors.shipmentDate ? 'shipment-date-error' : undefined}
-                      value={form.shipmentDate}
-                      onChange={(event) =>
-                        updateForm({ shipmentDate: event.target.value })
-                      }
-                    />
-                    {formErrors.shipmentDate && <span className="field-error" id="shipment-date-error">{formErrors.shipmentDate}</span>}
-                  </label>
-                  <label htmlFor="order-estimated-delivery">
-                    Estimated delivery
-                    <input
-                      id="order-estimated-delivery"
-                      required
-                      type="date"
-                      min={form.shipmentDate}
-                      aria-invalid={Boolean(formErrors.estimatedDelivery)}
-                      aria-describedby={formErrors.estimatedDelivery ? 'estimated-delivery-error' : undefined}
-                      value={form.estimatedDelivery}
-                      onChange={(event) =>
-                        updateForm({ estimatedDelivery: event.target.value })
-                      }
-                    />
-                    {formErrors.estimatedDelivery && <span className="field-error" id="estimated-delivery-error">{formErrors.estimatedDelivery}</span>}
-                  </label>
-                  <label htmlFor="order-package-count">
-                    Packages
-                    <input
-                      id="order-package-count"
-                      required
-                      type="number"
-                      min="1"
-                      step="1"
-                      aria-invalid={Boolean(formErrors.packageCount)}
-                      aria-describedby={formErrors.packageCount ? 'package-count-error' : undefined}
-                      value={form.packageCount}
-                      onChange={(event) =>
-                        updateForm({ packageCount: Number(event.target.value) })
-                      }
-                    />
-                    {formErrors.packageCount && <span className="field-error" id="package-count-error">{formErrors.packageCount}</span>}
-                  </label>
-                  <label htmlFor="order-weight">
-                    Total weight (kg)
-                    <input
-                      id="order-weight"
-                      required
-                      type="number"
-                      min="0.01"
-                      step="0.01"
-                      aria-invalid={Boolean(formErrors.weightKg)}
-                      aria-describedby={formErrors.weightKg ? 'weight-error' : undefined}
-                      value={form.weightKg}
-                      onChange={(event) =>
-                        updateForm({ weightKg: Number(event.target.value) })
-                      }
-                    />
-                    {formErrors.weightKg && <span className="field-error" id="weight-error">{formErrors.weightKg}</span>}
-                  </label>
-                </div>
-                {createError && (
-                  <ErrorMessage message={createError} />
-                )}
+                    <div className="order-shipment-type">
+                      <span id="create-shipment-type">Shipment type</span>
+                      <div className="order-shipment-options" role="status" aria-labelledby="create-shipment-type">
+                        {(['DOMESTIC', 'INTERNATIONAL'] as const).map((type) => {
+                          const active = draftType === type
+                          return <span key={type} data-active={active} aria-hidden={!active}>
+                            {shipmentTypeLabel(type)}
+                          </span>
+                        })}
+                        {!draftType && <span className="order-type-announcement">Enter both country codes to determine the shipment type.</span>}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="form-grid order-details-grid order-details-secondary">
+                    <label htmlFor="order-customer-name">
+                      <span>Customer name<span className="order-field-required" aria-hidden="true"> *</span></span>
+                      <input id="order-customer-name" required maxLength={120} value={form.customerName}
+                        aria-invalid={Boolean(formErrors.customerName)}
+                        aria-describedby={formErrors.customerName ? 'customer-name-error' : undefined}
+                        onChange={(event) => updateForm({ customerName: event.target.value })} />
+                      {formErrors.customerName && <span className="field-error" id="customer-name-error">{formErrors.customerName}</span>}
+                    </label>
+                    <ProductQuantityField form={form} onChange={updateForm} requiredMark />
+                    <label htmlFor="order-estimated-delivery">
+                      <span>Estimated delivery<span className="order-field-required" aria-hidden="true"> *</span></span>
+                      <input id="order-estimated-delivery" required type="date" min={form.shipmentDate}
+                        value={form.estimatedDelivery} aria-invalid={Boolean(formErrors.estimatedDelivery)}
+                        aria-describedby={formErrors.estimatedDelivery ? 'estimated-delivery-error' : undefined}
+                        onChange={(event) => updateForm({ estimatedDelivery: event.target.value })} />
+                      {formErrors.estimatedDelivery && <span className="field-error" id="estimated-delivery-error">{formErrors.estimatedDelivery}</span>}
+                    </label>
+                  </div>
+                </section>
+
+                <section className="order-form-card" aria-labelledby="create-shipping-addresses">
+                  <h3 id="create-shipping-addresses">Shipping Addresses</h3>
+                  <div className="order-address-grid">
+                    <ShippingAddressFields form={form} onChange={updateForm} cards />
+                  </div>
+                </section>
+
+                <section className="order-form-card" aria-labelledby="create-package-details">
+                  <h3 id="create-package-details">Package Details</h3>
+                  <div className="form-grid order-package-grid">
+                    <div className="order-package-count">
+                      <label htmlFor="order-package-count">
+                        <span>Packages<span className="order-field-required" aria-hidden="true"> *</span></span>
+                      </label>
+                      <div className="order-package-stepper">
+                        <button type="button" aria-label="Decrease package count" disabled={form.packageCount <= 1}
+                          onClick={() => updateForm({ packageCount: Math.max(1, form.packageCount - 1) })}>−</button>
+                        <input id="order-package-count" required type="number" min="1" step="1" value={form.packageCount}
+                          aria-invalid={Boolean(formErrors.packageCount)}
+                          aria-describedby={formErrors.packageCount ? 'package-count-error' : undefined}
+                          onChange={(event) => updateForm({ packageCount: Number(event.target.value) })} />
+                        <button type="button" aria-label="Increase package count"
+                          onClick={() => updateForm({ packageCount: form.packageCount + 1 })}>+</button>
+                      </div>
+                      {formErrors.packageCount && <span className="field-error" id="package-count-error">{formErrors.packageCount}</span>}
+                    </div>
+                    <label htmlFor="order-weight">
+                      <span>Total weight (kg)<span className="order-field-required" aria-hidden="true"> *</span></span>
+                      <input id="order-weight" required type="number" min="0.01" step="0.01" value={form.weightKg}
+                        aria-invalid={Boolean(formErrors.weightKg)}
+                        aria-describedby={formErrors.weightKg ? 'weight-error' : undefined}
+                        onChange={(event) => updateForm({ weightKg: Number(event.target.value) })} />
+                      {formErrors.weightKg && <span className="field-error" id="weight-error">{formErrors.weightKg}</span>}
+                    </label>
+                    <PackageDimensionFields form={form} onChange={updateForm} requiredMark />
+                  </div>
+                </section>
+
+                <ErrorMessage message={createError} />
                 <div className="form-actions">
-                  <button
-                    className="create-button"
-                    type="submit"
-                    disabled={createLoading}
-                  >
+                  <button className="secondary-button" type="button" disabled={createLoading} onClick={() => {
+                    setCreateOpen(false)
+                    setCreateError(null)
+                  }}>Cancel</button>
+                  <button className="create-button" type="submit" disabled={createLoading}>
                     {createLoading ? 'Creating…' : 'Create order'}
                   </button>
                 </div>

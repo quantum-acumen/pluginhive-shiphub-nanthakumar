@@ -1211,6 +1211,37 @@ td {
   min-width: 0;
 }
 
+.shipment-fieldset {
+  margin-top: 16px;
+}
+
+.shipment-fieldset legend {
+  margin-bottom: 10px;
+  padding: 0;
+  font-weight: 650;
+  color: #263650;
+}
+
+.shipment-fieldset > .secondary-button {
+  margin-top: 10px;
+  margin-right: 8px;
+}
+
+.form-grid .shipment-checkbox {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.shipment-checkbox input[type="checkbox"] {
+  width: auto;
+}
+
+.route-panel > div {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .order-status-filter {
   display: grid;
   gap: 7px;
@@ -1218,4 +1249,241 @@ td {
 
 .order-status-filter select {
   width: 100%;
+}
+
+.order-create-form {
+  display: grid;
+  gap: 16px;
+  margin-bottom: 24px;
+}
+
+.order-create-form > h2 {
+  margin: 0;
+  color: #17233c;
+  font-size: clamp(22px, 3vw, 28px);
+  letter-spacing: -0.025em;
+}
+
+.order-form-card {
+  min-width: 0;
+  padding: 20px;
+  border: 1px solid #e1e7f0;
+  border-radius: 12px;
+  background: #fff;
+  box-shadow: 0 2px 5px rgb(26 44 79 / 5%);
+}
+
+.order-form-card h3 {
+  margin: 0 0 16px;
+  color: #17233c;
+  font-size: 17px;
+}
+
+.order-details-grid {
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) minmax(0, 1.35fr);
+  align-items: start;
+}
+
+.order-details-grid[data-admin="true"] {
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1.2fr) minmax(0, 1fr) minmax(0, 1.4fr);
+}
+
+.order-details-secondary {
+  margin-top: 16px;
+}
+
+.order-product-fields {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+
+.order-add-product {
+  display: block;
+  margin: 6px 0 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #2356d8;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.order-add-product:disabled {
+  color: #687791;
+  cursor: default;
+}
+
+.order-product-picker > .secondary-button {
+  margin: 8px 6px 0 0;
+}
+
+.order-field-required {
+  color: #b42318;
+}
+
+.order-shipment-type {
+  display: grid;
+  gap: 7px;
+  color: #52617a;
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.order-shipment-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.order-shipment-options > span:not(.order-type-announcement) {
+  flex: 1 0 auto;
+  padding: 10px 8px;
+  border: 1px solid #dce2eb;
+  border-radius: 7px;
+  background: #f8faff;
+  color: #52617a;
+  text-align: center;
+}
+
+.order-shipment-options > span[data-active="true"] {
+  border-color: #5d83e8;
+  background: #edf3ff;
+  color: #1948bd;
+}
+
+.order-type-announcement {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.order-address-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 18px;
+}
+
+.order-address {
+  overflow: hidden;
+  border: 1px solid #dce2eb;
+  border-radius: 9px;
+}
+
+.order-address h4 {
+  margin: 0;
+  padding: 10px 14px;
+  background: #e7f0ff;
+  color: #244575;
+  font-size: 13px;
+}
+
+.order-address[data-address="receiver"] h4 {
+  background: #e5f4ec;
+  color: #265440;
+}
+
+.order-address-fields {
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 12px;
+  padding: 14px;
+}
+
+.order-address-fields > label {
+  grid-column: span 2;
+}
+
+.order-address-fields > [data-field="name"],
+.order-address-fields > [data-field="countryCode"] {
+  grid-column: span 3;
+}
+
+.order-address-fields > [data-field="street"] {
+  grid-column: 1 / -1;
+}
+
+.order-package-grid {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  align-items: start;
+}
+
+.order-package-count {
+  display: grid;
+  gap: 7px;
+}
+
+.order-package-stepper {
+  display: grid;
+  grid-template-columns: 36px minmax(0, 1fr) 36px;
+  max-width: 160px;
+  border: 1px solid #dce2eb;
+  border-radius: 7px;
+}
+
+.order-package-stepper input {
+  border: 0;
+  border-inline: 1px solid #dce2eb;
+  border-radius: 0;
+  padding-inline: 4px;
+  appearance: textfield;
+  text-align: center;
+}
+
+.order-package-stepper input::-webkit-inner-spin-button,
+.order-package-stepper input::-webkit-outer-spin-button {
+  appearance: none;
+  margin: 0;
+}
+
+.order-package-stepper button {
+  border: 0;
+  border-radius: 6px;
+  background: #f8faff;
+  color: #263650;
+  font: inherit;
+  font-size: 17px;
+  cursor: pointer;
+}
+
+.order-package-stepper button:disabled {
+  color: #8490a2;
+  cursor: default;
+}
+
+.order-create-form > .form-actions {
+  margin-top: 0;
+}
+
+@media (max-width: 980px) {
+  .order-details-grid,
+  .order-details-grid[data-admin="true"],
+  .order-package-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .order-address-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 540px) {
+  .order-form-card {
+    padding: 14px;
+  }
+
+  .order-details-grid,
+  .order-details-grid[data-admin="true"],
+  .order-address-fields,
+  .order-package-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .order-address-fields > label,
+  .order-address-fields > [data-field] {
+    grid-column: 1;
+  }
 }

@@ -108,7 +108,7 @@ export function createOrderController(service, referenceService, userService, se
     }),
     assign: asyncHandler(async (request, response) => {
       requireAdmin(request)
-      const { sellerId } = request.body ?? {}
+      const { sellerId, productId } = request.body ?? {}
       const seller = await referenceService.getSeller(sellerId)
       if (typeof userService?.getSellerAccount === 'function') {
         const account = await userService.getSellerAccount(sellerId)
@@ -120,7 +120,7 @@ export function createOrderController(service, referenceService, userService, se
           )
         }
       }
-      const order = await service.assignOrder(request.params.id, sellerId)
+      const order = await service.assignOrder(request.params.id, sellerId, ...(productId === undefined ? [] : [undefined, productId]))
       logger.info('Admin reassigned order', { actor: request.auth.userId, orderId: request.params.id, sellerId })
       response.json(order)
     }),

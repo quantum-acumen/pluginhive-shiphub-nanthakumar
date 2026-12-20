@@ -1,4 +1,13 @@
 type Order {
+  senderAddress: ShippingAddress
+  receiverAddress: ShippingAddress
+  dimensions: PackageDimensions
+  customs: CustomsDeclaration
+  productId: ID
+  productQuantity: Int
+  shipmentType: String
+  senderCountryCode: String
+  receiverCountryCode: String
   id: ID!
   orderNumber: String!
   customerName: String!
@@ -42,6 +51,9 @@ type RatePricingBreakdown {
   revision: Int
   zone: String
   pricingType: String
+  surcharge: Float
+  customsProcessingFee: Float
+  estimatedDutiesAndTaxes: Float
   baseRate: Float!
   chargeableWeightKg: Float
   volumetricWeightKg: Float
@@ -94,6 +106,12 @@ type UserPage {
 }
 
 input CreateOrderInput {
+  senderAddress: ShippingAddressInput
+  receiverAddress: ShippingAddressInput
+  dimensions: PackageDimensionsInput
+  customs: CustomsDeclarationInput
+  productId: ID
+  productQuantity: Int
   customerName: String!
   productName: String
   productCategory: String
@@ -118,7 +136,7 @@ input UpdateUserInput {
 }
 
 type Query {
-  orders(page: Int = 1, pageSize: Int = 10, customerName: String): OrderPage!
+  orders(page: Int = 1, pageSize: Int = 10, customerName: String, shipmentType: String): OrderPage!
   order(id: ID!): Order
   sellers: [Seller!]!
   seller(id: ID!): Seller
@@ -133,4 +151,54 @@ type Mutation {
   createUser(input: CreateUserInput!): User!
   updateUser(id: ID!, input: UpdateUserInput!): User!
   deleteUser(id: ID!): Boolean!
+}
+
+type ShippingAddress {
+  name: String!
+  street: String!
+  city: String!
+  region: String
+  postalCode: String
+  countryCode: String!
+}
+
+type CustomsDeclaration {
+  description: String!
+  hsCode: String!
+  countryOfOrigin: String!
+  declaredValue: Float!
+  currency: String!
+  purpose: String!
+  incoterm: String
+  senderTaxId: String
+  receiverTaxId: String
+  customsReference: String
+}
+
+input ShippingAddressInput {
+  name: String!
+  street: String!
+  city: String!
+  region: String
+  postalCode: String
+  countryCode: String!
+}
+
+input CustomsDeclarationInput {
+  description: String!
+  hsCode: String!
+  countryOfOrigin: String!
+  declaredValue: Float!
+  currency: String!
+  purpose: String!
+  incoterm: String
+  senderTaxId: String
+  receiverTaxId: String
+  customsReference: String
+}
+
+input PackageDimensionsInput {
+  lengthCm: Float!
+  widthCm: Float!
+  heightCm: Float!
 }

@@ -10,6 +10,10 @@ export function rateCacheKey(shipment, sellerId, carrierCodes = []) {
     carrierCodes: [...carrierCodes].sort(),
     origin: shipment.origin.trim().toLowerCase(),
     destination: shipment.destination.trim().toLowerCase(),
+    shipmentType: shipment.shipmentType,
+    senderCountryCode: shipment.senderCountryCode,
+    receiverCountryCode: shipment.receiverCountryCode,
+    productCategory: shipment.productCategory,
     weightKg: shipment.weightKg,
     packageCount: shipment.packageCount,
     dimensions: {

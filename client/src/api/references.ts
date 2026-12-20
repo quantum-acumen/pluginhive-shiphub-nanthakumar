@@ -23,7 +23,20 @@ export interface PermittedCarrier {
   hasRateIntegration: boolean
 }
 
+export interface CarrierCapabilities {
+  shipmentTypes: ('DOMESTIC' | 'INTERNATIONAL')[]
+  originCountries: string[]
+  destinationCountries: string[]
+  services: string[]
+  maximumWeightKg: number | null
+  maximumDimensions: { lengthCm: number; widthCm: number; heightCm: number } | null
+  restrictedProductCategories: string[]
+  restrictedHsPrefixes: string[]
+  destinationRules: Record<string, { requiredFields: string[]; documents: string[] }>
+}
+
 export interface Carrier {
+  shippingCapabilities?: CarrierCapabilities | null
   serviceName?: string | null
   id: string
   name: string
@@ -59,6 +72,7 @@ export interface SellerAccountInput extends SellerInput {
 }
 
 export interface CarrierInput {
+  shippingCapabilities?: CarrierCapabilities | null
   isActive?: boolean
   name: string
   code: string

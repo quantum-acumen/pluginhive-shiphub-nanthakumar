@@ -6,6 +6,12 @@ import { errorMessage } from '../utils/errorHandler'
 import { currencyStep, rateMoney } from '../utils/rateDisplay'
 import ErrorMessage from './common/ErrorMessage'
 
+const chargeFields = [
+  ['surcharge', 'Shipping surcharge'],
+  ['customsProcessingFee', 'Customs processing fee'],
+  ['estimatedDutiesAndTaxes', 'Estimated duties and taxes (separate from shipping)'],
+] as const
+
 const today = () => new Date().toISOString().slice(0, 10)
 
 function inputFrom(rate: BaseRateConfiguration): BaseRateConfigurationInput {
@@ -82,6 +88,7 @@ export default function CarrierBaseRatePanel({ carrierId, defaultCard }: {
     setHistoryPage(page)
   }
 
+  // Rate Configuration Step 01 -> Save the shipment type, shipping zone and charges to the carrier configuration endpoint.
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (!form || busy) return
@@ -120,11 +127,32 @@ export default function CarrierBaseRatePanel({ carrierId, defaultCard }: {
       <h3>{editing ? 'Edit carrier rate' : 'Add carrier rate'}</h3>
       <fieldset className="rate-fieldset" disabled={busy}>
         <div className="form-grid">
+          <label>Shipment type
+            <select value={form.shipmentType ?? 'DOMESTIC'} onChange={(event) =>
+              update({ shipmentType: event.target.value === 'INTERNATIONAL' ? 'INTERNATIONAL' : 'DOMESTIC' })}>
+              <option value="DOMESTIC">Domestic</option><option value="INTERNATIONAL">International</option>
+            </select>
+          </label>
+          <label>Shipping zone <input required maxLength={120} value={form.zone} onChange={(event) => update({ zone: event.target.value })} /></label>
+          {([['originCountries', 'Origin country codes'], ['destinationCountries', 'Destination country codes'],
+            ['origins', 'Origin cities'], ['destinations', 'Destination cities'], ['productCategories', 'Product categories']] as const)
+            .map(([key, label]) => <label key={key}>{label} (comma-separated)
+              <input value={(form[key] ?? []).join(',')} onChange={(event) => update({ [key]: event.target.value.split(',') })} />
+            </label>)}
           <label>Service <input required maxLength={120} value={form.serviceName} onChange={(event) => update({ serviceName: event.target.value })} /></label>
           <label>Currency <input required readOnly={form.pricingType === 'slab'} list={currencyOptionsId} maxLength={3} value={form.currency}
             onChange={(event) => update({ currency: event.target.value.toUpperCase() })} />
             <datalist id={currencyOptionsId}>{result?.currencies.map((currency) => <option key={currency} value={currency} />)}</datalist>
           </label>
+          <label>Effective from (UTC) <input required type="date" value={form.effectiveStart}
+            onChange={(event) => update({ effectiveStart: event.target.value })} /></label>
+          <label>Effective until (UTC) <input type="date" min={form.effectiveStart} value={form.effectiveEnd ?? ''}
+            onChange={(event) => update({ effectiveEnd: event.target.value || null })} /></label>
+          {chargeFields.filter(([key]) => key === 'surcharge' || form.shipmentType === 'INTERNATIONAL')
+            .map(([key, label]) => <label key={key}>{label}
+              <input type="number" min={0} step={currencyStep(form.currency)} value={form[key] ?? ''}
+                onChange={(event) => update({ [key]: event.target.value === '' ? undefined : event.target.valueAsNumber })} />
+            </label>)}
           <label>Status <select value={form.isActive ? 'active' : 'inactive'} onChange={(event) => update({ isActive: event.target.value === 'active' })}>
             <option value="active">Active</option><option value="inactive">Inactive</option>
           </select></label>
@@ -187,9 +215,9 @@ export default function CarrierBaseRatePanel({ carrierId, defaultCard }: {
     {!result && !error && <p role="status">Loading carrier rates…</p>}
     {result?.data.length === 0 && <p className="message">No carrier rates saved yet.</p>}
     {!!result?.data.length && <div className="table-scroll"><table>
-      <thead><tr><th>Service</th><th>Zone</th><th>Currency</th><th>Pricing</th><th>Effective dates (UTC)</th><th>Status</th><th>Actions</th></tr></thead>
+      <thead><tr><th>Service</th><th>Shipment type</th><th>Zone</th><th>Currency</th><th>Pricing</th><th>Effective dates (UTC)</th><th>Status</th><th>Actions</th></tr></thead>
       <tbody>{result.data.map((rate) => <tr key={rate.id}>
-        <td>{rate.serviceName}</td><td>{rate.zone}</td><td>{rate.currency}</td>
+        <td>{rate.serviceName}</td><td>{rate.shipmentType === 'INTERNATIONAL' ? 'International' : 'Domestic'}</td><td>{rate.zone}</td><td>{rate.currency}</td>
         <td>{rate.pricingType === 'slab' ? `${rate.slabs.length} slabs` : 'Base + per kg'}</td>
         <td>{rate.effectiveStart} to {rate.effectiveEnd ?? 'open'}</td><td>{rate.isActive ? 'Active' : 'Inactive'}</td>
         <td><div className="reference-actions">

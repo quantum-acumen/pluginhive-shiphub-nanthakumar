@@ -1,3 +1,5 @@
+import ShipmentFields from './ShipmentFields'
+import { shipmentDraftInput } from '../utils/shipmentDraft'
 import ErrorMessage from './common/ErrorMessage'
 import { ApiError, errorMessage, fieldErrorsFor } from '../utils/errorHandler'
 import { memo, useState } from 'react'
@@ -20,6 +22,7 @@ function AdminOrderEditForm({
 }: AdminOrderEditFormProps) {
   const [form, setForm] = useState<CreateOrderInput>({
     customerName: order.customerName,
+    productName: order.productName,
     productCategory: order.productCategory ?? '',
     origin: order.origin,
     destination: order.destination,
@@ -27,6 +30,11 @@ function AdminOrderEditForm({
     estimatedDelivery: order.estimatedDelivery,
     packageCount: order.packageCount,
     weightKg: order.weightKg,
+    ...(order.shipmentType ? {
+      senderAddress: order.senderAddress, receiverAddress: order.receiverAddress,
+      productId: order.productId, productQuantity: order.productQuantity,
+      dimensions: order.dimensions, customs: order.customs,
+    } : {}),
   })
   const [errors, setErrors] = useState<Partial<Record<keyof CreateOrderInput, string>>>({})
   const [error, setError] = useState<string | null>(null)
@@ -55,7 +63,7 @@ function AdminOrderEditForm({
     setSaving(true)
     try {
       // Order Update Step 01 -> Submit the edited draft and hand the server's saved order back to the dashboard.
-      onUpdated(await updateOrder(order.id, { ...form, productCategory: form.productCategory?.trim() || null }))
+      onUpdated(await updateOrder(order.id, shipmentDraftInput({ ...form, productCategory: form.productCategory?.trim() || null })))
     } catch (cause) {
       if (cause instanceof ApiError && cause.code === 'ORDER_LABEL_ALREADY_GENERATED') {
         onLabelGenerated(order.id)
@@ -69,7 +77,7 @@ function AdminOrderEditForm({
   }
 
   const field = (
-    key: keyof CreateOrderInput,
+    key: 'customerName' | 'productCategory' | 'origin' | 'destination' | 'shipmentDate' | 'estimatedDelivery' | 'packageCount' | 'weightKg',
     label: string,
     type: 'text' | 'date' | 'number' = 'text',
     options: { min?: string; step?: string; maxLength?: number; optional?: boolean } = {},
@@ -97,18 +105,22 @@ function AdminOrderEditForm({
   )
 
   return (
-    <form className="create-form" onSubmit={submit}>
+    <form className="create-form" onSubmit={submit} onInvalid={() => setError('Check the required order, address and customs fields.')}>
       <h2>Edit order details</h2>
       <div className="form-grid">
         {field('customerName', 'Customer name', 'text', { maxLength: 120 })}
-        {field('productCategory', 'Product category', 'text', { maxLength: 120, optional: true })}
-        {field('origin', 'Origin', 'text', { maxLength: 120 })}
-        {field('destination', 'Destination', 'text', { maxLength: 120 })}
+        {!order.shipmentType && <>
+          {field('productCategory', 'Product category', 'text', { maxLength: 120, optional: true })}
+          {field('origin', 'Origin', 'text', { maxLength: 120 })}
+          {field('destination', 'Destination', 'text', { maxLength: 120 })}
+        </>}
         {field('shipmentDate', 'Shipment date', 'date')}
         {field('estimatedDelivery', 'Estimated delivery', 'date')}
         {field('packageCount', 'Packages', 'number', { min: '1', step: '1' })}
         {field('weightKg', 'Total weight (kg)', 'number', { min: '0.01', step: '0.01' })}
       </div>
+      {order.shipmentType && <ShipmentFields form={form} sellerId={order.sellerId}
+        onChange={(changes) => setForm((current) => ({ ...current, ...changes }))} />}
       {error && <ErrorMessage message={error} />}
       <div className="form-actions">
         <button className="create-button" type="submit" disabled={saving}>

@@ -596,9 +596,9 @@ Sources. [Tracing instrumentation](../observability/tracing.js), [metrics implem
 
 In **Carriers**, open a carrier’s rate configuration dialog. Administrators can manage service base rates in this dialog. Sellers get only calculated quotes for their assigned, active carriers through the existing order endpoints.
 
-The Order Service stores service configurations and their revision snapshots in the existing MongoDB `carrier_rate_cards` collection. It adds a unique carrier code index and extends each carrier document with `configurations`, `configurationHistory`, and an optimistic concurrency version. The MongoDB startup or one-shot deployment migration creates the index. Existing rate cards continue to provide the default for a carrier until its first service configuration is saved.
+The Order Service stores service configurations and their revision snapshots in the existing MongoDB `carrier_rate_cards` collection. It adds a unique carrier code index and extends each carrier document with `configurations`, `configurationHistory`, and an optimistic concurrency version. The MongoDB startup or one-shot deployment migration creates the index. Existing rate cards continue to provide the domestic default for a carrier until a domestic service configuration is saved.
 
-A zone names a service’s configured origin and destination restrictions. Enter a location or product category per line to require a case-insensitive exact match with the order. Empty lists allow all values. A category restriction requires an order category. Quote dates use the current UTC day, and both effective-date endpoints are inclusive. If a service matches several zones, the service chooses the configuration with the most restrictions, then uses zone name to break ties. There is one quote per service and no currency conversion. Availability is checked before a quote is returned.
+A zone names a service’s configured origin and destination restrictions. Enter comma-separated locations or product categories to require a case-insensitive exact match with the order. Country filters use two-letter codes. Empty lists allow all values. A category restriction requires an order category. Quote dates use the current UTC day, and both effective-date endpoints are inclusive. If a service matches several zones, the service chooses the configuration with the most restrictions, then uses zone name to break ties. There is one quote per service and no currency conversion. Availability is checked before a quote is returned.
 
 ### API
 
@@ -613,7 +613,7 @@ Use an administrator bearer token for the configuration endpoints.
 | `PATCH /api/v1/carriers/:id/rate-card/configurations/:configurationId/status` | Activate or deactivate with `isActive` and the current `revision`. |
 | `GET /api/v1/carriers/:id/rate-card/configurations/:configurationId/history?page=1&pageSize=10` | Read newest-first revision snapshots with timestamps and actors. |
 | `POST /api/v1/carriers/:id/rate-card/configurations/preview` | Preview a draft with `configuration`, `shipment`, and optional UTC `shipDate`. |
-| `POST /api/v1/orders/:id/rates` | Calculate quotes from the stored, authorized order and supplied dimensions. Ineligible services appear in `unavailableCarriers` with a reason and optional service name. |
+| `POST /api/v1/orders/:id/rates` | Calculate quotes from the authorized order and its saved package dimensions. Legacy orders use the supplied dimensions. Ineligible services appear in `unavailableCarriers` with a reason and optional service name. |
 | `POST /api/v1/orders/:id/rate` | Recalculate and confirm a quote by its rate ID. Persist the pricing breakdown on the order. |
 
 Example configuration request:
@@ -641,7 +641,7 @@ Example configuration request:
 }
 ```
 
-A successful create returns the configuration, its ID, revision 1, creator and updater IDs, and timestamps. For slab pricing, use `"pricingType": "slab"` and supply `"slabs": [{"fromKg": 0, "toKg": 0.5, "price": 5}, {"fromKg": 0.5, "toKg": 1, "price": 8}]`. Each interval uses `fromKg < weight <= toKg`. Gaps are permitted and return `no_matching_slab` when reached after rounding. Duplicate or overlapping active rates for the same carrier, service, and zone return HTTP 409.
+A successful create returns the configuration, its ID, revision 1, creator and updater IDs, and timestamps. For slab pricing, use `"pricingType": "slab"` and supply `"slabs": [{"fromKg": 0, "toKg": 0.5, "price": 5}, {"fromKg": 0.5, "toKg": 1, "price": 8}]`. Each interval uses `fromKg < weight <= toKg`. Gaps are permitted and return `no_matching_slab` when reached after rounding. Duplicate or overlapping active rates for the same carrier, shipment type, service, and zone return HTTP 409.
 
 Preview wraps the configuration above with a shipment such as `{"origin":"Austin","destination":"Dallas","productCategory":"Books","weightKg":5,"dimensions":{"lengthCm":20,"widthCm":20,"heightCm":10}}` and optional `"shipDate":"2026-12-20"`. The response contains the calculated carrier rate.
 
@@ -693,3 +693,48 @@ Configured quotes calculate money in ISO currency minor units. A confirmed quote
 | Admin and seller UI | `client/src/components/RateConfigurationDialog.tsx`, `client/src/components/CarrierBaseRatePanel.tsx`, `client/src/components/FulfilmentPanel.tsx`, `client/src/components/SellerDashboard.tsx`, `client/src/components/AdminOrderEditForm.tsx`, `client/src/App.css` |
 | Client API and formatting | `client/src/api/rateConfigurations.ts`, `client/src/api/orders.ts`, `client/src/types/order.ts`, `client/src/utils/rateDisplay.ts`, `client/src/utils/errorHandler.ts` |
 | Tests and documentation | `server/test/unit/carrierBaseRates.test.js`, `server/test/integration/database.integration.test.js`, `carrier-mock/test/server.test.js`, `docs/endtoend.md` |
+
+## Domestic and international order creation
+
+Both roles use the same **Create a shipping order** form in `SellerDashboard.tsx`. An Admin selects an active seller. A Seller uses their own account. The form loads the catalog through `GET /api/v1/products`. **Add a product** calls `POST /api/v1/products` with a name and category. An Admin can pass `sellerId` in the catalog query. A Seller can access only their own catalog. The order stores the product ID and a snapshot of its name and category.
+
+### Successful shipment flow
+
+| Step | Domestic | International |
+| --- | --- | --- |
+| 1. Enter the order | Enter the sender and receiver addresses, select the seller's product and quantity, and enter package count, total weight and dimensions. Matching country codes display **Domestic**. | Different country codes display **International**. Save the order, then use **Edit order** to enter the product description, HS code, country of origin, declared value and currency, purpose, and any required Incoterm or tax identifiers. |
+| 2. Save the order | `createOrder` sends the draft and idempotency key to `POST /graphql`. REST clients can send the same fields to `POST /api/v1/orders` with the `Idempotency-Key` header. `validateShipmentDetails` validates both addresses, normalizes the country codes, and derives `DOMESTIC` on the server. | The same backend derives `INTERNATIONAL`. Create Order can save an international draft without a declaration. The APIs validate any declaration supplied on creation, and the existing order editor saves the completed declaration before rate comparison. Structured payloads use `senderAddress`, `receiverAddress`, `dimensions`, `productId` and `productQuantity`, plus `customs` when supplying the international declaration. The create APIs also take `origin` and `destination` for legacy callers. Structured orders save the address cities as their route. |
+| 3. Compare rates | `getCarrierRates` calls `POST /api/v1/orders/:id/rates`. The server checks the order owner's active assignments, carrier route and package policies, and applicable rate configurations. Integrated carriers without a domestic configuration can still offer their default domestic quote. | The carrier needs an explicitly supported origin and destination and an international rate configuration. `carrierRejection` checks service, limits, product restrictions and destination-specific requirements. Shipping includes configured surcharges and customs processing fees. Estimated duties and taxes appear separately in `pricingBreakdown.estimatedDutiesAndTaxes` in the quote currency. |
+| 4. Confirm the rate | `selectCarrierRate` calls `POST /api/v1/orders/:id/rate`. `selectRate` recalculates the quote before saving the selected service, package dimensions and price breakdown. | The same confirmation applies. Changing the address, declaration, product or package invalidates the previous rate and requires a new comparison. |
+| 5. Generate the label and documents | `createShippingLabel` calls `POST /api/v1/orders/:id/shipments/labels`. `createLabel` reserves the order, checks the current policy and carrier assignment, requests the carrier label, and saves one shipment record. | `createCustomsDocuments` generates a commercial invoice for a sale and any documents required by the carrier's destination rule before requesting the label. Use **Download commercial invoice** or **Download customs declaration** to open the saved printable HTML file. |
+| 6. View and track | Both dashboards display the type in the list and details. The shipment filters use server-side pagination in `GET /api/v1/search/orders`. | The same tracking and manifest flow continues. Label and manifest events use SQS and S3 through the Tracking Service when configured. Dashboard updates continue through the existing projection and Socket.IO. |
+
+The authenticated `GET /api/v1/orders/:id/shipment/documents/:type` now accepts `commercial-invoice` and `customs-declaration` for generated documents. The default is an HTML attachment. `?format=preview` returns JSON containing the filename and generated HTML.
+
+### Configure international services as Admin
+
+1. In **Carriers**, edit an integrated carrier and select **Configure supported routes and services**. Enable the applicable shipment types and enter the carrier's countries, supported services, package limits, and product restrictions. International service requires explicit origin and destination lists.
+2. Set customs requirements for each international destination. The carrier API stores them in `shippingCapabilities.destinationRules`, keyed by destination country. Required fields can include `incoterm`, `senderTaxId`, `receiverTaxId` and `customsReference`. Document options are `commercial-invoice` and `customs-declaration`.
+3. Add an international rate configuration for the matching service. Set the zone, country filters, currency, base and weight-based rate, and effective dates. `surcharge` and `customsProcessingFee` contribute to shipping. `estimatedDutiesAndTaxes` is a configured estimate outside the shipping price. Preview requests can include `shipment.senderCountryCode` and `shipment.receiverCountryCode` to check a route.
+4. Assign the active carrier to each eligible seller in the Admin seller configuration.
+
+### Failure and retry paths
+
+| Condition | Result and recovery |
+| --- | --- |
+| Invalid country, incomplete address, or invalid package | The draft is rejected. Use ISO 3166-1 alpha-2 codes and enter the required address and package fields. Address checks validate structure and selected postal formats. |
+| Missing customs data or malformed HS code | Rate comparison requires a declaration. Complete it in **Edit order** with a 6–10 digit HS code. Carrier-specific tax IDs and Incoterms are checked during rate comparison and again before label generation. |
+| No active carrier, unsupported destination or package, or restricted product | No ineligible quote can be selected. Check the seller's assignments, route policy, product category or HS code, package weight and dimensions. |
+| Wrong seller's product or carrier, or stale selected quote | The server rejects the operation. Choose a product from the order's seller and request fresh rates. Admin reassignment of a structured order requires a matching catalog product belonging to the receiving seller. |
+| Carrier API or rate calculation failure | Eligible quotes from other carriers can still be used. The response reports unavailable services or returns a retryable error when quoting fails. |
+| Commercial invoice or customs declaration failure | The service releases the label reservation before contacting the carrier. Correct the order data or retry after resolving the document error. |
+| Label generation or tracking queue failure | If a carrier result was saved, retrying reuses it and the same tracking event ID. Concurrent label requests are fenced by a reservation and a unique shipment per order. Once a label is saved, order edits are blocked. |
+| Duplicate create request | Reuse the same key for an identical retry. REST returns HTTP 200 on replay and HTTP 201 on first creation. Reusing a key with a changed draft returns an idempotency conflict. |
+
+The dashboard surfaces failures through `ErrorMessage`. Orders that predate address capture appear as **Unclassified** under **All Shipments**. They remain eligible for compatible legacy rates using fulfillment-time package dimensions.
+
+### Storage and carrier coverage
+
+PostgreSQL still owns sellers, carriers and their active assignments. The repeatable migration adds nullable `carriers.shipping_capabilities` JSONB. A null policy preserves the default domestic integration. MongoDB adds the seller-scoped `products` catalog, optional structured shipping and customs fields on orders, and generated customs documents on shipments. The deployment migration initializes the catalog index with the existing MongoDB indexes. Historical country codes stay unset because the previous route strings do not establish a shipment type.
+
+SwiftShip, ParcelPost, and GreenFreight are mock integrations. ShipHub can simulate configured international services and generate printable commercial invoices and customs declarations. Real carrier purchasing, live duty and tax determination, postal address verification, HS commodity classification, carrier-specific document formats and electronic customs submission require a provider integration or separately maintained data.

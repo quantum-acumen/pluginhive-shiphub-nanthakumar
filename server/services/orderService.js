@@ -1,3 +1,4 @@
+import { sellerProductSnapshot } from './productService.js'
 import mongoose from 'mongoose'
 import { randomUUID } from 'node:crypto'
 import { logger } from '../logger.js'
@@ -18,16 +19,17 @@ function labelEditConflict() {
 
 
 export async function listOrders(query, repository = orderRepository, sellerId) {
-  const { page, pageSize, customerName } = parseOrderListQuery(query)
+  const { page, pageSize, customerName, shipmentType } = parseOrderListQuery(query)
 
   const { orders, totalRecords } = await repository.listPage(
     (page - 1) * pageSize,
     pageSize,
     customerName,
     sellerId,
+    ...(shipmentType ? [shipmentType] : []),
   )
   return {
-    data: orders.map(toOrderResponse),
+    data: orders.map((order) => toOrderResponse(order, { includeShipmentDetails: false })),
     pagination: {
       page,
       pageSize,
@@ -193,14 +195,16 @@ export async function createOrder(
   sellerId,
 ) {
   // Order Step 09 -> Validate and normalize the create fields, then validate the optional key.
-  const data = validateOrderInput(input)
+  const data = validateOrderInput(input, { allowMissingCustoms: true })
+  // Order Creation Step 03 -> Snapshot the authorized catalog product before computing the idempotency fingerprint.
+  Object.assign(data, await sellerProductSnapshot(data.productId, sellerId))
   validateIdempotencyKey(idempotencyKey)
   // Order Step 10 -> Fingerprint the normalized draft and effective seller so changed intent is detectable on retry.
   const hash = requestHash({ ...data, sellerId: sellerId ?? null })
   if (idempotencyKey) {
     // Order Step 11 -> Look for a live order by key before inserting. The repository lookup is global.
     const existing = await repository.findByIdempotencyKey(idempotencyKey)
-    if (existing) return replayResult(existing, hash)
+    if (existing) return replayResult(existing, hash, sellerId)
   }
 
   try {
@@ -219,7 +223,7 @@ export async function createOrder(
     // Order Step 14R -> A concurrent insert may win the unique key. Read the winner and apply the same replay check.
     if (error?.code === 11000 && idempotencyKey) {
       const existing = await repository.findByIdempotencyKey(idempotencyKey, sellerId)
-      if (existing) return replayResult(existing, hash)
+      if (existing) return replayResult(existing, hash, sellerId)
     }
     // Order Failure -> Propagate an unresolved write error. A same-key retry can discover a write that already committed.
     throw error
@@ -241,7 +245,12 @@ export async function updateOrder(id, input, repository = orderRepository, selle
     )
   }
   // Order Update Step 04 -> Validate the replacement fields and conditionally update the same editable Pending order in MongoDB.
-  const updated = await repository.updateDetails(id, validateOrderInput(input), sellerId, current)
+  const changes = validateOrderInput(input)
+  if (current.shipmentType && !changes.shipmentType) {
+    throw new HttpError(400, 'SHIPMENT_DETAILS_REQUIRED', 'Keep the sender, receiver, product and package details when editing this order.')
+  }
+  Object.assign(changes, await sellerProductSnapshot(changes.productId, current.sellerId))
+  const updated = await repository.updateDetails(id, changes, current.sellerId ?? sellerId, current)
   if (!updated) {
     const latest = await repository.findById(id, sellerId, { includeLabel: true })
     if (!latest) throw notFound('Order')
@@ -251,7 +260,7 @@ export async function updateOrder(id, input, repository = orderRepository, selle
   return toOrderResponse(updated)
 }
 
-export async function assignOrder(id, sellerId, repository = orderRepository) {
+export async function assignOrder(id, sellerId, repository = orderRepository, productId) {
   if (!mongoose.isObjectIdOrHexString(id)) {
     throw new HttpError(400, 'INVALID_ORDER_ID', 'Order ID must be a valid identifier.')
   }
@@ -270,7 +279,20 @@ export async function assignOrder(id, sellerId, repository = orderRepository) {
       'Only pending orders without a selected carrier rate can be reassigned.',
     )
   }
-  const updated = await repository.assignSeller(id, sellerId)
+  let product
+  if (current.productId) {
+    if (current.sellerId === sellerId) return toOrderResponse(current)
+    if (typeof productId !== 'string' || !mongoose.isObjectIdOrHexString(productId)) {
+      throw new HttpError(400, 'PRODUCT_REQUIRED', 'Select a replacement product from the receiving seller’s catalog.')
+    }
+    // Order Assignment Step 01 -> Check the replacement product before transferring the order to the new seller.
+    const snapshot = await sellerProductSnapshot(productId, sellerId)
+    if (snapshot.productName !== current.productName || snapshot.productCategory !== current.productCategory) {
+      throw new HttpError(409, 'PRODUCT_REASSIGNMENT_MISMATCH', 'Select the same product name and category from the receiving seller’s catalog.')
+    }
+    product = { productId: productId.toLowerCase(), expectedProductId: current.productId }
+  }
+  const updated = await repository.assignSeller(id, sellerId, ...(product ? [product] : []))
   if (!updated) {
     const latest = await repository.findById(id)
     if (!latest) throw notFound('Order')
@@ -320,7 +342,7 @@ export async function searchOrders(query, auth, { repository = orderRepository, 
   const { data, pagination } = await repository.searchOrders(filters, filters.page, filters.limit, rankedIds)
   return {
     data: data.map((order) => ({
-      ...toOrderResponse(order),
+      ...toOrderResponse(order, { includeShipmentDetails: false }),
       ...(order.shipmentStatus ? { shipmentStatus: order.shipmentStatus, carrierName: order.carrierName, trackingNumber: order.trackingNumber } : {}),
     })),
     pagination,

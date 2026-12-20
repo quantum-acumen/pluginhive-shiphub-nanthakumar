@@ -30,7 +30,7 @@ export function requestHash(order) {
   return createHash('sha256').update(JSON.stringify(order)).digest('hex')
 }
 
-export function toOrderResponse(order) {
+export function toOrderResponse(order, { includeShipmentDetails = true } = {}) {
   const selectedRate =
     typeof order.selectedRate?.rateId === 'string' && order.selectedRate.rateId.trim()
       ? order.selectedRate
@@ -41,6 +41,19 @@ export function toOrderResponse(order) {
     customerName: order.customerName,
     ...(order.productName ? { productName: order.productName } : {}),
     ...(order.productCategory ? { productCategory: order.productCategory } : {}),
+    ...(order.shipmentType ? {
+      shipmentType: order.shipmentType,
+      senderCountryCode: order.senderCountryCode,
+      receiverCountryCode: order.receiverCountryCode,
+      ...(includeShipmentDetails ? {
+        senderAddress: order.senderAddress,
+        receiverAddress: order.receiverAddress,
+        customs: order.customs,
+        dimensions: order.dimensions,
+      } : {}),
+      productId: order.productId,
+      productQuantity: order.productQuantity,
+    } : {}),
     origin: order.origin,
     destination: order.destination,
     status: order.status,
@@ -62,7 +75,10 @@ export function toOrderResponse(order) {
   }
 }
 
-export function replayResult(order, hash) {
+export function replayResult(order, hash, sellerId) {
+  if (order.shipmentType && order.sellerId !== sellerId) {
+    throw new HttpError(409, 'IDEMPOTENCY_CONFLICT', 'This idempotency key is no longer available for this order.')
+  }
   // Order Step 12A -> A reused key with different create details raises IDEMPOTENCY_CONFLICT.
   if (order.requestHash !== hash) {
     throw new HttpError(
@@ -71,7 +87,7 @@ export function replayResult(order, hash) {
       'This idempotency key was already used with different order details.',
     )
   }
-  // Order Step 12B -> A match returns the current stored order. This path does not recheck ownership after reassignment.
+  // Order Step 12B -> A match returns the current stored order. Structured orders also require the current seller to match.
   return { order: toOrderResponse(order), replayed: true }
 }
 
@@ -126,6 +142,7 @@ export function toResponse(shipment) {
     trackingNumber: shipment.trackingNumber,
     labelReference: shipment.labelReference,
     manifestReference: shipment.manifestReference ?? null,
+    ...(shipment.customsDocuments?.length ? { customsDocuments: shipment.customsDocuments.map(({ type, title }) => ({ type, title })) } : {}),
     manifestCreatedAt: shipment.manifestCreatedAt
       ? new Date(shipment.manifestCreatedAt).toISOString()
       : null,

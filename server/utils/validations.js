@@ -7,10 +7,15 @@ import {
   referenceIdPattern,
 } from './regex.js'
 
+import { normalizeShipmentType, structuredOrderFields, validateShipmentDetails } from '../services/shipmentDetails.js'
+
+import { validateCarrierCapabilities } from '../services/carrierCapabilities.js'
+
 const stringFields = ['customerName', 'origin', 'destination'];
 
 const orderFields = new Set([
   ...stringFields,
+  ...structuredOrderFields,
   'productName',
   'productCategory',
   'shipmentDate',
@@ -62,7 +67,7 @@ export function validateIdempotencyKey(key) {
 
 
 
-export function validateOrderInput(input) {
+export function validateOrderInput(input, options) {
   if (input === null || typeof input !== 'object' || Array.isArray(input)) {
     throw new HttpError(400, 'INVALID_REQUEST', 'Request body must be a JSON object.')
   }
@@ -118,16 +123,21 @@ export function validateOrderInput(input) {
     throw new HttpError(400, 'VALIDATION_ERROR', 'Order details are invalid.', errors)
   }
 
+  const shipment = validateShipmentDetails(input, options)
+  if (shipment.shipmentType && (input.weightKg > 500 || input.packageCount > 1000)) {
+    throw new HttpError(400, 'INVALID_PACKAGE', 'Enter a maximum total weight of 500 kg and no more than 1000 packages.')
+  }
   return {
     customerName: input.customerName.trim(),
     ...(input.productName === undefined ? {} : { productName: input.productName.trim() }),
     ...(input.productCategory === undefined ? {} : { productCategory: input.productCategory?.trim() ?? null }),
-    origin: input.origin.trim(),
-    destination: input.destination.trim(),
+    origin: shipment.senderAddress?.city ?? input.origin.trim(),
+    destination: shipment.receiverAddress?.city ?? input.destination.trim(),
     shipmentDate: new Date(`${input.shipmentDate}T00:00:00.000Z`),
     estimatedDelivery: new Date(`${input.estimatedDelivery}T00:00:00.000Z`),
     packageCount: input.packageCount,
     weightKg: input.weightKg,
+    ...shipment,
   }
 }
 
@@ -158,7 +168,7 @@ export function validateFields(input, kind, partial = false) {
   const allowed =
     kind === 'seller'
       ? ['name', 'email', 'address', 'carrierId', 'businessCategories', 'otherBusinessCategory']
-      : ['name', 'contactEmail', 'phone', 'code', 'trackingUrlTemplate', 'isActive']
+      : ['name', 'contactEmail', 'phone', 'code', 'trackingUrlTemplate', 'isActive', 'shippingCapabilities']
   const unknown = Object.keys(input).filter((key) => !allowed.includes(key))
   if (unknown.length) {
     throw new HttpError(
@@ -211,6 +221,8 @@ export function validateFields(input, kind, partial = false) {
       } else {
         output[field] = typeof value === 'string' ? value.trim() : null
       }
+    } else if (field === 'shippingCapabilities') {
+      output.shippingCapabilities = validateCarrierCapabilities(value)
     } else if (field === 'isActive') {
       if (typeof value !== 'boolean') errors.push('isActive must be a boolean.')
       else output.isActive = value
@@ -272,7 +284,8 @@ export function parseOrderListQuery(query) {
     customerName = query.customerName.trim()
   }
 
-  return { page, pageSize, customerName }
+  const shipmentType = query.shipmentType == null ? undefined : normalizeShipmentType(query.shipmentType)
+  return { page, pageSize, customerName, ...(shipmentType ? { shipmentType } : {}) }
 }
 
 export function parseOrderSearchQuery(query) {
@@ -317,6 +330,7 @@ export function parseOrderSearchQuery(query) {
     limit,
     status,
     shipmentStatus,
+    ...(query.shipmentType !== undefined ? { shipmentType: normalizeShipmentType(query.shipmentType) } : {}),
     sort,
     orderId: optionalText('orderId', 120),
     carrier: optionalText('carrier', 40)?.toLowerCase(),

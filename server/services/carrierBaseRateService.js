@@ -5,6 +5,7 @@ import { isValidDate } from '../utils/commons.js'
 import { referenceIdPattern } from '../utils/regex.js'
 import { parseOrderListQuery } from '../utils/validations.js'
 import { calculateCarrierBaseRate, normalizeRateText, validateCarrierRateConfiguration, validateRateShipment } from './carrierRatePricing.js'
+import { carrierRejection } from './carrierCapabilities.js'
 import { rateCurrencies } from './rateMoney.js'
 
 const profiles = new Map(carrierProfiles.map((profile) => [profile.code, profile]))
@@ -17,7 +18,8 @@ function requireConfigurationId(id) {
 }
 
 function overlaps(left, right) {
-  return left.isActive && right.isActive && normalizeRateText(left.serviceName) === normalizeRateText(right.serviceName) &&
+  return (left.shipmentType ?? 'DOMESTIC') === (right.shipmentType ?? 'DOMESTIC') &&
+    left.isActive && right.isActive && normalizeRateText(left.serviceName) === normalizeRateText(right.serviceName) &&
     normalizeRateText(left.zone) === normalizeRateText(right.zone) &&
     (!left.effectiveEnd || right.effectiveStart <= left.effectiveEnd) &&
     (!right.effectiveEnd || left.effectiveStart <= right.effectiveEnd)
@@ -93,8 +95,7 @@ export function createCarrierBaseRateService({ repository, referenceService, now
     async preview(carrierId, input) {
       await carrierFor(carrierId)
       const configuration = validateCarrierRateConfiguration(input?.configuration)
-      const shipment = input?.shipment
-      validateRateShipment(shipment)
+      const shipment = validateRateShipment(input?.shipment)
       const day = input?.shipDate ?? dayOf(now())
       if (!isValidDate(day)) {
         throw new HttpError(400, 'INVALID_RATE_DATES', 'Choose a valid preview date.')
@@ -115,10 +116,18 @@ export function createCarrierBaseRateService({ repository, referenceService, now
       const rates = []
       const unavailable = []
       for (const configurations of services.values()) {
+        const serviceReason = carrierRejection(carrier, shipment, configurations[0].serviceName)
+        if (serviceReason) {
+          unavailable.push({ carrierCode: carrier.code, serviceName: configurations[0].serviceName, reason: serviceReason })
+          continue
+        }
+        // Rate Calculation Step 01 -> Match the route, shipment type and chargeable weight to an active configuration.
         // Prefer explicitly restricted zones to catch-all zones. Break ties by zone name.
         const candidates = configurations.map((configuration) => ({
-          configuration, result: calculateCarrierBaseRate(configuration, shipment, day),
-          restrictions: ['origins', 'destinations', 'productCategories'].filter((key) => configuration[key].length).length,
+          configuration,
+          result: calculateCarrierBaseRate(configuration, shipment, day),
+          restrictions: ['origins', 'destinations', 'originCountries', 'destinationCountries', 'productCategories']
+            .filter((key) => configuration[key]?.length).length,
         })).sort((a, b) => b.restrictions - a.restrictions || a.configuration.zone.localeCompare(b.configuration.zone))
         const eligible = candidates.find(({ result }) => !result.reason)
         if (!eligible) {
@@ -129,12 +138,14 @@ export function createCarrierBaseRateService({ repository, referenceService, now
         const { configuration, result } = eligible
         const { id, revision, serviceName, zone, pricingType } = configuration
         const key = [carrier.code, id, revision, shipment.origin, shipment.destination, shipment.weightKg, shipment.packageCount,
-          shipment.dimensions, shipment.productCategory, result.price]
+          shipment.dimensions, shipment.productCategory, result.price, shipment.senderCountryCode, shipment.receiverCountryCode]
         rates.push({
           rateId: `RATE-${createHash('sha256').update(JSON.stringify(key)).digest('hex').slice(0, 16)}`,
           carrierCode: carrier.code, carrierName: carrier.name, serviceName, price: result.price, currency: result.currency,
           estimatedDeliveryDays: configuration.deliveryDays,
-          pricingBreakdown: { configurationId: id, revision, zone, pricingType, baseRate: result.price,
+          pricingBreakdown: { configurationId: id, revision, zone, pricingType, baseRate: result.baseRate ?? result.price,
+            surcharge: result.surcharge, customsProcessingFee: result.customsProcessingFee,
+            estimatedDutiesAndTaxes: result.estimatedDutiesAndTaxes,
             chargeableWeightKg: result.chargeableWeightKg, volumetricWeightKg: result.volumetricWeightKg,
             total: result.price },
         })

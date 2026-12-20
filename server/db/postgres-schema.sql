@@ -199,3 +199,7 @@ ALTER TABLE sellers
       ELSE other_business_category IS NULL END);
 
 CREATE INDEX IF NOT EXISTS sellers_business_categories_idx ON sellers USING GIN (business_categories);
+
+-- A NULL policy preserves the existing domestic carrier integration.
+ALTER TABLE carriers ADD COLUMN IF NOT EXISTS shipping_capabilities JSONB
+  CHECK (shipping_capabilities IS NULL OR jsonb_typeof(shipping_capabilities) = 'object');

@@ -1,5 +1,6 @@
 import { memo } from 'react'
 import type { OrderListRow } from '../types/order'
+import { shipmentTypeLabel } from '../utils/shipmentDraft'
 import { formatOrderDate } from '../utils/formatOrderDate'
 
 interface OrderTableProps {
@@ -20,6 +21,7 @@ export default memo(function OrderTable({ orders, showShipment, showProduct, onO
               <th>Customer</th>
               {showProduct && <th>Product</th>}
               <th>Route</th>
+              <th>Shipment type</th>
               <th>Ship date</th>
               <th>Delivery</th>
               <th>Status</th>
@@ -48,6 +50,7 @@ export default memo(function OrderTable({ orders, showShipment, showProduct, onO
                 <td>{order.customerName}</td>
                 {showProduct && <td>{order.productName ?? '—'}</td>}
                 <td>{order.origin} <span className="inline-arrow">→</span> {order.destination}</td>
+                <td>{shipmentTypeLabel(order.shipmentType)}</td>
                 <td>{formatOrderDate(order.shipmentDate)}</td>
                 <td>{formatOrderDate(order.estimatedDelivery)}</td>
                 <td>

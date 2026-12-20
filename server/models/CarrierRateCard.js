@@ -5,6 +5,12 @@ const amount = { type: Number, required: true, min: 0, validate: Number.isFinite
 const configurationSchema = new mongoose.Schema({
   id: { type: String, required: true },
   serviceName: { type: String, required: true },
+  shipmentType: { type: String, enum: ['DOMESTIC', 'INTERNATIONAL'] },
+  originCountries: [String],
+  destinationCountries: [String],
+  surcharge: Number,
+  customsProcessingFee: Number,
+  estimatedDutiesAndTaxes: Number,
   zone: { type: String, required: true },
   currency: { type: String, required: true },
   pricingType: { type: String, enum: ['linear', 'slab'], required: true },

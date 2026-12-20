@@ -1,4 +1,5 @@
 import { HttpError } from '../errors.js'
+import { determineShipmentType, normalizeCountry, normalizeShipmentType } from './shipmentDetails.js'
 import { isValidDate } from '../utils/commons.js'
 import { isCurrencyAmount, rateCurrencies, toMinorUnits, fromMinorUnits, roundRatio } from './rateMoney.js'
 
@@ -6,6 +7,7 @@ export const rateDimensionFields = ['lengthCm', 'widthCm', 'heightCm']
 const allowed = new Set([
   'serviceName', 'zone', 'currency', 'pricingType', 'basePrice', 'pricePerKg', 'slabs',
   'minimumWeightKg', 'maximumWeightKg', 'volumetricDivisor', 'roundingIncrementKg', 'maximumDimensions',
+  'shipmentType', 'originCountries', 'destinationCountries', 'surcharge', 'customsProcessingFee', 'estimatedDutiesAndTaxes',
   'origins', 'destinations', 'productCategories', 'deliveryDays', 'effectiveStart', 'effectiveEnd', 'isActive', 'revision',
 ])
 export const normalizeRateText = (value) => value?.trim().toLowerCase() ?? ''
@@ -25,7 +27,17 @@ export function validateCarrierRateConfiguration(input) {
   if (!object(input) || Object.keys(input).some((field) => !allowed.has(field))) throw invalid()
   const { currency, pricingType, minimumWeightKg, maximumWeightKg, volumetricDivisor, roundingIncrementKg,
     deliveryDays, effectiveStart, effectiveEnd = null, isActive } = input
+  const shipmentType = input.shipmentType == null ? undefined : normalizeShipmentType(input.shipmentType)
+  const countryList = (list, label) => textList(list).map((code) => normalizeCountry(code, label))
+  const originCountries = countryList(input.originCountries, 'Origin country')
+  const destinationCountries = countryList(input.destinationCountries, 'Destination country')
+  const charges = Object.fromEntries(['surcharge', 'customsProcessingFee', 'estimatedDutiesAndTaxes'].flatMap((field) =>
+    input[field] == null ? [] : [[field, input[field]]]))
   if (!rateCurrencies.includes(currency)) throw invalid('INVALID_RATE_CURRENCY')
+  if (Object.values(charges).some((amount) => !isCurrencyAmount(amount, currency)) ||
+      (shipmentType !== 'INTERNATIONAL' && (charges.customsProcessingFee || charges.estimatedDutiesAndTaxes))) {
+    throw invalid('INVALID_RATE_PRICE')
+  }
   if (!Number.isSafeInteger(volumetricDivisor) || volumetricDivisor < 1 || volumetricDivisor > 1_000_000) {
     throw invalid('INVALID_VOLUMETRIC_DIVISOR')
   }
@@ -55,6 +67,8 @@ export function validateCarrierRateConfiguration(input) {
     pricing = { slabs }
   }
   return {
+    ...(shipmentType ? { shipmentType } : {}),
+    originCountries, destinationCountries, ...charges,
     serviceName: input.serviceName.trim(), zone: input.zone.trim(), currency, pricingType, ...pricing,
     minimumWeightKg, maximumWeightKg, volumetricDivisor, roundingIncrementKg,
     maximumDimensions: Object.fromEntries(rateDimensionFields.map((key) => [key, maximumDimensions[key]])),
@@ -72,6 +86,12 @@ export function validateRateShipment(input) {
         input.dimensions[key] > 0 && input.dimensions[key] <= 300)) {
     throw new HttpError(400, 'INVALID_RATE_SHIPMENT', 'Check the shipment locations, weight and package dimensions.')
   }
+  if (input.senderCountryCode != null || input.receiverCountryCode != null) {
+    const senderCountryCode = normalizeCountry(input.senderCountryCode, 'Sender country')
+    const receiverCountryCode = normalizeCountry(input.receiverCountryCode, 'Receiver country')
+    return { ...input, senderCountryCode, receiverCountryCode, shipmentType: determineShipmentType(senderCountryCode, receiverCountryCode) }
+  }
+  return { ...input, shipmentType: undefined }
 }
 
 function decimal(value) {
@@ -83,6 +103,9 @@ function decimal(value) {
 }
 
 export function calculateCarrierBaseRate(configuration, shipment, day) {
+  if ((configuration.shipmentType ?? 'DOMESTIC') !== (shipment.shipmentType ?? 'DOMESTIC')) return { reason: 'unsupported_shipment_type' }
+  if (configuration.originCountries?.length && !configuration.originCountries.includes(shipment.senderCountryCode)) return { reason: 'unsupported_origin' }
+  if (configuration.destinationCountries?.length && !configuration.destinationCountries.includes(shipment.receiverCountryCode)) return { reason: 'unsupported_destination' }
   if (!configuration.isActive) return { reason: 'inactive_service' }
   if (configuration.effectiveStart > day || (configuration.effectiveEnd && configuration.effectiveEnd < day)) {
     return { reason: 'ineffective_configuration' }
@@ -124,5 +147,10 @@ export function calculateCarrierBaseRate(configuration, shipment, day) {
       roundRatio(toMinorUnits(configuration.pricePerKg, currency) * roundedGrams, 1000n)
   const volumetricWeightKg = rateDimensionFields.reduce((volume, field) => volume * shipment.dimensions[field], 1) /
     configuration.volumetricDivisor
-  return { price: fromMinorUnits(price, currency), currency, chargeableWeightKg, volumetricWeightKg }
+  // Rate Calculation Step 02 -> Add shipping fees and keep estimated import duties and taxes separate.
+  const { surcharge, customsProcessingFee, estimatedDutiesAndTaxes } = configuration
+  const shippingPrice = price + toMinorUnits(surcharge ?? 0, currency) + toMinorUnits(customsProcessingFee ?? 0, currency)
+  return { price: fromMinorUnits(shippingPrice, currency), currency, chargeableWeightKg, volumetricWeightKg,
+    ...(surcharge || customsProcessingFee ? { baseRate: fromMinorUnits(price, currency), surcharge, customsProcessingFee } : {}),
+    ...(estimatedDutiesAndTaxes != null ? { estimatedDutiesAndTaxes } : {}) }
 }

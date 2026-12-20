@@ -16,7 +16,7 @@ import { createReferenceRepository } from '../../repositories/referenceRepositor
 import { createCarrierRateCardRepository } from '../../repositories/carrierRateCardRepository.js'
 import { createCarrierBaseRateService } from '../../services/carrierBaseRateService.js'
 import { createShipmentService } from '../../services/shipmentService.js'
-import { createMockLabel } from '../../../carrier-mock/rates.js'
+import { calculateRates, createMockLabel } from '../../../carrier-mock/rates.js'
 
 import { createReferenceService } from '../../services/referenceService.js'
 import { createRateService } from '../../services/rateService.js'
@@ -125,6 +125,164 @@ integration('database integration boundaries (dedicated test databases only)', (
     const { body: label } = await api.post(`/api/v1/orders/${order.id}/shipments/labels`).set('Authorization', sellerToken).expect(201)
     expect(label).toMatchObject({ price: 30, currency: 'USD', serviceName: input.serviceName })
     await api.put(`/api/v1/orders/${order.id}`).set('Authorization', admin).send({}).expect(409)
+  })
+
+  test('creates, quotes and fulfills domestic and international orders with seller-scoped products', async () => {
+    const carriers = await references.listCarriers()
+    const [internationalCarrier, domesticCarrier] = ['greenfreight', 'parcelpost'].map((code) =>
+      carriers.find((carrier) => carrier.code === code))
+    const seller = await references.createSeller({ name: 'Cross-border seller', email: `${randomUUID()}@example.test` },
+      { ids: [internationalCarrier.id, domesticCarrier.id] })
+    const other = await references.createSeller({ name: 'Other catalog', email: `${randomUUID()}@example.test` })
+    const referenceService = createReferenceService(references)
+    const baseRates = createCarrierBaseRateService({
+      referenceService, repository: createCarrierRateCardRepository(), now: () => new Date('2026-12-20T10:00:00Z'),
+    })
+    let failLabel = true
+    let successfulLabels = 0
+    const carrierClient = {
+      async getRateForCarrier(input, code) { return calculateRates(input).find(({ carrierCode }) => code === carrierCode) },
+      async checkCarrierAvailability() {},
+      async createLabel(input) {
+        if (failLabel) throw new HttpError(503, 'CARRIER_UNAVAILABLE', 'Carrier temporarily unavailable.')
+        successfulLabels += 1
+        return createMockLabel(input)
+      },
+    }
+    const services = { orderService, carrierClient, listPermittedCarriers: referenceService.listPermittedCarriers }
+    const admin = 'Bearer admin'
+    const sellerToken = 'Bearer cross-border'
+    const otherToken = 'Bearer other-catalog'
+    const identities = new Map([
+      [admin, { role: 'admin', userId: 'shipping-admin' }],
+      [sellerToken, { role: 'seller', sellerId: seller.id }],
+      [otherToken, { role: 'seller', sellerId: other.id }],
+    ])
+    const api = request(createApp({
+      orderService, referenceService, userService: {}, baseRates,
+      rateService: createRateService({ ...services, baseRates }),
+      shipmentService: createShipmentService(services),
+      authService: { async authenticate(header) {
+        if (identities.has(header)) return identities.get(header)
+        throw new HttpError(401, 'UNAUTHORIZED', 'Sign in.')
+      } },
+    }))
+    const carrierPath = `/api/v1/carriers/${internationalCarrier.id}`
+    const policy = {
+      shipmentTypes: ['INTERNATIONAL'], originCountries: ['US'], destinationCountries: ['CA'],
+      services: ['International Priority'], maximumWeightKg: 25,
+      maximumDimensions: { lengthCm: 50, widthCm: 50, heightCm: 50 },
+      restrictedProductCategories: ['Batteries'],
+      destinationRules: { CA: { requiredFields: ['receiverTaxId', 'incoterm'], documents: ['customs-declaration'] } },
+    }
+    await api.patch(carrierPath).set('Authorization', sellerToken).send({ shippingCapabilities: policy }).expect(403)
+    await api.patch(carrierPath).set('Authorization', admin).send({ shippingCapabilities: policy }).expect(200)
+    await api.post(carrierPath + '/rate-card/configurations').set('Authorization', admin).send({
+      serviceName: 'International Priority', zone: 'Canada', currency: 'USD', pricingType: 'linear',
+      shipmentType: 'INTERNATIONAL', originCountries: ['US'], destinationCountries: ['CA'],
+      basePrice: 20, pricePerKg: 2, surcharge: 4, customsProcessingFee: 5, estimatedDutiesAndTaxes: 7,
+      minimumWeightKg: 0, maximumWeightKg: 25, volumetricDivisor: 5000, roundingIncrementKg: 0.01,
+      deliveryDays: 5, effectiveStart: '2026-01-01', isActive: true,
+    }).expect(201)
+
+    const products = '/api/v1/products'
+    const { body: product } = await api.post(products).set('Authorization', sellerToken)
+      .send({ name: 'Book & cover', category: 'Books' }).expect(201)
+    const { body: otherProduct } = await api.post(products).set('Authorization', otherToken)
+      .send({ name: 'Book & cover', category: 'Books' }).expect(201)
+    await api.get(products).query({ sellerId: other.id }).set('Authorization', sellerToken).expect(403)
+
+    const senderAddress = { name: 'Sender', street: '1 Main Street', city: 'Detroit', region: 'MI', postalCode: '48201', countryCode: 'us' }
+    const receiverAddress = { name: 'Receiver', street: '10 South Street', city: 'Windsor', region: 'ON', postalCode: 'N9A 1A1', countryCode: 'CA' }
+    const input = {
+      senderAddress, receiverAddress, origin: 'Detroit', destination: 'Windsor', productId: product.id,
+      customerName: 'Shipping customer', productQuantity: 2, packageCount: 1, weightKg: 2,
+      shipmentDate: '2026-12-20', estimatedDelivery: '2026-12-27', dimensions: { lengthCm: 20, widthCm: 10, heightCm: 10 },
+      customs: { description: 'Books <special edition>', hsCode: '490199', countryOfOrigin: 'US',
+        declaredValue: 45, currency: 'USD', purpose: 'SALE', incoterm: 'DAP' },
+    }
+    const create = (body, key = randomUUID()) => api.post('/api/v1/orders').set('Authorization', sellerToken).set('Idempotency-Key', key).send(body)
+    await create({ ...input, productId: otherProduct.id }).expect(403)
+    await create({ ...input, receiverAddress: { ...receiverAddress, countryCode: 'XX' } }).expect(400)
+    await create({ ...input, receiverAddress: { ...receiverAddress, postalCode: 'invalid' } }).expect(400)
+    expect((await create({ ...input, customs: { ...input.customs, hsCode: 'xx' } }).expect(400)).body.error.code).toBe('INVALID_HS_CODE')
+
+    const domesticInput = { ...input, receiverAddress: { ...senderAddress, name: 'Domestic receiver' }, customs: undefined }
+    const { body: graphql } = await api.post('/graphql').set('Authorization', admin).send({
+      query: `mutation($input: CreateOrderInput!, $seller: ID!) {
+        createOrder(input: $input, sellerId: $seller) { id shipmentType senderCountryCode receiverCountryCode customs { hsCode } }
+      }`,
+      variables: { input: domesticInput, seller: seller.id },
+    }).expect(200)
+    expect(graphql.errors).toBeUndefined()
+    const domestic = graphql.data.createOrder
+    expect(domestic).toMatchObject({ shipmentType: 'DOMESTIC', senderCountryCode: 'US', receiverCountryCode: 'US', customs: null })
+    const quote = (id) => api.post(`/api/v1/orders/${id}/rates`).set('Authorization', sellerToken).send({})
+    expect((await quote(domestic.id).expect(200)).body.data.map(({ carrierCode }) => carrierCode)).toEqual([domesticCarrier.code])
+
+    const { body: unsupported } = await create({ ...input, receiverAddress: {
+      ...receiverAddress, countryCode: 'GB', city: 'London', region: 'London', postalCode: 'SW1A 1AA',
+    } }).expect(201)
+    expect((await quote(unsupported.id).expect(409)).body.error.code).toBe('UNSUPPORTED_DESTINATION')
+    const { body: restrictedProduct } = await api.post(products).set('Authorization', sellerToken)
+      .send({ name: 'Test battery', category: 'Batteries' }).expect(201)
+    const { body: restricted } = await create({ ...input, productId: restrictedProduct.id }).expect(201)
+    expect((await quote(restricted.id).expect(409)).body.error.code).toBe('RESTRICTED_PRODUCT')
+
+    const key = randomUUID()
+    const draft = { ...input, customs: undefined }
+    const created = await Promise.all([create(draft, key), create(draft, key)])
+    expect(created.map(({ status }) => status).sort()).toEqual([200, 201])
+    const order = created[0].body
+    expect(created[1].body.id).toBe(order.id)
+    expect(order).toMatchObject({ shipmentType: 'INTERNATIONAL', senderCountryCode: 'US', receiverCountryCode: 'CA', productName: product.name })
+    expect(order.customs).toBeNull()
+    expect((await quote(order.id).expect(400)).body.error.code).toBe('CUSTOMS_REQUIRED')
+    const path = `/api/v1/orders/${order.id}`
+    await api.put(path).set('Authorization', sellerToken).send(input).expect(200)
+    expect((await quote(order.id).expect(409)).body.error.code).toBe('CUSTOMS_DETAILS_REQUIRED')
+    const completeInput = { ...input, customs: { ...input.customs, receiverTaxId: 'TEST-123' } }
+    await api.put(path).set('Authorization', sellerToken).send(completeInput).expect(200)
+    const { body: result } = await quote(order.id).expect(200)
+    expect(result.data).toHaveLength(1)
+    const rate = result.data[0]
+    expect(rate).toMatchObject({ carrierCode: internationalCarrier.code, price: 33, pricingBreakdown: {
+      baseRate: 24, total: 33, surcharge: 4, customsProcessingFee: 5, estimatedDutiesAndTaxes: 7,
+    } })
+    await api.post(path + '/rate').set('Authorization', sellerToken).send({ rateId: 'RATE-0011223344556677' }).expect(409)
+    await api.post(path + '/rate').set('Authorization', sellerToken).send({ rateId: rate.rateId }).expect(200)
+
+    const createLabel = () => api.post(path + '/shipments/labels').set('Authorization', sellerToken)
+    await Order.updateOne({ _id: order.id }, { $set: { senderAddress: null } })
+    expect((await createLabel().expect(500)).body.error.code).toBe('CUSTOMS_DOCUMENT_GENERATION_FAILED')
+    const invoicePolicy = { ...policy, destinationRules: { CA: { ...policy.destinationRules.CA, documents: [] } } }
+    await api.patch(carrierPath).set('Authorization', admin).send({ shippingCapabilities: invoicePolicy }).expect(200)
+    expect((await createLabel().expect(500)).body.error.code).toBe('COMMERCIAL_INVOICE_GENERATION_FAILED')
+    await api.patch(carrierPath).set('Authorization', admin).send({ shippingCapabilities: policy }).expect(200)
+    await Order.updateOne({ _id: order.id }, { $set: { senderAddress: order.senderAddress } })
+    await createLabel().expect(503)
+    failLabel = false
+    const label = await createLabel().expect(201)
+    const replay = await createLabel().expect(200)
+    expect(label.body.trackingNumber).toBe(replay.body.trackingNumber)
+    expect(successfulLabels).toBe(1)
+    expect(label.body.customsDocuments.map(({ type }) => type).sort()).toEqual(['commercial-invoice', 'customs-declaration'])
+    const document = path + '/shipment/documents/commercial-invoice'
+    const invoice = await api.get(document).query({ format: 'preview' }).set('Authorization', sellerToken).expect(200)
+    expect(invoice.body.html).toContain('Books &lt;special edition&gt;')
+    await api.get(document).set('Authorization', otherToken).expect(404)
+    await api.put(path).set('Authorization', sellerToken).send(completeInput).expect(409)
+
+    for (const id of [order.id, domestic.id]) await applyDashboardEvent('order', await Order.findById(id).lean())
+    const filtered = await api.get('/api/v1/dashboard/orders').query({ shipmentType: 'INTERNATIONAL' }).set('Authorization', sellerToken).expect(200)
+    expect(filtered.body.data.map(({ id }) => id)).toEqual([order.id])
+    const adminFiltered = await api.get('/api/v1/search/orders').query({ shipmentType: 'DOMESTIC', sellerId: seller.id }).set('Authorization', admin).expect(200)
+    expect(adminFiltered.body.data.map(({ id }) => id)).toEqual([domestic.id])
+    const assign = `/api/v1/orders/${domestic.id}/seller`
+    await api.patch(assign).set('Authorization', admin).send({ sellerId: other.id, productId: product.id }).expect(403)
+    await api.patch(assign).set('Authorization', admin).send({ sellerId: other.id, productId: otherProduct.id }).expect(200)
+    await quote(domestic.id).expect(404)
+    await api.get(`/api/v1/orders/${domestic.id}`).set('Authorization', otherToken).expect(200)
   })
 
   test('stores and filters admin-managed seller business categories with carrier assignments', async () => {

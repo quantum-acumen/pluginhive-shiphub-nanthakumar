@@ -72,6 +72,7 @@ export function calculateRates(input) {
         carrier.code,
         input.origin.trim().toLowerCase(),
         input.destination.trim().toLowerCase(),
+        ...(input.shipmentType ? [input.shipmentType, input.senderCountryCode, input.receiverCountryCode] : []),
         input.weightKg,
         input.packageCount,
         lengthCm,
@@ -122,7 +123,10 @@ export function createMockLabel(input) {
     typeof input.clientOrderId === 'string' && input.clientOrderId.length <= 128
       ? input.clientOrderId
       : input.orderNumber
-  const labelKey = `${clientOrderId}:${input.orderNumber}:${input.rateId}`
+  // Label Generation Step 05.2 -> Use one stable label identity per structured order across carrier retries.
+  const labelKey = input.shipmentType
+    ? `${clientOrderId}:${input.orderNumber}`
+    : `${clientOrderId}:${input.orderNumber}:${input.rateId}`
   const suffix = createHash('sha256').update(labelKey).digest('hex').slice(0, 20).toUpperCase()
   return {
     carrierCode: selectedRate.carrierCode,

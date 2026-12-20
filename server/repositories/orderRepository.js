@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util'
 import { Types } from 'mongoose'
 import { Order } from '../models/Order.js'
 import { OrderStatusView } from '../models/OrderStatusView.js'
@@ -13,12 +14,13 @@ const searchSorts = {
   createdOldest: { createdAt: 1, _id: 1 },
 }
 
-export function orderSearchFilter({ customerName, sellerId, status, shipmentDate, orderId, createdAt, productName }) {
+export function orderSearchFilter({ customerName, sellerId, status, shipmentDate, orderId, createdAt, productName, shipmentType }) {
   return {
     ...liveOrder,
     ...(customerName ? { customerName: { $regex: escapeRegex(customerName), $options: 'i' } } : {}),
     ...(sellerId ? { sellerId } : {}),
     ...(status ? { status } : {}),
+    ...(shipmentType ? { shipmentType } : {}),
     ...(shipmentDate ? { shipmentDate } : {}),
     ...(createdAt ? { createdAt } : {}),
     ...(productName ? { productName: { $regex: escapeRegex(productName), $options: 'i' } } : {}),
@@ -55,7 +57,10 @@ export function shipmentSearchPipeline({ carrier, trackingNumber, shipmentStatus
 
 function rateInputs(order) {
   const { origin, destination, packageCount, weightKg, productCategory } = order
-  return { origin, destination, packageCount, weightKg, productCategory: productCategory ?? null }
+  return { origin, destination, packageCount, weightKg, productCategory: productCategory ?? null,
+    shipmentType: order.shipmentType ?? null, senderAddress: order.senderAddress ?? null, receiverAddress: order.receiverAddress ?? null,
+    customs: order.customs ?? null, dimensions: order.dimensions ?? null, productId: order.productId ?? null,
+    productQuantity: order.productQuantity ?? null }
 }
 
 function labelInputs(order) {
@@ -69,9 +74,10 @@ function labelInputs(order) {
 }
 
 export const orderRepository = {
-  listPage: async (skip, limit, customerName, sellerId) => {
+  listPage: async (skip, limit, customerName, sellerId, shipmentType) => {
     const filter = {
       ...liveOrder,
+      ...(shipmentType ? { shipmentType } : {}),
       ...(customerName
         ? { customerName: { $regex: escapeRegex(customerName), $options: 'i' } }
         : {}),
@@ -156,7 +162,7 @@ export const orderRepository = {
       },
       withDashboardEvent('OrderDetailsChanged', {
         $set: changes,
-        ...(Object.entries(rateInputs(expectedOrder)).some(([key, value]) => Object.hasOwn(changes, key) && changes[key] !== value)
+        ...(Object.entries(rateInputs(expectedOrder)).some(([key, value]) => Object.hasOwn(changes, key) && !isDeepStrictEqual(changes[key], value))
           ? { $unset: { selectedRate: 1 } } : {}),
       }),
       { new: true, runValidators: true },
@@ -180,8 +186,8 @@ export const orderRepository = {
       { _id: orderId, 'generatedLabel.shipment.id': shipmentId },
       { $unset: { generatedLabel: 1 } },
     ),
-  assignSeller: async (id, sellerId) => {
-    const eligible = { _id: id, ...liveOrder, status: 'Pending', 'selectedRate.rateId': { $exists: false } }
+  assignSeller: async (id, sellerId, product) => {
+    const eligible = { _id: id, ...liveOrder, status: 'Pending', productId: product?.expectedProductId ?? null, 'selectedRate.rateId': { $exists: false } }
     const order = await Order.findOne(eligible).select('dashboardRevision').lean()
     if (!order) return null
 
@@ -200,7 +206,7 @@ export const orderRepository = {
     try {
       assigned = await Order.findOneAndUpdate(
         { ...eligible, ...version },
-        withDashboardEvent('OrderAssigned', { $set: { sellerId } }),
+        withDashboardEvent('OrderAssigned', { $set: { sellerId, ...(product ? { productId: product.productId } : {}) } }),
         { returnDocument: 'after', runValidators: true },
       ).lean()
       return assigned
