@@ -1,0 +1,47 @@
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 127.0.0.1:4318
+  prometheus:
+    config:
+      scrape_configs:
+        - job_name: shiphub
+          scrape_interval: 15s
+          static_configs:
+            - targets: ['127.0.0.1:APP_PORT']
+              labels:
+                service: APP_SERVICE
+          metric_relabel_configs:
+            - source_labels: [__name__]
+              regex: 'shiphub_(order_creations_total|labels_total|operation_failures_total|ready_tasks|verification_completed_at_milliseconds)'
+              action: keep
+processors:
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 96
+    spike_limit_mib: 24
+  batch:
+    timeout: 5s
+    send_batch_size: 128
+    send_batch_max_size: 256
+exporters:
+  awsxray:
+    indexed_attributes: [correlationId]
+  awsemf:
+    namespace: ShipHub/Day42
+    log_group_name: /ecs/shiphub-day41/APP_TASK-emf
+    dimension_rollup_option: NoDimensionRollup
+    metric_declarations:
+      - dimensions: [[service]]
+        metric_name_selectors: ['^shiphub_(order_creations_total|labels_total|operation_failures_total|ready_tasks|verification_completed_at_milliseconds)$', '^up$']
+service:
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [memory_limiter, batch]
+      exporters: [awsxray]
+    metrics:
+      receivers: [prometheus]
+      processors: [memory_limiter, batch]
+      exporters: [awsemf]

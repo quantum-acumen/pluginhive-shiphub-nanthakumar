@@ -1,6 +1,11 @@
 import { constants, publicEncrypt, randomBytes, randomUUID } from 'node:crypto'
-import { execFileSync } from 'node:child_process'
+import { execFile, execFileSync } from 'node:child_process'
+import { promisify } from 'node:util'
+import { fileURLToPath } from 'node:url'
+import { setTimeout as delay } from 'node:timers/promises'
+import { io } from 'socket.io-client'
 
+const exec = promisify(execFile)
 const base = new URL(process.env.SHIPHUB_ORIGIN)
 if (base.protocol !== 'https:' || base.username || base.password || base.origin !== base.href.replace(/\/$/, '')) {
   throw new Error('Set SHIPHUB_ORIGIN to the lab HTTPS origin.')
@@ -65,7 +70,7 @@ async function login(email, password, changeTemporaryPassword = false) {
 
 const admin = () => login(process.env.ADMIN_EMAIL.trim().toLowerCase(), parameter(prefix + 'admin-password'))
 const orders = '/api/v1/orders'
-if (phase === 'order') {
+async function createOrder() {
   const adminToken = await admin()
   const token = parameter(prefix + 'user-admin-api-key')
   const carrierPath = '/api/v1/carriers'
@@ -94,8 +99,78 @@ if (phase === 'order') {
   await request('POST', path + '/rate', { token: sellerToken, body: { rateId: quotes.data[0].rateId, dimensions } })
   const label = await (await request('POST', path + '/shipments/labels', { token: sellerToken, body: {} })).json()
   if (label.status !== 'LabelCreated') throw new Error('Label did not reach LabelCreated.')
-  console.log(JSON.stringify({ correlationId, orderId: order.id, sellerId: seller.id, carrierCode: label.carrierCode,
-    trackingNumber: label.trackingNumber, status: label.status }))
+  return { sellerToken, shipment: { correlationId, orderId: order.id, sellerId: seller.id, carrierCode: label.carrierCode,
+    trackingNumber: label.trackingNumber, status: label.status } }
+}
+
+async function verifyDelivery() {
+  const { sellerToken, shipment } = await createOrder()
+  const path = orders + '/' + shipment.orderId + '/shipment'
+  const socket = io(base.origin, { auth: { token: sellerToken }, transports: ['polling'], reconnection: false, timeout: 10_000 })
+  let liveUpdate
+  socket.on('shipment:status', (event) => {
+    if (event.orderId === shipment.orderId && event.sellerId === shipment.sellerId && event.shipmentStatus === 'Delivered') {
+      liveUpdate = event
+    }
+  })
+  try {
+    await new Promise((resolve, reject) => {
+      socket.once('connect', resolve)
+      socket.once('connect_error', () => reject(new Error('Seller live subscription could not connect.')))
+    })
+    const expected = [['PICKED_UP', 'PickedUp'], ['IN_TRANSIT', 'InTransit'],
+      ['OUT_FOR_DELIVERY', 'OutForDelivery'], ['DELIVERED', 'Delivered']]
+    let deliveryEventId
+    for (const [eventType, status] of expected) {
+      let raw
+      try {
+        const submitted = await exec('bash', [fileURLToPath(new URL('../lab.sh', import.meta.url)), 'event',
+          correlationId, shipment.carrierCode, shipment.trackingNumber, eventType], { encoding: 'utf8', timeout: 180_000 })
+        raw = submitted.stdout
+      } catch (error) {
+        const detail = error.stderr?.trim().split('\n').at(-1)
+        throw new Error('Private carrier task failed for ' + eventType + (detail ? ' (' + detail + ').' : '.'))
+      }
+      const submitted = raw.split('\n').find((line) => line.startsWith('{"correlationId"'))
+      const eventId = JSON.parse(submitted ?? '{}').eventId
+      if (!eventId) throw new Error('The private carrier task did not report an event ID.')
+      deliveryEventId = eventId
+      await until(async () => {
+        const current = await (await request('GET', path, { token: sellerToken })).json()
+        return current.status === status
+      }, 'Shipment did not reach ' + status + ' before the deadline.')
+    }
+    await until(() => liveUpdate?.eventId === deliveryEventId && liveUpdate.orderStatus === 'Delivered',
+      'Seller did not receive the matching Delivered event over Socket.IO.')
+    await until(async () => {
+      try {
+        const label = await request('GET', path + '/documents/label?format=preview', { token: sellerToken })
+        return Boolean(await label.json())
+      } catch (error) {
+        if (/ returned (404|503) /.test(error.message)) return false
+        throw error
+      }
+    }, 'The stored label document could not be read.')
+    console.log(JSON.stringify({ correlationId, orderId: shipment.orderId, eventId: deliveryEventId,
+      status: 'Delivered', labelDocument: 'read', sellerNotification: 'received' }))
+  } finally {
+    socket.close()
+  }
+}
+
+async function until(check, message) {
+  const deadline = Date.now() + 60_000
+  do {
+    if (await check()) return
+    await delay(2_000)
+  } while (Date.now() < deadline)
+  throw new Error(message)
+}
+
+if (phase === 'order') {
+  console.log(JSON.stringify((await createOrder()).shipment))
+} else if (phase === 'verify') {
+  await verifyDelivery()
 } else if (phase === 'check') {
   if (!/^[a-f0-9]{24}$/i.test(orderId ?? '')) throw new Error('Pass the order ID printed by the order phase.')
   const token = await admin()
@@ -111,5 +186,5 @@ if (phase === 'order') {
   }
   throw new Error('The order did not show the PickedUp carrier event before the deadline.')
 } else {
-  throw new Error('Usage: journey.mjs order [correlation-id] | check <correlation-id> <order-id>')
+  throw new Error('Usage: journey.mjs order [correlation-id] | verify <correlation-id> | check <correlation-id> <order-id>')
 }

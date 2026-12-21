@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict'
 import { readFile, writeFile, mkdir } from 'node:fs/promises'
 import { resolve } from 'node:path'
-import { databaseAddress } from '../../../server/db/databaseAddress.js'
+import { databaseAddress } from '../../../../server/db/databaseAddress.js'
 
 const tasks = ['api', 'tracking', 'carrier', 'migration']
 const read = async (name) => JSON.parse(await readFile(new URL(name, import.meta.url), 'utf8'))
 const settingNames = Object.keys(await read('./settings.example.json'))
-const templates = Object.fromEntries(await Promise.all(tasks.map(async (name) => [name, await read(`./task-definitions/${name}.json`)])))
+const templates = Object.fromEntries(await Promise.all(tasks.map(async (name) => [name, await read(`../task-definitions/${name}.json`)])))
 
 function fail(message) {
   throw new Error(message)
@@ -130,7 +130,7 @@ if (mode === 'render') {
   const sha = 'a'.repeat(40)
   renderedTasks(valid, sha)
   renderedTasks({ ...valid, OPENSEARCH_URL: '' }, sha)
-  const iam = await read('./iam-and-logs.cfn.json')
+  const iam = await read('../cloudformation/iam-and-logs.cfn.json')
   for (const name of tasks) {
     const title = name[0].toUpperCase() + name.slice(1)
     const [container] = templates[name].containerDefinitions
@@ -144,13 +144,13 @@ if (mode === 'render') {
     assert.equal(group.LogGroupName, container.logConfiguration.options['awslogs-group'])
     assert.equal(group.RetentionInDays, name === 'migration' ? 30 : 14)
   }
-  const workflow = await readFile(new URL('../../../.github/workflows/deploy.yml', import.meta.url), 'utf8')
-  const ci = await readFile(new URL('../../../.github/workflows/ci.yml', import.meta.url), 'utf8')
+  const workflow = await readFile(new URL('../../../../.github/workflows/deploy.yml', import.meta.url), 'utf8')
+  const ci = await readFile(new URL('../../../../.github/workflows/ci.yml', import.meta.url), 'utf8')
   assert.match(workflow, /workflow_run:\s+workflows: \[CI\]\s+branches: \[main\]/)
   assert.match(workflow, /github\.event\.workflow_run\.conclusion == 'success'/)
   assert.match(workflow, /id-token: write/)
   assert.doesNotMatch(workflow, /aws-access-key-id|aws-secret-access-key/)
-  assert.match(ci, /infra\/aws\/deploy\/plan\.mjs check/)
+  assert.match(ci, /infra\/aws\/deploy\/planning\/plan\.mjs check/)
   assert.throws(() => renderedTasks(valid, 'latest'), /commit SHA/)
   assert.throws(() => renderedTasks({ ...valid, ECS_CLUSTER: 'OPEN' }, sha), /ECS_CLUSTER is open/)
   assert.throws(() => renderedTasks({ ...valid, API_TASK_ROLE_ARN: valid.API_EXECUTION_ROLE_ARN }, sha), /distinct/)

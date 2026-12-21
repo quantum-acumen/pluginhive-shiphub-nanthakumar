@@ -51,7 +51,7 @@ publish() {
 }
 
 publish "$(settings APP_REPOSITORY)" Dockerfile .
-publish "$(settings CARRIER_REPOSITORY)" carrier-mock/Dockerfile carrier-mock
+publish "$(settings CARRIER_REPOSITORY)" carrier-mock/Dockerfile .
 
 declare -A revisions
 for name in api tracking carrier migration; do

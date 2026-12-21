@@ -1,5 +1,6 @@
 import { createPublicKey, publicEncrypt, randomBytes, scryptSync } from 'node:crypto'
 import { jest } from '@jest/globals'
+import bcrypt from 'bcryptjs'
 import request from 'supertest'
 import { createApp } from '../../app.js'
 import { createAuthService } from '../../services/authService.js'
@@ -9,6 +10,15 @@ import { verifyAccessToken, verifyPasswordChangeToken, verifySellerToken } from 
 const sellerId = 'c0a80101-0000-4000-8000-000000000001'
 const userId = '65f1a2b3c4d5e6f7890a1234'
 const secret = 'a-test-jwt-secret-that-is-at-least-32-bytes-long'
+const bcryptHash = bcrypt.hash.bind(bcrypt)
+let hashSpy
+
+beforeEach(() => {
+  // Use real bcrypt hashes with a smaller work factor for test credentials.
+  hashSpy = jest.spyOn(bcrypt, 'hash').mockImplementation((password) => bcryptHash(password, 4))
+})
+
+afterEach(() => hashSpy.mockRestore())
 
 function createRepositories() {
   const users = new Map()
@@ -64,6 +74,7 @@ function createRepositories() {
 }
 
 test('seller registration, login, and JWT authentication use the linked seller account', async () => {
+  hashSpy.mockImplementationOnce(bcryptHash)
   const { users, userRepository, referenceService } = createRepositories()
   const userService = createUserService(userRepository)
   const authService = createAuthService({
@@ -87,6 +98,7 @@ test('seller registration, login, and JWT authentication use the linked seller a
   })
   expect(registered.user.password).toBeUndefined()
   expect(users.get(userId).password).not.toBe('seller-password-123')
+  expect(bcrypt.getRounds(users.get(userId).password)).toBe(12)
   expect(verifyPasswordChangeToken(registered.passwordChangeToken, secret)).toMatchObject({
     sub: userId,
     sellerId,

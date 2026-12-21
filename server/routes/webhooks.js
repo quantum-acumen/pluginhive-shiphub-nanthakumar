@@ -52,6 +52,7 @@ export function createWebhookRouter(
             carrierCode: request.params.carrierCode,
             correlationId: safeCorrelationId ?? null,
             errorCode: error?.name ?? 'SQS_SEND_FAILED',
+            error,
           })
           throw new HttpError(
             503,

@@ -205,8 +205,8 @@ services:
 
   carrier-mock:
     build:
-      context: ./carrier-mock
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: carrier-mock/Dockerfile
     environment:
       NODE_ENV: production
       LOG_LEVEL: ${COMPOSE_LOG_LEVEL:-info}
@@ -216,6 +216,7 @@ services:
       CARRIER_WEBHOOK_SECRET: ${CARRIER_WEBHOOK_SECRET:?Set CARRIER_WEBHOOK_SECRET in .env}
       CARRIER_FAULTS_ENABLED: ${CARRIER_FAULTS_ENABLED:-false}
       CARRIER_FAULT_ADMIN_KEY: ${CARRIER_FAULT_ADMIN_KEY:-}
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
       SHIPHUB_WEBHOOK_URL: http://api:${API_CONTAINER_PORT:-4000}/api/v1/webhooks/carriers
       CARRIER_MAX_REQUEST_BYTES: ${CARRIER_MAX_REQUEST_BYTES:-16384}
     ports:

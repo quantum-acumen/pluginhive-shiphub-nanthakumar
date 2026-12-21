@@ -1,4 +1,4 @@
-const [correlationId, carrierCode, trackingNumber] = process.argv.slice(1)
+const [correlationId, carrierCode, trackingNumber, eventType = 'PICKED_UP'] = process.argv.slice(1)
 const response = await fetch('http://carrier.shiphub-day41.internal:4010/events', {
   method: 'POST',
   headers: {
@@ -6,7 +6,7 @@ const response = await fetch('http://carrier.shiphub-day41.internal:4010/events'
     'X-Api-Key': process.env.CARRIER_MOCK_API_KEY,
     'X-Correlation-ID': correlationId,
   },
-  body: JSON.stringify({ carrierCode, trackingNumber, eventType: 'PICKED_UP' }),
+  body: JSON.stringify({ carrierCode, trackingNumber, eventType }),
   signal: AbortSignal.timeout(10_000),
 })
 if (response.status !== 202) throw new Error('Carrier event returned HTTP ' + response.status)

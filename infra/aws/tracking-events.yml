@@ -157,6 +157,10 @@ Resources:
       TreatMissingData: notBreaching
 
 Outputs:
+  QueueAlarmArn:
+    Value: !GetAtt TrackingQueueDepthAlarm.Arn
+  DlqAlarmArn:
+    Value: !GetAtt TrackingDeadLetterQueueAlarm.Arn
 
   TrackingQueueUrl:
     Description: URL of the main tracking queue.

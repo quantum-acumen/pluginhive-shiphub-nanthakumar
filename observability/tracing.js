@@ -1,9 +1,15 @@
-import { context, propagation, trace } from '@opentelemetry/api'
+import { context, propagation, SpanKind, trace } from '@opentelemetry/api'
 import { NodeSDK } from '@opentelemetry/sdk-node'
 import { OTLPTraceExporter } from '@opentelemetry/exporter-trace-otlp-http'
 import { getNodeAutoInstrumentations } from '@opentelemetry/auto-instrumentations-node'
 
 let sdk
+
+function hasTraceparent({ headers }) {
+  if (typeof headers === 'string') return /(?:^|\r\n)traceparent:/i.test(headers)
+  return Array.isArray(headers) && headers.some((header, index) =>
+    index % 2 === 0 && typeof header === 'string' && header.toLowerCase() === 'traceparent')
+}
 
 export async function startTracing(serviceName) {
   if (process.env.OTEL_TRACES_EXPORTER === 'none') return
@@ -14,6 +20,8 @@ export async function startTracing(serviceName) {
     instrumentations: [getNodeAutoInstrumentations({
       '@opentelemetry/instrumentation-fs': { enabled: false },
       '@opentelemetry/instrumentation-dns': { enabled: false },
+      // The carrier and tracking callbacks already inject a traceparent explicitly.
+      '@opentelemetry/instrumentation-undici': { ignoreRequestHook: hasTraceparent },
     })],
   })
   await sdk.start()
@@ -38,9 +46,9 @@ export function extractTrace(carrier) {
   return propagation.extract(context.active(), carrier)
 }
 
-export function startSpan(name, callback, attributes = {}) {
+export function startSpan(name, callback, attributes = {}, kind = SpanKind.INTERNAL) {
   const tracer = trace.getTracer('shiphub')
-  return tracer.startActiveSpan(name, { attributes }, async (span) => {
+  return tracer.startActiveSpan(name, { attributes, kind }, async (span) => {
     try { return await callback(span) } catch (error) {
       span.recordException(error)
       span.setStatus({ code: 2, message: error.message })
@@ -62,7 +70,7 @@ export function httpTracingMiddleware(service) {
         await new Promise((resolve) => response.once('finish', resolve))
         span.setAttribute('http.response.status_code', response.statusCode)
         if (response.statusCode >= 500) span.setStatus({ code: 2 })
-      }).catch(next)
+      }, { correlationId: request.correlationId ?? request.get('X-Correlation-ID') ?? '' }, SpanKind.SERVER).catch(next)
     })
   }
 }

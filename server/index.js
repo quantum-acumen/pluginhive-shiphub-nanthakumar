@@ -136,7 +136,10 @@ export async function startServer() {
     carrierWebhookSecret: config.carrierWebhookSecret,
     enqueueCarrierEvent: trackingQueue?.enqueue,
     readinessChecks: {
-      mongodb: async () => { if (mongoose.connection.readyState !== 1) throw new Error('MongoDB is unavailable.') },
+      mongodb: async () => {
+        if (mongoose.connection.readyState !== 1) throw new Error('MongoDB is unavailable.')
+        await mongoose.connection.db.command({ ping: 1 }, { timeoutMS: 2_000 })
+      },
       postgres: async () => { await pool.query('SELECT 1') },
       sqs: async () => { if (trackingQueue) await trackingQueue.check() },
     },

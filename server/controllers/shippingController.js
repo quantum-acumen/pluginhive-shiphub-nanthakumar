@@ -1,3 +1,4 @@
+import { recordLabelCreated } from '../../observability/metrics.js'
 import { asyncHandler } from './asyncHandler.js'
 import { randomUUID } from 'node:crypto'
 import { HttpError } from '../errors.js'
@@ -81,6 +82,7 @@ export function createShippingController(rateService, shipmentService, trackingC
         request.auth.sellerId,
         correlationId(request),
       )
+      if (!result.replayed) recordLabelCreated()
       response.status(result.replayed ? 200 : 201).json(result.shipment)
     }),
     createManifest: asyncHandler(async (request, response) => {

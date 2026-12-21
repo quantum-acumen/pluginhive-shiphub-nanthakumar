@@ -1,6 +1,6 @@
 import { timingSafeEqual } from 'node:crypto'
 import express from 'express'
-import { renderMetrics, recordHttpError, recordHttpRequest } from '../observability/metrics.js'
+import { loopbackAddresses, renderMetrics, recordHttpError, recordHttpRequest } from '../observability/metrics.js'
 import { httpTracingMiddleware } from '../observability/tracing.js'
 
 export function createTrackingHttpApp({ database, documentStore, internalSecret, signedUrlSeconds = 300, checkQueue }) {
@@ -15,23 +15,33 @@ export function createTrackingHttpApp({ database, documentStore, internalSecret,
     next()
   })
   app.get('/health/live', (_request, response) => response.json({ status: 'ok', service: 'tracking-service', check: 'liveness' }))
-  app.get('/health/ready', async (_request, response) => {
+  async function checkReadiness() {
     const dependencies = { postgres: 'unhealthy', sqs: checkQueue ? 'unhealthy' : 'unknown' }
     try {
       await database.pool.query('SELECT 1')
       dependencies.postgres = 'ok'
       await checkQueue?.()
       if (checkQueue) dependencies.sqs = 'ok'
-      response.json({ status: 'ok', service: 'tracking-service', check: 'readiness', dependencies })
+      return { ready: true, dependencies }
     } catch {
-      response.status(503).json({ status: 'unhealthy', service: 'tracking-service', check: 'readiness', dependencies })
+      return { ready: false, dependencies }
     }
+  }
+  app.get('/health/ready', async (_request, response) => {
+    const { ready, dependencies } = await checkReadiness()
+    response.status(ready ? 200 : 503).json({ status: ready ? 'ok' : 'unhealthy', service: 'tracking-service', check: 'readiness', dependencies })
   })
   app.get('/health', async (_request, response) => {
     try { await database.pool.query('SELECT 1'); response.json({ status: 'ok', service: 'tracking-service', check: 'readiness' }) }
     catch { response.status(503).json({ status: 'unhealthy', service: 'tracking-service', check: 'readiness' }) }
   })
-  app.get('/metrics', (_request, response) => response.type('text/plain; version=0.0.4; charset=utf-8').send(renderMetrics()))
+  app.get('/metrics', async (request, response) => {
+    if (process.env.METRICS_LOOPBACK_ONLY === 'true' && !loopbackAddresses.has(request.socket.remoteAddress)) {
+      return response.sendStatus(404)
+    }
+    const readiness = process.env.METRICS_LOOPBACK_ONLY === 'true' ? await checkReadiness() : undefined
+    return response.type('text/plain; version=0.0.4; charset=utf-8').send(renderMetrics('tracking-service', readiness?.ready))
+  })
   app.get('/internal/documents/:orderId/:type', async (request, response) => {
     const supplied = Buffer.from(request.get('X-ShipHub-Internal-Event') ?? '')
     const expected = Buffer.from(internalSecret)
