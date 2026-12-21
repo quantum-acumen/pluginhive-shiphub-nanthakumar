@@ -84,18 +84,6 @@ export function saveBaseRate(carrierId: string, input: BaseRateConfigurationInpu
   })
 }
 
-export function setBaseRateStatus(carrierId: string, rate: BaseRateConfiguration) {
-  return request<BaseRateConfiguration>(`${baseRatePath(carrierId)}/${encodeURIComponent(rate.id)}/status`, {
-    method: 'PATCH', body: JSON.stringify({ revision: rate.revision, isActive: !rate.isActive }),
-  })
-}
-
-export function getBaseRateHistory(carrierId: string, id: string, page: number) {
-  return read<{ data: { revision: number; changedAt: string; actor: string; after: BaseRateConfigurationInput }[] }>(
-    `${baseRatePath(carrierId)}/${encodeURIComponent(id)}/history?page=${page}`,
-  )
-}
-
 export interface CarrierService {
   id: string
   code: string

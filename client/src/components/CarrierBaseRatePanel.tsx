@@ -1,9 +1,10 @@
 import { useEffect, useId, useState } from 'react'
 import type { FormEvent } from 'react'
-import { getBaseRateHistory, listBaseRates, listCarrierServices, saveBaseRate, setBaseRateStatus } from '../api/rateConfigurations'
+import { listBaseRates, listCarrierServices, saveBaseRate } from '../api/rateConfigurations'
 import type { BaseRateConfiguration, BaseRateConfigurationInput, CarrierRateCard, CarrierService } from '../api/rateConfigurations'
 import { errorMessage } from '../utils/errorHandler'
 import { currencyStep, rateMoney } from '../utils/rateDisplay'
+import CarrierServiceForm from './CarrierServiceForm'
 import ErrorMessage from './common/ErrorMessage'
 
 const chargeFields = [
@@ -32,9 +33,8 @@ export default function CarrierBaseRatePanel({ carrierId, defaultCard }: {
   const [busy, setBusy] = useState(false)
   const [form, setForm] = useState<BaseRateConfigurationInput>()
   const [editing, setEditing] = useState<string>()
-  const [historyRate, setHistoryRate] = useState<BaseRateConfiguration>()
-  const [historyPage, setHistoryPage] = useState(1)
-  const [history, setHistory] = useState<Awaited<ReturnType<typeof getBaseRateHistory>>>()
+  const [serviceForm, setServiceForm] = useState<{ service?: CarrierService }>()
+  const [expandedServices, setExpandedServices] = useState<Record<string, boolean>>({})
 
   useEffect(() => {
     let current = true
@@ -49,25 +49,13 @@ export default function CarrierBaseRatePanel({ carrierId, defaultCard }: {
     return () => { current = false }
   }, [carrierId, revision])
 
-  useEffect(() => {
-    if (!historyRate) return
-    let current = true
-    getBaseRateHistory(carrierId, historyRate.id, historyPage).then((data) => {
-      if (current) setHistory(data)
-    }).catch((cause: unknown) => {
-      if (current) setError(errorMessage(cause, 'Unable to load rate history.'))
-    })
-    return () => { current = false }
-  }, [carrierId, historyRate, historyPage])
-
-  function openForm(rate?: BaseRateConfiguration) {
+  function openForm(service: CarrierService, rate?: BaseRateConfiguration) {
     setError('')
     setSuccess('')
     setEditing(rate?.id)
     const currency = defaultCard?.currency ?? ''
-    const service = services.find(({ isActive }) => isActive) ?? services[0]
     setForm(rate ? inputFrom(rate) : {
-      serviceId: service?.id ?? '', serviceName: service?.name ?? '', zone: 'Default', currency, pricingType: 'linear',
+      serviceId: service.id, serviceName: service.name, zone: 'Default', currency, pricingType: 'linear',
       basePrice: defaultCard?.basePrice ?? 0, pricePerKg: defaultCard?.pricePerKg ?? 0, slabs: [],
       minimumWeightKg: 0, maximumWeightKg: defaultCard?.maximumWeightKg ?? 500, volumetricDivisor: 5000,
       roundingIncrementKg: 0.001, maximumDimensions: { lengthCm: 300, widthCm: 300, heightCm: 300 },
@@ -84,13 +72,6 @@ export default function CarrierBaseRatePanel({ carrierId, defaultCard }: {
 
   function update(values: Partial<BaseRateConfigurationInput>) {
     if (form) setForm({ ...form, ...values })
-  }
-
-  function viewHistory(rate?: BaseRateConfiguration, page = 1) {
-    setError('')
-    setHistory(undefined)
-    setHistoryRate(rate)
-    setHistoryPage(page)
   }
 
   // Rate Configuration Step 01 -> Save the shipment type, shipping zone and charges to the carrier configuration endpoint.
@@ -111,21 +92,12 @@ export default function CarrierBaseRatePanel({ carrierId, defaultCard }: {
     }
   }
 
-  async function toggle(rate: BaseRateConfiguration) {
-    if (busy) return
-    setError('')
-    setSuccess('')
-    setBusy(true)
-    try {
-      await setBaseRateStatus(carrierId, rate)
-      setSuccess(rate.isActive ? 'Carrier rate deactivated.' : 'Carrier rate activated.')
+  if (serviceForm) return <CarrierServiceForm carrierId={carrierId} service={serviceForm.service}
+    onCancel={() => setServiceForm(undefined)} onSave={(service) => {
+      setServiceForm(undefined)
+      setSuccess(`${service.name} saved.`)
       reload()
-    } catch (cause) {
-      setError(errorMessage(cause, 'Unable to change rate status.'))
-    } finally {
-      setBusy(false)
-    }
-  }
+    }} />
 
   if (form) return (
     <form className="create-form carrier-rate-form" onSubmit={submit}>
@@ -196,50 +168,57 @@ export default function CarrierBaseRatePanel({ carrierId, defaultCard }: {
     </form>
   )
 
-  if (historyRate) return <section aria-label="Carrier rate history">
-    <h3>{historyRate.serviceName} rate history</h3>
-    <ErrorMessage message={error} />
-    {!history && !error && <p role="status">Loading rate history…</p>}
-    {!!history && <div className="table-scroll"><table>
-      <thead><tr><th>Revision</th><th>Changed</th><th>Administrator</th><th>Service and zone</th><th>Pricing</th><th>Status</th></tr></thead>
-      <tbody>{history.data.map(({ revision, changedAt, actor, after }) => <tr key={revision}>
-        <td>{revision}</td><td>{new Date(changedAt).toLocaleString()}</td><td>{actor}</td>
-        <td>{after.serviceName} · {after.zone}</td>
-        <td>{after.pricingType === 'slab'
-          ? after.slabs.map(({ fromKg, toKg, price }) => `(${fromKg}, ${toKg}] kg · ${rateMoney(price, after.currency)}`).join(' / ')
-          : `${rateMoney(after.basePrice ?? 0, after.currency)} + ${rateMoney(after.pricePerKg ?? 0, after.currency)}/kg`}</td>
-        <td>{after.isActive ? 'Active' : 'Inactive'}</td>
-      </tr>)}</tbody>
-    </table></div>}
-    <div className="form-actions">
-      <button type="button" className="secondary-button" onClick={() => viewHistory()}>Back to carrier rates</button>
-      <button type="button" className="secondary-button" disabled={historyPage === 1} onClick={() => viewHistory(historyRate, historyPage - 1)}>Previous</button>
-      <button type="button" className="secondary-button" disabled={(history?.data.length ?? 0) < 10} onClick={() => viewHistory(historyRate, historyPage + 1)}>Next</button>
-    </div>
-  </section>
-
-  return <section aria-label="Carrier base rates">
-    <div className="rate-dialog-header">
-      <h3>Carrier base rates</h3>
-      <button type="button" className="create-button" disabled={!result || !services.length || busy} onClick={() => openForm()}>Add configuration</button>
+  return <section aria-labelledby="carrier-services-title">
+    <div className="rate-dialog-toolbar">
+      <h3 id="carrier-services-title">Carrier services{result && ` (${services.length})`}</h3>
+      <button type="button" className="create-button" disabled={!result || busy} onClick={() => setServiceForm({})}>+ Add service</button>
     </div>
     <ErrorMessage message={error} onRetry={reload} />
     {success && <p role="status">{success}</p>}
     {!result && !error && <p role="status">Loading carrier rates…</p>}
-    {result && !services.length && <p className="message">Add a service in Edit carrier before configuring a rate.</p>}
-    {result?.data.length === 0 && <p className="message">No carrier rates saved yet.</p>}
-    {!!result?.data.length && <div className="table-scroll"><table>
-      <thead><tr><th>Service</th><th>Shipment type</th><th>Zone</th><th>Currency</th><th>Pricing</th><th>Effective dates (UTC)</th><th>Status</th><th>Actions</th></tr></thead>
-      <tbody>{result.data.map((rate) => <tr key={rate.id}>
-        <td>{rate.serviceName}</td><td>{rate.shipmentType === 'INTERNATIONAL' ? 'International' : 'Domestic'}</td><td>{rate.zone}</td><td>{rate.currency}</td>
-        <td>{rate.pricingType === 'slab' ? `${rate.slabs.length} slabs` : 'Base + per kg'}</td>
-        <td>{rate.effectiveStart} to {rate.effectiveEnd ?? 'open'}</td><td>{rate.isActive ? 'Active' : 'Inactive'}</td>
-        <td><div className="reference-actions">
-          <button type="button" className="secondary-button" disabled={busy} onClick={() => openForm(rate)}>Edit configuration</button>
-          <button type="button" className="secondary-button" disabled={busy} onClick={() => viewHistory(rate)}>Rate history</button>
-          <button type="button" className="secondary-button" disabled={busy} onClick={() => void toggle(rate)}>{rate.isActive ? 'Deactivate' : 'Activate'}</button>
-        </div></td>
-      </tr>)}</tbody>
-    </table></div>}
+    {result && !services.length && <p className="rate-dialog-muted">Add a carrier service to configure its rates.</p>}
+    {result && <div className="rate-service-list">
+      {services.map((service, index) => {
+        const rates = result.data.filter(({ serviceId }) => serviceId === service.id)
+        const isExpanded = expandedServices[service.id] ?? index === 0
+        const bodyId = `${currencyOptionsId}-service-${service.id}`
+        return <article className="rate-service-card" key={service.id}>
+          <button type="button" className="rate-service-header" aria-expanded={isExpanded} aria-controls={bodyId}
+            onClick={() => setExpandedServices((previous) => ({ ...previous, [service.id]: !isExpanded }))}>
+            <span className="rate-service-label">
+              <strong>{service.name}</strong>
+              <span className="rate-dialog-muted">{service.code} · {rates.length} configured {rates.length === 1 ? 'rate' : 'rates'}</span>
+            </span>
+            <span className="rate-service-status" data-active={service.isActive}>{service.isActive ? 'Active' : 'Inactive'}</span>
+          </button>
+          <div className="rate-service-body" id={bodyId} hidden={!isExpanded}>
+            {rates.map((rate) => <section className="rate-card" key={rate.id}
+              aria-label={`${rate.zone} ${rate.shipmentType === 'INTERNATIONAL' ? 'international' : 'domestic'} rate`}>
+              <div className="rate-card-heading">
+                <div>
+                  <strong>{rate.shipmentType === 'INTERNATIONAL' ? 'International' : 'Domestic'}</strong>
+                  <p className="rate-dialog-muted">{rate.zone}{!rate.isActive && ' · Inactive'}</p>
+                </div>
+                <button type="button" className="secondary-button" disabled={busy} onClick={() => openForm(service, rate)}>Edit rate</button>
+              </div>
+              <dl className="rate-card-values">
+                {rate.pricingType === 'slab' ? <div><dt>Weight slabs</dt><dd>{rate.slabs.length}</dd></div> : <>
+                  <div><dt>Base price</dt><dd>{rateMoney(rate.basePrice ?? 0, rate.currency)}</dd></div>
+                  <div><dt>Price per kg</dt><dd>{rateMoney(rate.pricePerKg ?? 0, rate.currency)}</dd></div>
+                </>}
+                <div><dt>Delivery</dt><dd>{rate.deliveryDays} {rate.deliveryDays === 1 ? 'day' : 'days'}</dd></div>
+                <div><dt>Maximum weight</dt><dd>{rate.maximumWeightKg} kg</dd></div>
+                <div><dt>Volumetric divisor</dt><dd>{rate.volumetricDivisor}</dd></div>
+              </dl>
+            </section>)}
+            {rates.length === 0 && <p className="rate-dialog-muted">No rates configured.</p>}
+            <div className="rate-service-actions">
+              <button type="button" className="secondary-button" disabled={busy} onClick={() => openForm(service)}>+ Add rate</button>
+              <button type="button" className="secondary-button" disabled={busy} onClick={() => setServiceForm({ service })}>Edit service</button>
+            </div>
+          </div>
+        </article>
+      })}
+    </div>}
   </section>
 }

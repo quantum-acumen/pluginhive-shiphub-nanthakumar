@@ -391,6 +391,7 @@ function CarriersPanel() {
               required
               maxLength={120}
               value={form.name}
+              placeholder="e.g. ABC Courier"
               onChange={(event) =>
                 setForm((current) => ({ ...current, name: event.target.value }))
               }
@@ -404,6 +405,7 @@ function CarriersPanel() {
               pattern="[A-Za-z0-9](?:[A-Za-z0-9_]|\x2d){0,29}"
               readOnly={editingCarrier?.hasRateIntegration}
               value={form.code}
+              placeholder="e.g. ABC"
               onChange={(event) =>
                 setForm((current) => ({ ...current, code: event.target.value }))
               }
@@ -415,6 +417,7 @@ function CarriersPanel() {
               type="email"
               maxLength={254}
               value={form.contactEmail ?? ''}
+              placeholder="contact@carrier.example.com"
               onChange={(event) =>
                 setForm((current) => ({
                   ...current,
@@ -428,6 +431,7 @@ function CarriersPanel() {
             <input
               maxLength={40}
               value={form.phone ?? ''}
+              placeholder="+1 555-555-5555"
               onChange={(event) =>
                 setForm((current) => ({ ...current, phone: event.target.value }))
               }
@@ -441,6 +445,7 @@ function CarriersPanel() {
               maxLength={500}
               aria-describedby="tracking-template-help"
               value={form.trackingUrlTemplate}
+              placeholder='https://tracking.abc.courier.example/{trackingNumber}'
               onChange={(event) =>
                 setForm((current) => ({ ...current, trackingUrlTemplate: event.target.value }))
               }
