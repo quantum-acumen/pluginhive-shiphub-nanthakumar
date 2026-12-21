@@ -105,10 +105,6 @@
           "valueFrom": "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter/shiphub/prod/api/user-admin-api-key"
         },
         {
-          "name": "REDIS_URL",
-          "valueFrom": "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter/shiphub/prod/api/redis-url"
-        },
-        {
           "name": "CARRIER_MOCK_API_KEY",
           "valueFrom": "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter/shiphub/prod/shared/carrier-mock-api-key"
         },

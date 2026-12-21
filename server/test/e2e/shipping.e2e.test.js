@@ -1,21 +1,21 @@
 import { spawn } from 'node:child_process'
+import { once } from 'node:events'
 import { createHmac } from 'node:crypto'
 import { createServer } from 'node:http'
 import net from 'node:net'
 import { fileURLToPath } from 'node:url'
 import request from 'supertest'
-import { carrierCodes } from '../../constants/carrierCodes.js'
+import { carrierCodes, fixtureCatalog } from '../fixtures/carrierCatalog.js'
 import { createApp } from '../../app.js'
 import { HttpError } from '../../errors.js'
 import { createCarrierClient } from '../../services/carrierClient.js'
-import { createCarrierBaseRateService } from '../../services/carrierBaseRateService.js'
 import { createRateService } from '../../services/rateService.js'
 import { createShipmentService } from '../../services/shipmentService.js'
 import * as orders from '../../services/orderService.js'
 
 const sellerId = 'a7f74b15-b2e1-4d3b-ae28-78ca9724ef7a'
-const abcCarrier = { id: 'c0a80101-0000-4000-8000-000000000002', code: 'abc_post', hasRateIntegration: true }
-const listPermittedCarriers = async () => carrierCodes.map((code) => ({ code }))
+const abcCarrier = { id: 'c0a80101-0000-4000-8000-000000000002', code: 'abc_post', name: 'Abc parcel service', hasRateIntegration: true }
+const listPermittedCarriers = async () => carrierCodes.map((code) => ({ code, name: code }))
 const apiKey = 'e2e-carrier-api-key-01234567890123456789'
 const webhookSecret = 'e2e-carrier-webhook-secret-0123456789'
 const adminKey = 'e2e-carrier-fault-admin-key-0123456789'
@@ -165,7 +165,6 @@ describe('shipping workflow with the real mock carrier', () => {
     const sink = createServer()
     apiServer = sink
     const carrierClient = createCarrierClient({ baseUrl: 'http://127.0.0.1:1', apiKey })
-    const rateService = createRateService({ orderService, carrierClient, listPermittedCarriers })
     shipmentService = createShipmentService({ orderService, carrierClient, repository: stores.shipmentRepository, listPermittedCarriers })
     const authService = {
       async authenticate(header) {
@@ -184,7 +183,8 @@ describe('shipping workflow with the real mock carrier', () => {
         return abcCarrier
       },
     }
-    const baseRates = createCarrierBaseRateService({ repository: { get: async () => null }, referenceService })
+    const baseRates = fixtureCatalog(referenceService)
+    const rateService = createRateService({ orderService, carrierClient, listPermittedCarriers, baseRates })
     appWithoutCarrier = createApp({
       orderService,
       referenceService,
@@ -207,6 +207,7 @@ describe('shipping workflow with the real mock carrier', () => {
         PORT: String(await getFreePort()),
         HOST: '127.0.0.1',
         LOG_LEVEL: 'info',
+        OTEL_TRACES_EXPORTER: 'none',
         CARRIER_MOCK_API_KEY: apiKey,
         CARRIER_WEBHOOK_SECRET: webhookSecret,
         SHIPHUB_WEBHOOK_URL: `${apiBase}/api/v1/webhooks/carriers`,
@@ -238,7 +239,7 @@ describe('shipping workflow with the real mock carrier', () => {
       userService: { getSellerAccount: async () => ({ isActive: true }) },
       authService,
       baseRates,
-      rateService: createRateService({ orderService, carrierClient: liveClient, listPermittedCarriers }),
+      rateService: createRateService({ orderService, carrierClient: liveClient, listPermittedCarriers, baseRates }),
       shipmentService,
       carrierWebhookSecret: webhookSecret,
       enqueueCarrierEvent: async (event, carrierCode, correlationId) => {
@@ -253,7 +254,11 @@ describe('shipping workflow with the real mock carrier', () => {
   }, 30_000)
 
   afterAll(async () => {
-    if (carrier && carrier.exitCode === null) carrier.kill('SIGTERM')
+    if (carrier && carrier.exitCode === null && carrier.signalCode === null) {
+      const exited = once(carrier, 'exit')
+      carrier.kill('SIGTERM')
+      await exited
+    }
     if (apiServer?.listening) await new Promise((resolve) => apiServer.close(resolve))
   })
 

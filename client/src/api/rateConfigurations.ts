@@ -4,13 +4,13 @@ import { read, request } from './request'
 export interface CarrierRateCard {
   code: string
   name: string
-  serviceName: string
-  currency: string
-  basePrice: number
-  pricePerKg: number
-  volumetricFactor: number
-  deliveryDays: number
-  maximumWeightKg: number
+  serviceName: string | null
+  currency: string | null
+  basePrice: number | null
+  pricePerKg: number | null
+  volumetricFactor: number | null
+  deliveryDays: number | null
+  maximumWeightKg: number | null
 }
 
 export async function getCarrierRateCard(carrierId: string) {
@@ -25,6 +25,7 @@ export interface WeightSlab {
 }
 
 export interface BaseRateConfigurationInput {
+  serviceId: string
   serviceName: string
   shipmentType?: ShipmentType
   originCountries?: string[]
@@ -35,8 +36,8 @@ export interface BaseRateConfigurationInput {
   zone: string
   currency: string
   pricingType: 'linear' | 'slab'
-  basePrice?: number
-  pricePerKg?: number
+  basePrice?: number | null
+  pricePerKg?: number | null
   slabs: WeightSlab[]
   minimumWeightKg: number
   maximumWeightKg: number
@@ -93,4 +94,24 @@ export function getBaseRateHistory(carrierId: string, id: string, page: number) 
   return read<{ data: { revision: number; changedAt: string; actor: string; after: BaseRateConfigurationInput }[] }>(
     `${baseRatePath(carrierId)}/${encodeURIComponent(id)}/history?page=${page}`,
   )
+}
+
+export interface CarrierService {
+  id: string
+  code: string
+  name: string
+  isActive: boolean
+}
+
+const carrierServicesPath = (carrierId: string) => `/api/v1/carriers/${encodeURIComponent(carrierId)}/services`
+
+export async function listCarrierServices(carrierId: string) {
+  return (await read<{ data: CarrierService[] }>(carrierServicesPath(carrierId))).data
+}
+
+export function saveCarrierService(carrierId: string, input: Partial<Omit<CarrierService, 'id'>>, id?: string) {
+  return request<CarrierService>(carrierServicesPath(carrierId) + (id ? `/${encodeURIComponent(id)}` : ''), {
+    method: id ? 'PATCH' : 'POST',
+    body: JSON.stringify(input),
+  })
 }

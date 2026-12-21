@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { HttpError, notFound } from '../errors.js'
 import { shipmentRepository } from '../repositories/shipmentRepository.js'
-import { carrierCodes } from '../constants/carrierCodes.js'
 import { eventStatuses, manualEventTypes, transitions } from '../constants/constant.js'
 import { orderStatusForShipment, toManifestDocument, toResponse, validateOrderId } from '../utils/commons.js'
 import { carrierRejection, requireAvailableServices } from './carrierCapabilities.js'
@@ -114,7 +113,7 @@ export function createShipmentService({
           if (!carrier) {
             throw new HttpError(409, 'CARRIER_NOT_PERMITTED', 'The selected carrier is no longer available to this seller. Choose another carrier rate.')
           }
-          if (!carrierCodes.includes(carrierCode)) {
+          if (carrier.hasRateIntegration === false) {
             throw new HttpError(409, 'CARRIER_INTEGRATION_UNAVAILABLE', 'The selected carrier has no shipping integration configured. Choose another carrier rate.')
           }
           const reason = carrierRejection(carrier, { ...order, dimensions: order.selectedRate.dimensions }, order.selectedRate.serviceName)
@@ -137,13 +136,11 @@ export function createShipmentService({
               productQuantity: order.productQuantity,
               ...(order.customs ? { customs: order.customs, requiredDocuments: customsDocuments.map(({ type }) => type) } : {}),
             } : {}),
-            ...(order.selectedRate.pricingBreakdown?.configurationId ? {
-              configuredService: { carrierCode, serviceName: order.selectedRate.serviceName },
-            } : {}),
+            configuredService: { carrierCode, carrierName: order.selectedRate.carrierName, serviceName: order.selectedRate.serviceName },
           })
           labelReturned = true
-          if (label.carrierCode !== carrierCode || (order.selectedRate.pricingBreakdown?.configurationId &&
-              (label.serviceName !== order.selectedRate.serviceName || label.rateId !== order.selectedRate.rateId))) {
+          if (label.carrierCode !== carrierCode || label.serviceName !== order.selectedRate.serviceName ||
+              label.rateId !== order.selectedRate.rateId) {
             throw new HttpError(502, 'INVALID_CARRIER_RESPONSE', 'The carrier returned a label for a different carrier.')
           }
           // Save the carrier result and edit lock together against the order used for the label.

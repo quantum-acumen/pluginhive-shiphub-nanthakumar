@@ -18,7 +18,6 @@ ADD --chmod=0444 https://truststore.pki.rds.amazonaws.com/global/global-bundle.p
 COPY --from=production-dependencies /app/node_modules ./node_modules
 COPY package.json ./
 COPY server/ ./server/
-COPY carrier-mock/rateCards.js carrier-mock/rate-cards.json ./carrier-mock/
 COPY tracking-service/ ./tracking-service/
 COPY observability/*.js ./observability/
 COPY --from=client-build /app/client/dist ./client/dist

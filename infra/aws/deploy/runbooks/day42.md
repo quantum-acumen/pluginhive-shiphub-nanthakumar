@@ -23,7 +23,7 @@ bash infra/aws/deploy/lab.sh release
 node infra/aws/deploy/verification/verify.mjs
 ```
 
-`snapshot` hashes an archive of tracked application inputs from the working tree. This supports the uncommitted Day 42 changes. A clean commit still works with `IMAGE_SHA="$(git rev-parse HEAD)"`. The verifier checks the three recorded ECS revisions before making requests. Socket.IO uses long polling so the seller keeps a live subscription through either front door. The test submits each carrier milestone through the private carrier endpoint and waits for that status before submitting the next one.
+`snapshot` hashes an archive of application inputs from the working tree. This supports the uncommitted Day 42 changes. A clean commit still works with `IMAGE_SHA="$(git rev-parse HEAD)"`. The verifier checks the three recorded ECS revisions before making requests. Socket.IO uses long polling so the seller keeps a live subscription through either front door. The test submits each carrier milestone through the private carrier endpoint and waits for that status before submitting the next one.
 
 Save the verifier output, the named dashboard, and the X-Ray trace for the printed run ID before cleanup. Run drills below one at a time. Finish with `bash infra/aws/deploy/lab.sh destroy` and keep the Budget. Retain the teardown lines for zero ECS tasks/services, the deleted NAT gateway, released public IPv4 allocation, and absent ALB and RDS instance. The dashboard and log groups are removed with their stacks. If you created a MongoDB instance specifically for this lab, also verify removal with its provider.
 

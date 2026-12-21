@@ -1,5 +1,4 @@
 import { listReferencePage } from './referenceFilters.js'
-import { carrierCodes, carrierServices } from '../constants/carrierCodes.js'
 import { HttpError, notFound } from '../errors.js'
 import { logger } from '../logger.js'
 import { validateId } from '../utils/commons.js'
@@ -15,17 +14,12 @@ function validateCarrierAssignments(input, assignedBy) {
 }
 
 function carrierResponse(carrier) {
-  return { ...carrier, hasRateIntegration: carrierCodes.includes(carrier.code) }
+  return { ...carrier, hasRateIntegration: carrier.hasRateIntegration ?? false }
 }
 
-export function createReferenceService(repository, { invalidateRates = async () => {} } = {}) {
+export function createReferenceService(repository, { quoteCache } = {}) {
   async function audit(action, id, actor, fields = {}) {
     logger.info('Admin reference change', { action, entityId: id, actor, ...fields })
-    try {
-      await invalidateRates()
-    } catch (error) {
-      logger.warn('Rate cache invalidation failed', { action, code: error.code ?? error.name })
-    }
   }
 
   function sellerInput(input, actor, partial) {
@@ -47,10 +41,7 @@ export function createReferenceService(repository, { invalidateRates = async () 
     listSellersPage: (query, getAccountStatuses) => listReferencePage(repository.listSellersPage, 'seller', query, getAccountStatuses),
     async listCarriersPage(query) {
       const result = await listReferencePage(repository.listCarriersPage, 'carrier', query)
-      return { ...result, data: result.data.map((carrier) => ({
-        ...carrierResponse(carrier),
-        serviceName: Object.hasOwn(carrierServices, carrier.code) ? carrierServices[carrier.code] : null,
-      })) }
+      return { ...result, data: result.data.map(carrierResponse) }
     },
     ...(typeof repository.getSellersByIds === 'function'
       ? { getSellersByIds: (ids) => repository.getSellersByIds(ids) }
@@ -64,6 +55,7 @@ export function createReferenceService(repository, { invalidateRates = async () 
     async createSeller(input, actor) {
       const { data, assignment } = sellerInput(input, actor, false)
       const seller = assignment ? await repository.createSeller(data, assignment) : await repository.createSeller(data)
+      if (assignment || data.carrierId !== undefined) await quoteCache?.invalidate({ sellerId: seller.id })
       if (actor || assignment) await audit('seller.create', seller.id, actor, { carrierIds: assignment?.ids })
       return seller
     },
@@ -72,12 +64,14 @@ export function createReferenceService(repository, { invalidateRates = async () 
       const { data, assignment } = sellerInput(input, actor, true)
       const seller = assignment ? await repository.updateSeller(id, data, assignment) : await repository.updateSeller(id, data)
       if (!seller) throw notFound('Seller')
+      if (assignment || data.carrierId !== undefined) await quoteCache?.invalidate({ sellerId: id })
       if (actor || assignment) await audit('seller.update', id, actor, { carrierIds: assignment?.ids })
       return seller
     },
     async deleteSeller(id) {
       validateId(id)
       if (!(await repository.deleteSeller(id))) throw notFound('Seller')
+      await quoteCache?.invalidate({ sellerId: id })
     },
     listCarriers: async () => (await repository.listCarriers()).map(carrierResponse),
     listPermittedCarriers: async (id) => id ? (await repository.listPermittedCarriers(id)).map(carrierResponse) : [],
@@ -89,6 +83,7 @@ export function createReferenceService(repository, { invalidateRates = async () 
     },
     async createCarrier(input, actor) {
       const carrier = await repository.createCarrier(validateFields(input, 'carrier'))
+      await quoteCache?.invalidate({ carrierId: carrier.id })
       await audit('carrier.create', carrier.id, actor)
       return carrierResponse(carrier)
     },
@@ -97,12 +92,14 @@ export function createReferenceService(repository, { invalidateRates = async () 
       const changes = validateFields(input, 'carrier', true)
       const carrier = await repository.updateCarrier(id, changes)
       if (!carrier) throw notFound('Carrier')
+      await quoteCache?.invalidate({ carrierId: id })
       await audit('carrier.update', id, actor, { fields: Object.keys(changes), isActive: changes.isActive })
       return carrierResponse(carrier)
     },
     async deleteCarrier(id, actor) {
       validateId(id)
       if (!(await repository.deleteCarrier(id))) throw notFound('Carrier')
+      await quoteCache?.invalidate({ carrierId: id })
       await audit('carrier.deactivate', id, actor)
     },
   }

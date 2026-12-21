@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto'
 import mongoose from 'mongoose'
+import { createClient } from 'redis'
 import request from 'supertest'
 import { setTimeout as wait } from 'node:timers/promises'
 import { Order } from '../../models/Order.js'
-import { CarrierRateCard } from '../../models/CarrierRateCard.js'
 import { OrderStatusView } from '../../models/OrderStatusView.js'
 import { applyDashboardEvent, startDashboardProjection } from '../../services/dashboardProjection.js'
 import { HttpError } from '../../errors.js'
@@ -13,13 +13,15 @@ import { createPostgresPool, initializePostgres } from '../../db/postgres.js'
 import { orderRepository } from '../../repositories/orderRepository.js'
 import { shipmentRepository } from '../../repositories/shipmentRepository.js'
 import { createReferenceRepository } from '../../repositories/referenceRepository.js'
-import { createCarrierRateCardRepository } from '../../repositories/carrierRateCardRepository.js'
+import { createCarrierRateCatalogRepository } from '../../repositories/carrierRateCatalogRepository.js'
+import { migrateCarrierRateCatalog } from '../../db/migrations/carrierRateCatalog.js'
 import { createCarrierBaseRateService } from '../../services/carrierBaseRateService.js'
 import { createShipmentService } from '../../services/shipmentService.js'
-import { calculateRates, createMockLabel } from '../../../carrier-mock/rates.js'
+import { createMockLabel } from '../../../carrier-mock/rates.js'
 
 import { createReferenceService } from '../../services/referenceService.js'
 import { createRateService } from '../../services/rateService.js'
+import { createRateCache, RATE_CACHE_TTL_SECONDS } from '../../services/rateCache.js'
 import { createAuthService } from '../../services/authService.js'
 import { createUserService } from '../../services/userService.js'
 import { userRepository } from '../../repositories/userRepository.js'
@@ -34,6 +36,7 @@ integration('database integration boundaries (dedicated test databases only)', (
   let schemaCreated = false
   let pool
   let references
+  let redis
 
   beforeAll(async () => {
     await mongoose.connect(process.env.TEST_MONGODB_URI)
@@ -47,10 +50,16 @@ integration('database integration boundaries (dedicated test databases only)', (
     databaseUrl.searchParams.set('options', `${options} -c search_path=${schema}`.trim())
     pool = createPostgresPool(databaseUrl.toString())
     await initializePostgres(pool)
+    await migrateCarrierRateCatalog(pool, async () => [])
     references = createReferenceRepository(pool)
+    if (process.env.TEST_REDIS_URL) {
+      redis = createClient({ url: process.env.TEST_REDIS_URL })
+      await redis.connect()
+    }
   })
 
   afterAll(async () => {
+    if (redis?.isOpen) redis.destroy()
     try {
       if (mongoose.connection.readyState === 1) await mongoose.connection.dropDatabase()
     } finally {
@@ -64,13 +73,11 @@ integration('database integration boundaries (dedicated test databases only)', (
   })
 
   test('admin-managed base rates protect overlapping zones and preserve a selected order quote', async () => {
-    await CarrierRateCard.init()
-    const carrier = (await references.listCarriers()).find(({ code }) => code === 'swiftship')
-    const seller = await references.createSeller({ name: 'Base rate seller', email: `${randomUUID()}@example.test` },
-      { ids: [carrier.id], assignedBy: 'admin' })
-    const referenceService = createReferenceService(references)
+    let seller
+    const quoteCache = createRateCache({ client: redis })
+    const referenceService = createReferenceService(references, { quoteCache })
     const baseRates = createCarrierBaseRateService({
-      referenceService, repository: createCarrierRateCardRepository(), now: () => new Date('2026-12-20T10:00:00Z'),
+      referenceService, quoteCache, repository: createCarrierRateCatalogRepository(pool), now: () => new Date('2026-12-20T10:00:00Z'),
     })
     const carrierClient = {
       async checkCarrierAvailability() {},
@@ -79,7 +86,7 @@ integration('database integration boundaries (dedicated test databases only)', (
     const services = { orderService, carrierClient, listPermittedCarriers: referenceService.listPermittedCarriers }
     const app = createApp({
       orderService, referenceService, userService: {}, baseRates,
-      rateService: createRateService({ ...services, baseRates }),
+      rateService: createRateService({ ...services, baseRates, quoteCache }),
       shipmentService: createShipmentService(services),
       authService: { async authenticate(header) {
         if (header === 'Bearer admin') return { role: 'admin', userId: 'base-rates-admin' }
@@ -90,9 +97,20 @@ integration('database integration boundaries (dedicated test databases only)', (
     const api = request(app)
     const admin = 'Bearer admin'
     const sellerToken = 'Bearer seller'
+    const { body: carrier } = await api.post('/api/v1/carriers').set('Authorization', admin)
+      .send({ name: 'Catalog Test Carrier', code: 'catalog_test', trackingUrlTemplate: 'https://example.test/{trackingNumber}' }).expect(201)
+    seller = await references.createSeller({ name: 'Base rate seller', email: `${randomUUID()}@example.test` },
+      { ids: [carrier.id], assignedBy: 'admin' })
+    const servicePath = `/api/v1/carriers/${carrier.id}/services`
+    await api.post(servicePath).set('Authorization', sellerToken).send({ code: 'blocked', name: 'Blocked' }).expect(403)
+    const addService = (code, name) => api.post(servicePath).set('Authorization', admin).send({ code, name }).expect(201)
+    const { body: priority } = await addService('priority', 'Regional Priority')
+    const { body: economy } = await addService('economy', 'National Economy')
+    const { body: servicesList } = await api.get(servicePath).set('Authorization', admin).expect(200)
+    expect(servicesList.data.map(({ id }) => id)).toEqual([economy.id, priority.id])
     const path = `/api/v1/carriers/${carrier.id}/rate-card/configurations`
     const input = {
-      serviceName: 'Regional Priority', zone: 'Texas', currency: 'USD', pricingType: 'linear',
+      serviceName: 'Regional Priority', serviceId: priority.id, zone: 'Texas', currency: 'USD', pricingType: 'linear',
       basePrice: 15, pricePerKg: 3, minimumWeightKg: 0, maximumWeightKg: 20, volumetricDivisor: 5000,
       roundingIncrementKg: 0.01, deliveryDays: 2, effectiveStart: '2026-12-01', effectiveEnd: '2026-12-31',
       isActive: true, origins: ['Austin'], destinations: ['Dallas'], productCategories: ['Books'],
@@ -103,14 +121,14 @@ integration('database integration boundaries (dedicated test databases only)', (
     const results = await Promise.all(Array.from({ length: 2 }, () => api.post(path).set('Authorization', admin).send(input)))
     expect(results.map(({ status }) => status).sort()).toEqual([201, 409])
     const saved = results.find(({ status }) => status === 201).body
-    await api.post(path).set('Authorization', admin).send({ ...input, serviceName: 'National Economy', currency: 'EUR' }).expect(201)
+    await api.post(path).set('Authorization', admin).send({ ...input, serviceName: 'National Economy', serviceId: economy.id, currency: 'EUR' }).expect(201)
     await api.post(path).set('Authorization', admin).send({ ...input, currency: 'EUR' }).expect(409)
     const { body: list } = await api.get(path).set('Authorization', admin).expect(200)
     expect(list.data).toHaveLength(2)
     expect(list.currencies).toEqual(expect.arrayContaining(['USD', 'INR', 'EUR', 'GBP']))
     const dimensions = { lengthCm: 10, widthCm: 10, heightCm: 10 }
     const preview = await api.post(path + '/preview').set('Authorization', admin).send({
-      configuration: input, shipment: { origin: 'Austin', destination: 'Dallas', weightKg: 5, dimensions, productCategory: 'Books' },
+      configuration: Object.fromEntries(Object.entries(input).filter(([key]) => key !== 'serviceId')), shipment: { origin: 'Austin', destination: 'Dallas', weightKg: 5, dimensions, productCategory: 'Books' },
     }).expect(200)
     expect(preview.body).toMatchObject({ price: 30, chargeableWeightKg: 5 })
     const makeOrder = (productCategory) => Order.create({
@@ -120,6 +138,7 @@ integration('database integration boundaries (dedicated test databases only)', (
     const order = await makeOrder('Books')
     const unsupported = await makeOrder('Electronics')
     const shop = (id) => api.post(`/api/v1/orders/${id}/rates`).set('Authorization', sellerToken).send({ dimensions })
+      .expect('Cache-Control', 'private, no-store')
     const { body: unavailable } = await shop(unsupported.id).expect(200)
     expect(unavailable.data).toEqual([])
     expect(unavailable.unavailableCarriers).toHaveLength(2)
@@ -127,12 +146,61 @@ integration('database integration boundaries (dedicated test databases only)', (
     const { body: quotes } = await shop(order.id).expect(200)
     expect(quotes.data.map(({ currency, price }) => ({ currency, price }))).toEqual([{ currency: 'EUR', price: 30 }, { currency: 'USD', price: 30 }])
     const selected = quotes.data[1]
+    async function redisKeys(serviceId = '*', orderId = order.id) {
+      const keys = []
+      for await (const page of redis.scanIterator({ MATCH: `shiphub:quotes:v1:${seller.id}:${orderId}:${carrier.id}:${serviceId}:*:*` })) {
+        keys.push(...page)
+      }
+      return keys
+    }
+    if (redis) {
+      const keys = await redisKeys()
+      expect(keys).toHaveLength(2)
+      const priorityKeys = await redisKeys(priority.id)
+      expect(priorityKeys).toEqual([`shiphub:quotes:v1:${seller.id}:${order.id}:${carrier.id}:${priority.id}:${saved.id}:1`])
+      for (const key of keys) {
+        const remaining = await redis.ttl(key)
+        expect(remaining).toBeGreaterThan(0)
+        expect(remaining).toBeLessThanOrEqual(RATE_CACHE_TTL_SECONDS)
+        expect(JSON.parse(await redis.get(key)).quote.price).toBe(30)
+      }
+    }
+    expect((await Order.findById(order.id).lean()).selectedRate).toBeUndefined()
     await api.post(`/api/v1/orders/${order.id}/rate`).set('Authorization', sellerToken)
       .send({ rateId: selected.rateId, dimensions }).expect(200)
     const ratePath = path + '/' + saved.id
     await api.patch(ratePath).set('Authorization', admin).send({ ...input, revision: saved.revision, basePrice: 24 }).expect(200)
+    if (redis) {
+      expect(await redisKeys(priority.id)).toEqual([])
+      expect(await redisKeys(economy.id)).toHaveLength(1)
+    }
+    const { body: refreshed } = await shop(order.id).expect(200)
+    expect(refreshed.data.map(({ currency, price }) => [currency, price])).toEqual([['EUR', 30], ['USD', 39]])
+    if (redis) {
+      const outageOrder = await makeOrder('Books')
+      redis.destroy()
+      try {
+        const { body } = await shop(outageOrder.id).expect(200)
+        expect(body.data.map(({ price }) => price)).toEqual([30, 39])
+      } finally {
+        await redis.connect()
+      }
+      expect(await redisKeys('*', outageOrder.id)).toEqual([])
+    }
+    const another = await makeOrder('Books')
+    const stale = await api.post(`/api/v1/orders/${another.id}/rate`).set('Authorization', sellerToken)
+      .send({ rateId: selected.rateId, dimensions }).expect(409)
+    expect(stale.body.error).toMatchObject({ code: 'RATE_UNAVAILABLE', message: 'Rate updated, please compare again.' })
+    await api.patch(servicePath + '/' + economy.id).set('Authorization', admin).send({ isActive: false }).expect(200)
+    if (redis) {
+      expect(await redisKeys(economy.id)).toEqual([])
+      expect(await redisKeys(priority.id)).toHaveLength(1)
+    }
+    expect((await shop(order.id).expect(200)).body.data.map(({ currency }) => currency)).toEqual(['USD'])
+
     await api.patch(ratePath + '/status').set('Authorization', admin).send({ revision: saved.revision, isActive: false }).expect(409)
     await api.patch(ratePath + '/status').set('Authorization', admin).send({ revision: 2, isActive: false }).expect(200)
+    if (redis) expect(await redisKeys(priority.id)).toEqual([])
     const { body: history } = await api.get(ratePath + '/history').set('Authorization', admin).expect(200)
     expect(history.data.map(({ revision, after }) => [revision, after.basePrice, after.isActive]))
       .toEqual([[3, 24, false], [2, 24, true], [1, 15, true]])
@@ -153,12 +221,11 @@ integration('database integration boundaries (dedicated test databases only)', (
     const other = await references.createSeller({ name: 'Other catalog', email: `${randomUUID()}@example.test` })
     const referenceService = createReferenceService(references)
     const baseRates = createCarrierBaseRateService({
-      referenceService, repository: createCarrierRateCardRepository(), now: () => new Date('2026-12-20T10:00:00Z'),
+      referenceService, repository: createCarrierRateCatalogRepository(pool), now: () => new Date('2026-12-20T10:00:00Z'),
     })
     let failLabel = true
     let successfulLabels = 0
     const carrierClient = {
-      async getRateForCarrier(input, code) { return calculateRates(input).find(({ carrierCode }) => code === carrierCode) },
       async checkCarrierAvailability() {},
       async createLabel(input) {
         if (failLabel) throw new HttpError(503, 'CARRIER_UNAVAILABLE', 'Carrier temporarily unavailable.')
@@ -194,6 +261,9 @@ integration('database integration boundaries (dedicated test databases only)', (
     }
     await api.patch(carrierPath).set('Authorization', sellerToken).send({ shippingCapabilities: policy }).expect(403)
     await api.patch(carrierPath).set('Authorization', admin).send({ shippingCapabilities: policy }).expect(200)
+    await api.post(carrierPath + '/services').set('Authorization', admin).send({
+      code: 'international-priority', name: 'International Priority',
+    }).expect(201)
     await api.post(carrierPath + '/rate-card/configurations').set('Authorization', admin).send({
       serviceName: 'International Priority', zone: 'Canada', currency: 'USD', pricingType: 'linear',
       shipmentType: 'INTERNATIONAL', originCountries: ['US'], destinationCountries: ['CA'],
@@ -359,17 +429,14 @@ integration('database integration boundaries (dedicated test databases only)', (
     expect(other.body.data.map(({ id }) => id)).toEqual([alternate.id])
   })
 
-  test('uses the original carrier price on cache hits and serves reference filters', async () => {
+  test('uses the imported catalog price and serves reference filters', async () => {
     const carrier = (await references.listCarriers()).find(({ code }) => code === 'swiftship')
     const token = randomUUID()
     const seller = await references.createSeller({ name: 'Pricing Test', email: `${token}@example.test` }, { ids: [carrier.id], assignedBy: 'admin' })
     const referenceService = createReferenceService(references)
-    const rawRate = { rateId: 'RATE-0123456789abcdef', carrierCode: carrier.code, carrierName: carrier.name,
-      serviceName: 'Express', currency: 'USD', price: 100, estimatedDeliveryDays: 2 }
-    const rateService = createRateService({
-      orderService, listPermittedCarriers: referenceService.listPermittedCarriers,
-      cache: { available: true, async get() { return { rates: [rawRate] } } },
-    })
+    const baseRates = createCarrierBaseRateService({ referenceService, repository: createCarrierRateCatalogRepository(pool) })
+    const rateService = createRateService({ orderService, listPermittedCarriers: referenceService.listPermittedCarriers,
+      baseRates, carrierClient: { async checkCarrierAvailability() {} } })
     const api = request(createApp({
       referenceService, orderService, rateService,
       userService: { getSellerStatuses: async () => [{ sellerId: seller.id, isActive: false }] },
@@ -394,9 +461,11 @@ integration('database integration boundaries (dedicated test databases only)', (
       const order = await Order.create({ sellerId: seller.id, customerName: 'Pricing test', origin: 'A', destination: 'B',
         shipmentDate: new Date(), estimatedDelivery: new Date(), packageCount: 1, weightKg: 1 })
       const { body: quote } = await api.post(`/api/v1/orders/${order.id}/rates`).send({ dimensions }).expect(200)
-      expect(quote.data).toEqual([rawRate])
-      const selected = await rateService.selectRate(order.id, { dimensions, rateId: rawRate.rateId }, seller.id)
-      expect(selected.selectedRate).toMatchObject({ rateId: rawRate.rateId, price: rawRate.price })
+      expect(quote.data).toHaveLength(1)
+      const [rate] = quote.data
+      expect(rate).toMatchObject({ serviceName: 'Express', price: 17.91 })
+      const selected = await rateService.selectRate(order.id, { dimensions, rateId: rate.rateId }, seller.id)
+      expect(selected.selectedRate).toMatchObject({ rateId: rate.rateId, price: 17.91 })
     } finally {
       await references.deleteSeller(seller.id)
     }

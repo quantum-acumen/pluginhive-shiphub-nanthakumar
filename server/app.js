@@ -35,6 +35,7 @@ export function createApp({
   authService,
   rateService,
   baseRates,
+  quoteCache,
   shipmentService,
   trackingClient,
   searchIndex,
@@ -149,6 +150,7 @@ export function createApp({
       userService,
       authenticate,
       searchIndex,
+      quoteCache,
     }),
   )
   app.use('/api/v1/webhooks', createWebhookRouter(shipmentService, webhookAuth, enqueueCarrierEvent ?? enqueueTrackingEvent))

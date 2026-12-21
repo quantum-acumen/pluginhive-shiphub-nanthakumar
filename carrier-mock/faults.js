@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { carrierProfiles } from './rates.js'
+import { isCarrierCode } from './rates.js'
 
 // Failure simulation for the mock carrier API.
 //
@@ -71,10 +71,10 @@ export function normalizeRule(input) {
   }
   if (
     input.carrierCode !== undefined &&
-    !carrierProfiles.some((carrier) => carrier.code === input.carrierCode)
+    !isCarrierCode(input.carrierCode)
   ) {
     errors.push(
-      `carrierCode must be one of: ${carrierProfiles.map((c) => c.code).join(', ')}.`,
+      'carrierCode must be a valid carrier code.',
     )
   }
   if (!faultModes.includes(input.mode)) {

@@ -87,7 +87,7 @@ const businessErrors = new Map<string, readonly [number, string?]>([
   ['CARRIER_NOT_PERMITTED', [409, 'The selected carrier is no longer available. Choose another rate.']],
   ['CARRIER_INTEGRATION_UNAVAILABLE', [409, 'The selected carrier has no shipping integration. Choose another rate.']],
   ['RATE_SELECTION_REQUIRED', [409, 'Select a carrier rate before generating a shipping label.']],
-  ['RATE_UNAVAILABLE', [409, 'This rate is no longer available. Request rates again.']],
+  ['RATE_UNAVAILABLE', [409, 'Rate updated, please compare again.']],
   ['TRACKING_QUEUE_UNAVAILABLE', [503, 'The shipment was saved, but its tracking document is delayed. Retry the request.']],
   ['DOCUMENT_NOT_FOUND', [404, 'The shipment document is unavailable. Refresh shipment tracking and try again.']],
   ['MANIFEST_NOT_AVAILABLE', [409, 'The manifest is unavailable for the current shipment status.']],

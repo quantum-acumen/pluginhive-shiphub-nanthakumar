@@ -50,6 +50,7 @@ services:
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:?Set ADMIN_PASSWORD in .env}
       CARRIER_API_URL: http://carrier-mock:${CARRIER_CONTAINER_PORT:-4010}
       CARRIER_TIMEOUT_MS: ${CARRIER_TIMEOUT_MS:-3000}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379}
       PROJECTION_DELAY_MS: ${PROJECTION_DELAY_MS:-0}
       CARRIER_MOCK_API_KEY: ${CARRIER_MOCK_API_KEY:?Set CARRIER_MOCK_API_KEY in .env}
       CARRIER_WEBHOOK_SECRET: ${CARRIER_WEBHOOK_SECRET:?Set CARRIER_WEBHOOK_SECRET in .env}
@@ -63,7 +64,6 @@ services:
       INTERNAL_EVENT_SECRET: ${INTERNAL_EVENT_SECRET:?Set INTERNAL_EVENT_SECRET in .env}
       TRACKING_SERVICE_INTERNAL_URL: http://tracking-service:${TRACKING_SERVICE_PORT:-4008}
       CARRIER_MAX_REQUEST_BYTES: ${CARRIER_MAX_REQUEST_BYTES:-16384}
-      REDIS_URL: redis://redis:6379
       OTEL_SERVICE_NAME: order-service
       OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
     volumes:
@@ -76,8 +76,6 @@ services:
       postgres:
         condition: service_healthy
       carrier-mock:
-        condition: service_healthy
-      redis:
         condition: service_healthy
     healthcheck:
       test:
@@ -164,11 +162,6 @@ services:
   redis:
     image: redis:7-alpine
     command: ["redis-server", "--save", "", "--appendonly", "no"]
-    healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
-      interval: 5s
-      timeout: 3s
-      retries: 10
     restart: unless-stopped
 
   jaeger:

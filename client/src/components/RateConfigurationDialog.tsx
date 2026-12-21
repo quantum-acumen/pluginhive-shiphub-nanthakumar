@@ -37,15 +37,15 @@ export default function RateConfigurationDialog({ carrier, onClose }: { carrier:
         <h2 id="rate-dialog-title">{carrier.name} rate configuration</h2>
         <button type="button" className="secondary-button" onClick={onClose}>Close</button>
       </div>
-      {rateCard ? (
+      {rateCard && rateCard?.serviceName && rateCard.currency ? (
         <section className="carrier-rate-summary" aria-labelledby="carrier-rate-title">
           <div className="carrier-rate-heading">
             <h3 id="carrier-rate-title">{rateCard.serviceName}</h3>
             <span>Default rate card</span>
           </div>
           <dl>
-            <div><dt>Base price</dt><dd>{rateMoney(rateCard.basePrice, rateCard.currency)}</dd></div>
-            <div><dt>Price per kg</dt><dd>{rateMoney(rateCard.pricePerKg, rateCard.currency)}</dd></div>
+            <div><dt>Base price</dt><dd>{rateCard.basePrice == null ? '—' : rateMoney(rateCard.basePrice, rateCard.currency)}</dd></div>
+            <div><dt>Price per kg</dt><dd>{rateCard.pricePerKg == null ? '—' : rateMoney(rateCard.pricePerKg, rateCard.currency)}</dd></div>
             <div><dt>Volumetric factor</dt><dd>{rateCard.volumetricFactor}</dd></div>
             <div><dt>Estimated delivery</dt><dd>{rateCard.deliveryDays} {rateCard.deliveryDays === 1 ? 'day' : 'days'}</dd></div>
             <div><dt>Maximum chargeable weight</dt><dd>{rateCard.maximumWeightKg} kg</dd></div>
@@ -53,7 +53,7 @@ export default function RateConfigurationDialog({ carrier, onClose }: { carrier:
         </section>
       ) : rateCardError ? (
         <ErrorMessage title="Could not load the carrier rate card." message={rateCardError} />
-      ) : <p className="message" role="status">Loading carrier rate card…</p>}
+      ) : !rateCard && <p className="message" role="status">Loading carrier rate card…</p>}
       <CarrierBaseRatePanel carrierId={carrier.id} defaultCard={rateCard} />
     </dialog>
   )

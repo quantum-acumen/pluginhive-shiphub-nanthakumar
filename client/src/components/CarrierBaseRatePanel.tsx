@@ -1,7 +1,7 @@
 import { useEffect, useId, useState } from 'react'
 import type { FormEvent } from 'react'
-import { getBaseRateHistory, listBaseRates, saveBaseRate, setBaseRateStatus } from '../api/rateConfigurations'
-import type { BaseRateConfiguration, BaseRateConfigurationInput, CarrierRateCard } from '../api/rateConfigurations'
+import { getBaseRateHistory, listBaseRates, listCarrierServices, saveBaseRate, setBaseRateStatus } from '../api/rateConfigurations'
+import type { BaseRateConfiguration, BaseRateConfigurationInput, CarrierRateCard, CarrierService } from '../api/rateConfigurations'
 import { errorMessage } from '../utils/errorHandler'
 import { currencyStep, rateMoney } from '../utils/rateDisplay'
 import ErrorMessage from './common/ErrorMessage'
@@ -24,6 +24,7 @@ export default function CarrierBaseRatePanel({ carrierId, defaultCard }: {
   defaultCard?: CarrierRateCard
 }) {
   const currencyOptionsId = useId()
+  const [services, setServices] = useState<CarrierService[]>([])
   const [result, setResult] = useState<Awaited<ReturnType<typeof listBaseRates>>>()
   const [revision, setRevision] = useState(0)
   const [error, setError] = useState('')
@@ -37,8 +38,11 @@ export default function CarrierBaseRatePanel({ carrierId, defaultCard }: {
 
   useEffect(() => {
     let current = true
-    listBaseRates(carrierId).then((data) => {
-      if (current) setResult(data)
+    Promise.all([listBaseRates(carrierId), listCarrierServices(carrierId)]).then(([data, options]) => {
+      if (current) {
+        setResult(data)
+        setServices(options)
+      }
     }).catch((cause: unknown) => {
       if (current) setError(errorMessage(cause, 'Unable to load carrier base rates.'))
     })
@@ -61,8 +65,9 @@ export default function CarrierBaseRatePanel({ carrierId, defaultCard }: {
     setSuccess('')
     setEditing(rate?.id)
     const currency = defaultCard?.currency ?? ''
+    const service = services.find(({ isActive }) => isActive) ?? services[0]
     setForm(rate ? inputFrom(rate) : {
-      serviceName: defaultCard?.serviceName ?? '', zone: 'Default', currency, pricingType: 'linear',
+      serviceId: service?.id ?? '', serviceName: service?.name ?? '', zone: 'Default', currency, pricingType: 'linear',
       basePrice: defaultCard?.basePrice ?? 0, pricePerKg: defaultCard?.pricePerKg ?? 0, slabs: [],
       minimumWeightKg: 0, maximumWeightKg: defaultCard?.maximumWeightKg ?? 500, volumetricDivisor: 5000,
       roundingIncrementKg: 0.001, maximumDimensions: { lengthCm: 300, widthCm: 300, heightCm: 300 },
@@ -139,7 +144,15 @@ export default function CarrierBaseRatePanel({ carrierId, defaultCard }: {
             .map(([key, label]) => <label key={key}>{label} (comma-separated)
               <input value={(form[key] ?? []).join(',')} onChange={(event) => update({ [key]: event.target.value.split(',') })} />
             </label>)}
-          <label>Service <input required maxLength={120} value={form.serviceName} onChange={(event) => update({ serviceName: event.target.value })} /></label>
+          <label>Service
+            <select required value={form.serviceId} onChange={(event) => {
+              const service = services.find(({ id }) => id === event.target.value)
+              if (service) update({ serviceId: service.id, serviceName: service.name })
+            }}>
+              {services.map(({ id, name, isActive }) =>
+                <option key={id} value={id}>{name}{isActive ? '' : ' (inactive)'}</option>)}
+            </select>
+          </label>
           <label>Currency <input required readOnly={form.pricingType === 'slab'} list={currencyOptionsId} maxLength={3} value={form.currency}
             onChange={(event) => update({ currency: event.target.value.toUpperCase() })} />
             <datalist id={currencyOptionsId}>{result?.currencies.map((currency) => <option key={currency} value={currency} />)}</datalist>
@@ -208,11 +221,12 @@ export default function CarrierBaseRatePanel({ carrierId, defaultCard }: {
   return <section aria-label="Carrier base rates">
     <div className="rate-dialog-header">
       <h3>Carrier base rates</h3>
-      <button type="button" className="create-button" disabled={!result || busy} onClick={() => openForm()}>Add configuration</button>
+      <button type="button" className="create-button" disabled={!result || !services.length || busy} onClick={() => openForm()}>Add configuration</button>
     </div>
     <ErrorMessage message={error} onRetry={reload} />
     {success && <p role="status">{success}</p>}
     {!result && !error && <p role="status">Loading carrier rates…</p>}
+    {result && !services.length && <p className="message">Add a service in Edit carrier before configuring a rate.</p>}
     {result?.data.length === 0 && <p className="message">No carrier rates saved yet.</p>}
     {!!result?.data.length && <div className="table-scroll"><table>
       <thead><tr><th>Service</th><th>Shipment type</th><th>Zone</th><th>Currency</th><th>Pricing</th><th>Effective dates (UTC)</th><th>Status</th><th>Actions</th></tr></thead>

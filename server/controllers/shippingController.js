@@ -21,7 +21,7 @@ export function createShippingController(rateService, shipmentService, trackingC
         request.body?.dimensions,
         request.auth.sellerId,
       )
-      response.json({
+      response.set('Cache-Control', 'private, no-store').json({
         data: Array.isArray(result) ? result : result.rates,
         ...(!Array.isArray(result) ? { unavailableCarriers: result.unavailableCarriers } : {}),
       })

@@ -71,28 +71,6 @@ export function createCarrierClient({
         throw new HttpError(503, 'CARRIER_UNAVAILABLE', 'The carrier is temporarily unavailable.')
       }
     },
-    getRates: async (shipment) => {
-      const result = await post('/rates', shipment)
-      if (!Array.isArray(result?.rates)) {
-        throw new HttpError(
-          502,
-          'INVALID_CARRIER_RESPONSE',
-          'Carrier service returned an invalid rate list.',
-        )
-      }
-      return result.rates
-    },
-    async getRateForCarrier(shipment, carrierCode) {
-      // Rate Comparison Step 06A -> Send the carrier-specific quote request to the configured carrier API.
-      const result = await post('/rates', { ...shipment, carrierCode })
-      if (!Array.isArray(result?.rates) || !Array.isArray(result?.unavailableCarriers ?? [])) {
-        throw new HttpError(502, 'INVALID_CARRIER_RESPONSE', 'Carrier service returned an invalid rate list.')
-      }
-      if ((result.unavailableCarriers ?? []).some((item) => item.carrierCode === carrierCode)) {
-        throw new HttpError(503, 'CARRIER_UNAVAILABLE', `Carrier ${carrierCode} is currently unavailable.`)
-      }
-      return result.rates.find((rate) => rate.carrierCode === carrierCode) ?? null
-    },
     async createLabel(shipment) {
       // Label Generation Step 05.1 -> Request the carrier label before saving its tracking number locally.
       const result = await post('/labels', shipment)

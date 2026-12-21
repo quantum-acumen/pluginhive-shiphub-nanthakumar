@@ -26,7 +26,7 @@ describe('normalizeRule', () => {
       [{ mode: 'unavailable', probability: '1' }, /probability/],
       [{ mode: 'unavailable', times: 0 }, /times/],
       [{ mode: 'unavailable', ttlSeconds: 86_401 }, /ttlSeconds/],
-      [{ mode: 'unavailable', carrierCode: 'nope' }, /carrierCode/],
+      [{ mode: 'unavailable', carrierCode: 'invalid carrier' }, /carrierCode/],
       [{ mode: 'unavailable', endpoint: 'health' }, /endpoint/],
       [{ mode: 'unavailable', __proto__x: 1, extra: 1 }, /extra is not a supported field/],
       [{ mode: 'unavailable', delayMs: 5 }, /delayMs is only valid/],

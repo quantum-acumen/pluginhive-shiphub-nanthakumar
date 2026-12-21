@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto'
 import { HttpError } from '../errors.js'
-import { carrierCodes, carrierServices } from '../constants/carrierCodes.js'
 import { legacyNumericIdPattern, referenceIdPattern } from '../utils/regex.js'
 
 export function createReferenceRepository(pool) {
@@ -92,9 +91,12 @@ export function createReferenceRepository(pool) {
   const sellerCategoryFields = `s.business_categories AS "businessCategories",
     s.other_business_category AS "otherBusinessCategory"`
 
+  const carrierIntegrationFields = `EXISTS (SELECT 1 FROM carrier_services cs WHERE cs.carrier_id = c.id) AS "hasRateIntegration",
+    (SELECT cs.name FROM carrier_services cs WHERE cs.carrier_id = c.id AND cs.is_active
+      ORDER BY cs.created_at, cs.id LIMIT 1) AS "serviceName"`
   const carrierFields = `c.id::text AS id, c.name, c.code, c.carrier_code AS "carrierCode",
     c.tracking_url_template AS "trackingUrlTemplate", c.is_active AS "isActive",
-    c.shipping_capabilities AS "shippingCapabilities", c.contact_email AS "contactEmail", c.phone, c.created_at AS "createdAt", c.updated_at AS "updatedAt"`
+    c.shipping_capabilities AS "shippingCapabilities", c.contact_email AS "contactEmail", c.phone, c.created_at AS "createdAt", c.updated_at AS "updatedAt", ${carrierIntegrationFields}`
 
   async function filteredPage({ from, fields, filters, values, sort, page, pageSize, alias }) {
     const sorting = { name: `${alias}.name ASC`, newest: `${alias}.created_at DESC`, oldest: `${alias}.created_at ASC` }
@@ -275,7 +277,7 @@ export function createReferenceRepository(pool) {
     },
     async listPermittedCarriers(id) {
       const { rows } = await pool.query(`
-        SELECT c.id::text AS id, c.name, c.code, c.shipping_capabilities AS "shippingCapabilities" FROM carriers c
+        SELECT c.id::text AS id, c.name, c.code, c.shipping_capabilities AS "shippingCapabilities", ${carrierIntegrationFields} FROM carriers c
         JOIN seller_carriers sc ON sc.carrier_id = c.id
         WHERE sc.seller_id = $1 AND sc.is_active AND c.is_active
         ORDER BY c.code
@@ -288,11 +290,7 @@ export function createReferenceRepository(pool) {
     },
     async listCarriers() {
       const { rows } = await pool.query(`
-        SELECT c.id::text AS id, c.name, c.code, c.carrier_code AS "carrierCode",
-               c.tracking_url_template AS "trackingUrlTemplate",
-               c.is_active AS "isActive", c.shipping_capabilities AS "shippingCapabilities", c.contact_email AS "contactEmail", c.phone,
-               c.created_at AS "createdAt", c.updated_at AS "updatedAt",
-               COUNT(sc.seller_id)::int AS "sellerCount"
+        SELECT ${carrierFields}, COUNT(sc.seller_id)::int AS "sellerCount"
         FROM carriers c
         LEFT JOIN seller_carriers sc ON sc.carrier_id = c.id AND sc.is_active
         GROUP BY c.id
@@ -302,32 +300,26 @@ export function createReferenceRepository(pool) {
     },
     listCarriersPage(filters) {
       const { name, service, isActive, assignmentId } = filters
-      const codes = Object.entries(carrierServices).filter(([, available]) =>
-        service && available.toLowerCase().includes(service.toLowerCase())).map(([code]) => code)
       return filteredPage({
         ...filters, alias: 'c',
         from: 'FROM carriers c',
         fields: `${carrierFields}, (SELECT count(*)::integer FROM seller_carriers sc
           WHERE sc.carrier_id = c.id AND sc.is_active) AS "sellerCount"`,
         filters: `($1::text IS NULL OR strpos(lower(c.name), lower($1)) > 0)
-          AND ($2::text IS NULL OR c.code = ANY($5::text[]) OR EXISTS (
-            SELECT 1 FROM jsonb_array_elements_text(c.shipping_capabilities->'services') AS service(name)
-            WHERE strpos(lower(service.name), lower($2)) > 0
+          AND ($2::text IS NULL OR EXISTS (
+            SELECT 1 FROM carrier_services service WHERE service.carrier_id = c.id
+              AND strpos(lower(service.name), lower($2)) > 0
           ))
           AND ($3::boolean IS NULL OR c.is_active = $3)
           AND ($4::text IS NULL OR EXISTS (
             SELECT 1 FROM seller_carriers sc WHERE sc.carrier_id = c.id AND sc.seller_id::text = $4 AND sc.is_active
           ))`,
-        values: [name, service, isActive, assignmentId, codes],
+        values: [name, service, isActive, assignmentId],
       })
     },
     async getCarrier(id) {
       const { rows } = await pool.query(`
-        SELECT c.id::text AS id, c.name, c.code, c.carrier_code AS "carrierCode",
-               c.tracking_url_template AS "trackingUrlTemplate",
-               c.is_active AS "isActive", c.shipping_capabilities AS "shippingCapabilities", c.contact_email AS "contactEmail", c.phone,
-               c.created_at AS "createdAt", c.updated_at AS "updatedAt",
-               COUNT(sc.seller_id)::int AS "sellerCount"
+        SELECT ${carrierFields}, COUNT(sc.seller_id)::int AS "sellerCount"
         FROM carriers c
         LEFT JOIN seller_carriers sc ON sc.carrier_id = c.id AND sc.is_active
         WHERE c.id = $1
@@ -375,9 +367,8 @@ export function createReferenceRepository(pool) {
         assignments.push(
           `carrier_code = CASE WHEN code <> $${codeParameter} THEN upper($${codeParameter}) ELSE carrier_code END`,
         )
-        values.push(carrierCodes)
       }
-      const codeCheck = updatesCode ? `AND (code = $${codeParameter} OR NOT (code = ANY($${values.length + 1}::text[])))` : ''
+      const codeCheck = updatesCode ? `AND (code = $${codeParameter} OR NOT EXISTS (SELECT 1 FROM carrier_services WHERE carrier_id = carriers.id))` : ''
       const result = await pool.query(
         `UPDATE carriers SET ${assignments.join(', ')}, updated_at = NOW()
          WHERE id = $1 ${codeCheck}`,

@@ -1,6 +1,7 @@
 import { databaseAddress } from '../db/databaseAddress.js'
-import { connectMongo, disconnectMongo } from '../db/mongo.js'
+import { connectMongo, disconnectMongo, loadLegacyCarrierRateCards } from '../db/mongo.js'
 import { createPostgresPool, initializePostgres } from '../db/postgres.js'
+import { migrateCarrierRateCatalog } from '../db/migrations/carrierRateCatalog.js'
 import { createTrackingDatabase } from '../../tracking-service/db.js'
 
 async function migrate(env) {
@@ -12,7 +13,7 @@ async function migrate(env) {
   if (env.POSTGRES_BOOTSTRAP_URL) {
     await bootstrapPostgres(env, [orderUrl, trackingUrl])
   }
-  const order = createPostgresPool(orderUrl, 5000, 1)
+  const order = createPostgresPool(orderUrl, 5000, 2)
   const tracking = createTrackingDatabase({ connectionString: trackingUrl, poolMax: 1 })
   let lock
   try {
@@ -29,6 +30,7 @@ async function migrate(env) {
     await initializePostgres(lock)
     await tracking.initialize()
     await connectMongo(mongoUrl)
+    await migrateCarrierRateCatalog(order, loadLegacyCarrierRateCards)
     await lock.query('INSERT INTO shiphub_deploy_migrations (release_sha) VALUES ($1)', [sha])
     console.log(`Migration applied for ${sha}.`)
   } finally {

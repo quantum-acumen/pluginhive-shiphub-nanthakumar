@@ -5,9 +5,7 @@ import { createServer } from 'node:http'
 import net from 'node:net'
 import { after, before, describe, it } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { carrierProfiles } from '../rates.js'
 
-const mockCarrierCodes = carrierProfiles.map(({ code }) => code).sort()
 const serverFile = fileURLToPath(new URL('../server.js', import.meta.url))
 const apiKey = 'api-key-api-key-api-key-api-key-0001'
 const adminKey = 'admin-key-admin-key-admin-key-admin-0002'
@@ -60,8 +58,9 @@ async function startCarrier(extraEnv, webhookUrl = 'http://127.0.0.1:9/hook') {
 
 const asApi = { 'x-api-key': apiKey, 'content-type': 'application/json' }
 const asAdmin = { 'x-admin-key': adminKey, 'content-type': 'application/json' }
+const probe = (input) => ({ carrierCode: 'swiftship', availabilityOnly: true, ...input })
 const post = (base, path, body, headers = asApi) =>
-  fetch(base + path, { method: 'POST', headers, body: JSON.stringify(body) })
+  fetch(base + path, { method: 'POST', headers, body: JSON.stringify(path === '/rates' ? probe(body) : body) })
 const addRule = (base, rule) => post(base, '/admin/faults', rule, asAdmin)
 const clearRules = (base) => fetch(base + '/admin/faults', { method: 'DELETE', headers: asAdmin })
 
@@ -93,23 +92,20 @@ describe('fault simulation disabled (default)', () => {
     assert.equal(created.status, 404)
   })
 
-  it('serves rates normally and adds no fault markers', async () => {
+  it('checks carrier availability and adds no fault markers', async () => {
     const response = await post(carrier.base, '/rates', shipment)
     assert.equal(response.status, 200)
     assert.equal(response.headers.get('x-fault-simulated'), null)
     const body = await response.json()
-    assert.deepEqual(body.rates.map(({ carrierCode }) => carrierCode).sort(), mockCarrierCodes)
-    assert.equal(body.unavailableCarriers, undefined)
+    assert.deepEqual(body, { available: true })
   })
 
   it('probes configured transport without legacy weight limits and labels a confirmed service', async () => {
     const carrierCode = 'parcelpost'
     const heavy = { ...shipment, weightKg: 50 }
-    const legacy = await post(carrier.base, '/rates', { ...heavy, carrierCode })
-    assert.deepEqual((await legacy.json()).rates, [])
-    const probe = await post(carrier.base, '/rates', { ...heavy, carrierCode, availabilityOnly: true })
-    assert.deepEqual(await probe.json(), { available: true })
-    const configuredService = { carrierCode, serviceName: 'Configured Freight' }
+    const availability = await post(carrier.base, '/rates', { ...heavy, carrierCode })
+    assert.deepEqual(await availability.json(), { available: true })
+    const configuredService = { carrierCode, carrierName: 'ParcelPost', serviceName: 'Configured Freight' }
     const input = { ...heavy, configuredService, orderNumber: 'SH-2026-ABCD1234', rateId: 'RATE-0123456789abcdef' }
     const unauthenticated = await post(carrier.base, '/labels', input, { 'content-type': 'application/json' })
     assert.equal(unauthenticated.status, 401)
@@ -253,24 +249,22 @@ describe('fault simulation enabled', () => {
     await clearRules(carrier.base)
   })
 
-  it('models a single-carrier outage on /rates as a partial result', async () => {
-    await addRule(carrier.base, { mode: 'timeout', carrierCode: 'swiftship', endpoint: 'rates' })
-    const response = await post(carrier.base, '/rates', shipment)
-    assert.equal(response.status, 200)
-    const body = await response.json()
-    assert.deepEqual(body.rates.map((r) => r.carrierCode).sort(), mockCarrierCodes.filter((code) => code !== 'swiftship'))
-    assert.deepEqual(body.unavailableCarriers, [{ carrierCode: 'swiftship', reason: 'timeout' }])
+  it('models an outage for one carrier while another is available', async () => {
+    await addRule(carrier.base, { mode: 'unavailable', carrierCode: 'swiftship', endpoint: 'rates' })
+    assert.equal((await post(carrier.base, '/rates', shipment)).status, 503)
+    const healthy = await post(carrier.base, '/rates', { ...shipment, carrierCode: 'custom_carrier' })
+    assert.deepEqual(await healthy.json(), { available: true })
     await clearRules(carrier.base)
   })
 
   it('fails label creation only for the faulted carrier', async () => {
-    const { rates } = await (await post(carrier.base, '/rates', shipment)).json()
-    const swift = rates.find((r) => r.carrierCode === 'swiftship')
-    const parcel = rates.find((r) => r.carrierCode === 'parcelpost')
     await addRule(carrier.base, { mode: 'unavailable', carrierCode: 'swiftship', endpoint: 'labels' })
-    const label = (rate) => post(carrier.base, '/labels', { ...shipment, orderNumber: 'SH-2026-ABCD1234', rateId: rate.rateId })
-    assert.equal((await label(swift)).status, 503)
-    assert.equal((await label(parcel)).status, 201)
+    const label = (carrierCode) => post(carrier.base, '/labels', {
+      ...shipment, orderNumber: 'SH-2026-ABCD1234', rateId: 'RATE-0123456789abcdef',
+      configuredService: { carrierCode, carrierName: carrierCode, serviceName: 'Priority' },
+    })
+    assert.equal((await label('swiftship')).status, 503)
+    assert.equal((await label('parcelpost')).status, 201)
     await clearRules(carrier.base)
   })
 
@@ -280,8 +274,7 @@ describe('fault simulation enabled', () => {
     const response = await post(carrier.base, '/rates', shipment)
     assert.ok(Date.now() - started >= 650)
     assert.equal(response.status, 200)
-    const { rates } = await response.json()
-    assert.deepEqual(rates.map(({ carrierCode }) => carrierCode).sort(), mockCarrierCodes)
+    assert.deepEqual(await response.json(), { available: true })
     await clearRules(carrier.base)
   })
 
@@ -289,7 +282,7 @@ describe('fault simulation enabled', () => {
     await addRule(carrier.base, { mode: 'timeout', delayMs: 3000 })
     const started = Date.now()
     await assert.rejects(
-      fetch(`${carrier.base}/rates`, { method: 'POST', headers: asApi, body: JSON.stringify(shipment), signal: AbortSignal.timeout(500) }),
+      fetch(`${carrier.base}/rates`, { method: 'POST', headers: asApi, body: JSON.stringify(probe(shipment)), signal: AbortSignal.timeout(500) }),
       (error) => error.name === 'TimeoutError',
     )
     assert.ok(Date.now() - started < 2000)

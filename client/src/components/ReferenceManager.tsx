@@ -1,9 +1,10 @@
-import CarrierCapabilitiesFields from './CarrierCapabilitiesFields'
+// import CarrierCapabilitiesFields from './CarrierCapabilitiesFields'
 import { prepareCarrierCapabilities } from '../utils/carrierCapabilities'
 import ErrorMessage from './common/ErrorMessage'
 import { errorMessage } from '../utils/errorHandler'
 import { ReferencePagination } from './ReferencePagination'
 import { useReferencePage } from '../hooks/useReferencePage'
+import CarrierServicesPanel from './CarrierServicesPanel'
 import RateConfigurationDialog from './RateConfigurationDialog'
 import { useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
@@ -348,11 +349,15 @@ function CarriersPanel() {
 
     try {
       const { trackingUrlTemplate, ...details } = input
-      if (editingId) await updateCarrier(editingId, trackingUrlTemplate ? input : details)
-      else await createCarrier(input)
+      if (editingId) {
+        await updateCarrier(editingId, trackingUrlTemplate ? input : details)
+        toast.success('Carrier updated.')
+        resetForm()
+      } else {
+        editCarrier(await createCarrier(input))
+        toast.success('Carrier added.')
+      }
       directory.refresh()
-      toast.success(editingId ? 'Carrier updated.' : 'Carrier added.')
-      resetForm()
     } catch (cause: unknown) {
       setError(errorMessage(cause, 'Unable to save this carrier.', true))
     } finally {
@@ -445,8 +450,8 @@ function CarriersPanel() {
             </span>
           </label>
         </div>
-        <CarrierCapabilitiesFields value={form.shippingCapabilities}
-          onChange={(shippingCapabilities) => setForm((current) => ({ ...current, shippingCapabilities }))} />
+        {/* <CarrierCapabilitiesFields value={form.shippingCapabilities}
+          onChange={(shippingCapabilities) => setForm((current) => ({ ...current, shippingCapabilities }))} /> */}
         {error && <ErrorMessage message={error} />}
         <div className="form-actions">
           {editingId && (
@@ -464,6 +469,7 @@ function CarriersPanel() {
           </button>
         </div>
       </form>
+      {editingId && <CarrierServicesPanel key={editingId} carrierId={editingId} onChange={() => directory.refresh()} />}
 
       <div>
         <h2 className="reference-list-heading">Carriers</h2>
@@ -500,18 +506,16 @@ function CarriersPanel() {
                       <td>{carrier.phone || '—'}</td>
                       <td>{carrier.carrierCode}</td>
                       <td>
-                        {carrier.hasRateIntegration ? (
-                          <div className="reference-actions">
-                            <span>{carrier.serviceName ?? 'Configured'}</span>
-                            <button type="button" className="secondary-button rate-edit-button"
-                              aria-label={`Edit rate configuration for ${carrier.name}`} aria-haspopup="dialog"
-                              onClick={() => setRateCarrier(carrier)}>
-                              <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                                <path d="M12 20h9M15 5l4 4M4 20l4-1 12-12a2.8 2.8 0 0 0-4-4L4 15z" />
-                              </svg>
-                            </button>
-                          </div>
-                        ) : 'Unconfigured'}
+                        <div className="reference-actions">
+                          <span>{carrier.serviceName ?? 'Unconfigured'}</span>
+                          <button type="button" className="secondary-button rate-edit-button"
+                            aria-label={`Edit rate configuration for ${carrier.name}`} aria-haspopup="dialog"
+                            onClick={() => setRateCarrier(carrier)}>
+                            <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                              <path d="M12 20h9M15 5l4 4M4 20l4-1 12-12a2.8 2.8 0 0 0-4-4L4 15z" />
+                            </svg>
+                          </button>
+                        </div>
                       </td>
                       <td>{carrier.trackingUrlTemplate ? 'Configured' : 'Missing'}</td>
                       <td>{carrier.isActive ? 'Active' : 'Deactivated'}</td>

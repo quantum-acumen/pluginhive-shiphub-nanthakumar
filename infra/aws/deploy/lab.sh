@@ -284,9 +284,13 @@ snapshot() (
   mkdir -p "$state/sources"
   archive=$(mktemp "$state/sources/build.XXXXXX")
   trap 'rm -f "$archive"' EXIT
-  # Limit the archive to tracked application build inputs, excluding any environment files.
-  git ls-files -z -- Dockerfile .dockerignore package.json package-lock.json client server tracking-service carrier-mock observability \
+  # Include pending additions and omit pending deletions from the working-tree snapshot.
+  git ls-files -z --cached --others --exclude-standard -- Dockerfile .dockerignore package.json package-lock.json client server tracking-service carrier-mock observability \
     ':!**/.env*' ':!**/secrets/**' ':!**/*.pem' ':!**/*.key' |
+    sort -zu |
+    while IFS= read -r -d '' file; do
+      if [[ -f $file || -L $file ]]; then printf '%s\0' "$file"; fi
+    done |
     tar --null --no-recursion --mtime='@0' --owner=0 --group=0 --numeric-owner -cf "$archive" --files-from=-
   source=$(sha256sum "$archive" | cut -c1-40)
   mv "$archive" "$state/sources/$source.tar"

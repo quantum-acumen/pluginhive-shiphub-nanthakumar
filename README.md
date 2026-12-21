@@ -1,6 +1,6 @@
 # ShipHub Shipping Management
 
-ShipHub is a React/Vite seller and admin portal backed by a versioned Node.js API. Orders and user accounts are stored in MongoDB; seller and carrier reference data is stored in PostgreSQL. Admins and sellers use the same email/password login and receive role-specific JWT access. Sellers can only access assigned orders; admins can manage orders and seller accounts. A mock carrier runs alongside the API in Docker Compose for rate quotes, labels, and signed tracking webhooks.
+ShipHub is a React/Vite seller and admin portal backed by a versioned Node.js API. Orders and user accounts are stored in MongoDB; seller and carrier reference data, services, and editable shipping rates are stored in PostgreSQL. Admins and sellers use the same email/password login and receive role-specific JWT access. Sellers can only access assigned orders; admins can manage orders and seller accounts. A mock carrier runs alongside the API in Docker Compose for availability checks, labels, and signed tracking webhooks.
 
 ## Order-status dashboard and CQRS
 
@@ -128,7 +128,20 @@ Use the Docker Compose setup above, or start the API, frontend, databases, and c
 5. Record fulfilment milestones with **Mark picked up**, **Mark in transit**, and the applicable delivery action, or let the carrier webhook update tracking. Use **Refresh tracking** to reload shipment details. Live order updates appear while connected.
 6. Use **Sign out** to switch roles. Admins can view and manage all orders and seller accounts; sellers only see and fulfil orders assigned to their account.
 
-The mock carrier is started with the stack and is required for rate comparison and label creation. The existing [manual API flow](#seller-authentication-and-shipping) documents how to exercise the same seller and carrier journey with `curl`.
+The Order Service calculates rates from PostgreSQL. The mock carrier starts with the stack and provides availability checks and label generation. The existing [manual API flow](#seller-authentication-and-shipping) documents how to exercise the same seller and carrier journey with `curl`.
+
+## Configure carrier services and shipping rates
+
+1. As an admin, open **Carriers** and add a carrier. The form opens in edit mode after saving.
+2. Under **Carrier services**, add two services with distinct names and codes. Assign the carrier to a seller.
+3. Open **Rate configuration** for the carrier, add a configuration for each service, and set its prices and effective dates.
+4. As the assigned seller, open a pending order and compare rates. Change one service price as the admin, then compare rates again as the seller. The new quote is available immediately. A previous unselected quote ID returns `409 RATE_UNAVAILABLE` after its rate changes. A quote already selected on the order keeps its original amount.
+
+Comparison quotes are cached in Redis for 60 seconds using a key scoped to the seller, order, carrier, service, rate configuration, and revision. Carrier, service, rate, and seller-assignment changes invalidate affected entries. The API still checks the current PostgreSQL catalog before using Redis, and rate selection recalculates from PostgreSQL. Only the selected price is saved on the order. If Redis is unavailable, comparisons continue using PostgreSQL. Compose starts Redis on its private network. For a host-run API, set `REDIS_URL` to an available Redis instance.
+
+The admin JWT endpoints are `GET/POST /api/v1/carriers/:id/services` and `PATCH /api/v1/carriers/:id/services/:serviceId`. Pricing continues to use `/api/v1/carriers/:id/rate-card/configurations`. Choose a service by ID when saving a configuration. The existing revision check, slab pricing, and history remain available.
+
+App startup with migrations enabled and the one-off deployment migration both run the one-time catalog import. It copies existing MongoDB rate configurations and history, then imports the previous simulator defaults with their original pricing coefficients. PostgreSQL commits the import and its migration record together. Pause rate edits in the old application during the import and resume after the upgraded API is live. Later starts use the editable PostgreSQL catalog. Order and shipment price snapshots in MongoDB continue to record the amount agreed at selection.
 
 ## Tests and CI
 
@@ -449,7 +462,7 @@ The image includes the Order API and Tracking Service runtimes, production depen
 
 Iteration 7 splits tracking event processing and document storage from the Order API. The service boundary, versioned messages, private S3 storage, IAM resources, trade-offs, and cross-service failure test are documented in the [Iteration 7 documentation](docs/iteration-7.md). Iteration 6's SQS and Socket.IO background is in [docs/iteration-6-architecture.md](docs/iteration-6-architecture.md). Deploy the queue, roles, and private bucket from `infra/aws/tracking-events.yml`; Docker Compose does not create AWS resources.
 
-Iteration 8's structured logs, Prometheus metrics, Jaeger traces, readiness checks, CloudWatch alarms, first SLO, and Redis rate cache are described in [docs/iteration-8-observability.md](docs/iteration-8-observability.md).
+Iteration 8's original observability design is described in [docs/iteration-8-observability.md](docs/iteration-8-observability.md).
 
 ## Frontend structure and configuration
 

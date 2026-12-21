@@ -3,7 +3,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createApp } from './app.js'
 import { createInternalEventsApp } from './internalEventsApp.js'
-import { connectMongo, disconnectMongo } from './db/mongo.js'
+import { connectMongo, disconnectMongo, loadLegacyCarrierRateCards } from './db/mongo.js'
 import { createPostgresPool, initializePostgres } from './db/postgres.js'
 import { connectWithRetry } from './db/retry.js'
 import { createReferenceRepository } from './repositories/referenceRepository.js'
@@ -13,8 +13,10 @@ import { createUserService } from './services/userService.js'
 import { createAuthService } from './services/authService.js'
 import { createCarrierClient } from './services/carrierClient.js'
 import { createCarrierBaseRateService } from './services/carrierBaseRateService.js'
-import { createCarrierRateCardRepository } from './repositories/carrierRateCardRepository.js'
+import { createCarrierRateCatalogRepository } from './repositories/carrierRateCatalogRepository.js'
+import { migrateCarrierRateCatalog } from './db/migrations/carrierRateCatalog.js'
 import { createRateService } from './services/rateService.js'
+import { createRateCache } from './services/rateCache.js'
 import { createShipmentService } from './services/shipmentService.js'
 import * as orderService from './services/orderService.js'
 import { loadConfig } from './config.js'
@@ -26,7 +28,6 @@ import { startTracing, stopTracing } from '../observability/tracing.js'
 import { startDashboardProjection } from './services/dashboardProjection.js'
 import { createOrderSearchIndex } from './services/orderSearchIndex.js'
 import { startOrderSearchProjection } from './services/orderSearchProjection.js'
-import { createRateCache } from './services/rateCache.js'
 import mongoose from 'mongoose'
 
 export async function startServer() {
@@ -38,6 +39,7 @@ export async function startServer() {
     config.userAdminApiKey,
     config.carrierMockApiKey,
     config.carrierWebhookSecret,
+    config.redisUrl,
   ])
   const pool = createPostgresPool(
     config.databaseUrl,
@@ -74,6 +76,7 @@ export async function startServer() {
         delayMs: config.databaseRetryDelayMs,
       }),
     ])
+    if (config.runStartupMigrations) await migrateCarrierRateCatalog(pool, loadLegacyCarrierRateCards)
     if (config.adminEmail && config.adminPassword) {
       await userService.ensureAdminAccount({
         name: config.adminName,
@@ -87,12 +90,9 @@ export async function startServer() {
     throw error
   }
 
-  const rateCache = await createRateCache({ url: config.redisUrl })
-  const referenceService = createReferenceService(
-    createReferenceRepository(pool),
-    { invalidateRates: () => rateCache.invalidate() },
-  )
-  const baseRates = createCarrierBaseRateService({ referenceService, repository: createCarrierRateCardRepository() })
+  const quoteCache = createRateCache({ url: config.redisUrl })
+  const referenceService = createReferenceService(createReferenceRepository(pool), { quoteCache })
+  const baseRates = createCarrierBaseRateService({ referenceService, quoteCache, repository: createCarrierRateCatalogRepository(pool) })
   const carrierClient = createCarrierClient({
     baseUrl: config.carrierApiUrl,
     apiKey: config.carrierMockApiKey,
@@ -126,8 +126,9 @@ export async function startServer() {
     userService,
     authService,
     baseRates,
+    quoteCache,
     rateService: createRateService({
-      orderService, carrierClient, baseRates, cache: rateCache, listPermittedCarriers: referenceService.listPermittedCarriers,
+      orderService, carrierClient, baseRates, quoteCache, listPermittedCarriers: referenceService.listPermittedCarriers,
     }),
     shipmentService,
     trackingClient,
@@ -167,8 +168,8 @@ export async function startServer() {
     if (internalServer.listening) {
       await new Promise((resolve) => internalServer.close(resolve))
     }
+    quoteCache?.close()
     await Promise.all([pool.end(), disconnectMongo()])
-    await rateCache.close()
     await stopTracing()
     throw error
   }
@@ -195,8 +196,8 @@ export async function startServer() {
         resolve()
       })),
     ])
+    quoteCache?.close()
     await Promise.all([pool.end(), disconnectMongo()])
-    await rateCache.close()
     await stopTracing()
   }
   process.once('SIGINT', shutdown)

@@ -41,7 +41,6 @@ async function runtimeTemplate() {
     delete group.UpdateReplacePolicy
     const statement = template.Resources[title + 'ExecutionRole'].Properties.Policies[0].PolicyDocument.Statement
       .find(({ Action }) => Action === 'ssm:GetParameters')
-    if (name === 'api') statement.Resource = statement.Resource.filter((arn) => !arn['Fn::Sub'].endsWith('/redis-url'))
     if (name === 'migration') statement.Resource.push({
       'Fn::Sub': 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/shiphub-day41/prod/migration/bootstrap-url',
     })
@@ -89,7 +88,6 @@ function labTask(name, source) {
   const task = labNames(source)
   task.family = prefix + '-' + name
   const [container] = task.containerDefinitions
-  if (name === 'api') container.secrets = container.secrets.filter(({ name }) => name !== 'REDIS_URL')
   if (name === 'tracking') {
     container.healthCheck.command = container.healthCheck.command.map((arg) => arg.replace('/health/live', '/health/ready'))
   }

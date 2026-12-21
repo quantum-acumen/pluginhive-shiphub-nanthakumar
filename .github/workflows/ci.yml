@@ -37,10 +37,21 @@ jobs:
           --health-timeout 3s
           --health-retries 10
 
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+
     env:
       DATABASE_URL: postgresql://shiphub:shiphub_ci_only@localhost:5432/shiphub_ci
       TEST_DATABASE_URL: postgresql://shiphub:shiphub_ci_only@localhost:5432/shiphub_ci
       TEST_MONGODB_URI: mongodb://localhost:27017/shiphub_ci_test
+      TEST_REDIS_URL: redis://localhost:6379
       NODE_ENV: test
       LOG_LEVEL: error
       JWT_SECRET: ci-only-jwt-secret-000000000000000000000000
