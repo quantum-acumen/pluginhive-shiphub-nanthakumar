@@ -58,7 +58,7 @@ function render(template, values) {
 }
 
 const bindings = {
-  api: { command: ['node', 'server/index.js'], ports: [4000, 4007], variables: ['PORT', 'INTERNAL_API_PORT'], secretNames: ['ADMIN_PASSWORD', 'CARRIER_MOCK_API_KEY', 'CARRIER_WEBHOOK_SECRET', 'DATABASE_URL', 'INTERNAL_EVENT_SECRET', 'JWT_SECRET', 'MONGODB_URI', 'REDIS_URL', 'USER_ADMIN_API_KEY'] },
+  api: { command: ['node', 'server/index.js'], ports: [4000, 4007], variables: ['PORT', 'INTERNAL_API_PORT'], secretNames: ['ADMIN_PASSWORD', 'CARRIER_MOCK_API_KEY', 'CARRIER_WEBHOOK_SECRET', 'DATABASE_URL', 'INTERNAL_EVENT_SECRET', 'JWT_SECRET', 'MONGODB_URI', 'USER_ADMIN_API_KEY'] },
   tracking: { command: ['node', 'tracking-service/index.js'], ports: [4008], variables: ['TRACKING_SERVICE_PORT'], secretNames: ['INTERNAL_EVENT_SECRET', 'TRACKING_DATABASE_URL'] },
   carrier: { command: ['node', 'server.js'], ports: [4010], variables: ['PORT'], secretNames: ['CARRIER_MOCK_API_KEY', 'CARRIER_WEBHOOK_SECRET'] },
   migration: { command: ['node', 'server/scripts/deploy-migrations.js'], ports: [], variables: [], secretNames: ['DATABASE_URL', 'MONGODB_URI', 'TRACKING_DATABASE_URL'] },
