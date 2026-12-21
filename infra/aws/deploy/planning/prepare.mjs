@@ -23,7 +23,7 @@ const labNames = (data) => JSON.parse(JSON.stringify(data)
     (original) => isolatedMongo ? ':parameter' + isolatedMongo : original))
 
 async function runtimeTemplate() {
-  const source = await readJson(new URL('../cloudformation/iam-and-logs.cfn.json', import.meta.url))
+  const source = await readJson(new URL('../Iam/iam-and-logs.cfn.json', import.meta.url))
   const template = labNames(source)
   template.Description = 'ShipHub lab execution roles, CloudWatch logs and task telemetry permissions.'
   template.Parameters = {

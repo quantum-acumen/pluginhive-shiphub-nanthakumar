@@ -130,7 +130,7 @@ if (mode === 'render') {
   const sha = 'a'.repeat(40)
   renderedTasks(valid, sha)
   renderedTasks({ ...valid, OPENSEARCH_URL: '' }, sha)
-  const iam = await read('../cloudformation/iam-and-logs.cfn.json')
+  const iam = await read('../Iam/iam-and-logs.cfn.json')
   for (const name of tasks) {
     const title = name[0].toUpperCase() + name.slice(1)
     const [container] = templates[name].containerDefinitions
