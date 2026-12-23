@@ -9,7 +9,7 @@ function requireAdmin(request) {
   }
 }
 
-export function createOrderController(service, referenceService, userService, searchIndex) {
+export function createOrderController(service, referenceService, userService, searchIndex, quoteCache) {
   return {
     list: asyncHandler(async (request, response) => {
       response.json(
@@ -121,12 +121,14 @@ export function createOrderController(service, referenceService, userService, se
         }
       }
       const order = await service.assignOrder(request.params.id, sellerId, ...(productId === undefined ? [] : [undefined, productId]))
+      await quoteCache?.invalidate({ orderId: request.params.id })
       logger.info('Admin reassigned order', { actor: request.auth.userId, orderId: request.params.id, sellerId })
       response.json(order)
     }),
     remove: asyncHandler(async (request, response) => {
       requireAdmin(request)
       await service.deleteOrder(request.params.id)
+      await quoteCache?.invalidate({ orderId: request.params.id })
       logger.info('Admin deleted order', { actor: request.auth.userId, orderId: request.params.id })
       response.status(204).end()
     }),

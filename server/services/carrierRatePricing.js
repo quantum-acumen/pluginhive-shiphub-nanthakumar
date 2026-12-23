@@ -120,6 +120,20 @@ export function calculateCarrierBaseRate(configuration, shipment, day) {
     return { reason: 'unsupported_dimensions' }
   }
 
+  if (configuration.legacyVolumetricFactor != null) {
+    const { lengthCm, widthCm, heightCm } = shipment.dimensions
+    const volumetricWeightKg = (lengthCm * widthCm * heightCm) / configuration.volumetricDivisor
+    const chargeableWeightKg = Math.max(shipment.weightKg, volumetricWeightKg)
+    if (chargeableWeightKg > configuration.maximumWeightKg) return { reason: 'unsupported_weight' }
+    const origin = normalizeRateText(shipment.origin)
+    const destination = normalizeRateText(shipment.destination)
+    const multiplier = origin === destination ? configuration.legacySameLocationMultiplier
+      : origin[0] === destination[0] ? configuration.legacySameInitialMultiplier : configuration.legacyOtherRouteMultiplier
+    const amount = (configuration.basePrice + chargeableWeightKg * configuration.pricePerKg +
+      volumetricWeightKg * configuration.legacyVolumetricFactor) * multiplier
+    return { price: Number(amount.toFixed(2)), currency: configuration.currency, chargeableWeightKg, volumetricWeightKg }
+  }
+
   // Keep the exact decimal volume and actual weight until rounding up to the configured increment.
   const [volume, volumeDenominator] = rateDimensionFields.reduce(([numerator, denominator], field) => {
     const [n, d] = decimal(shipment.dimensions[field])

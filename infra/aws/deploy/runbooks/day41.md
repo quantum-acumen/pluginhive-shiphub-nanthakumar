@@ -24,7 +24,7 @@
 | AWS journey and metrics | The verification release captured the live service rollout, full journey and CloudWatch metrics below. The USD 5 budget and estimated rate are documented below. |
 | Original AWS lab teardown | Completed in `ap-southeast-2` on 20 December 2026. The first run began at 10:34:43 UTC. After refreshing the AWS session, `lab.sh destroy` finished its exact-resource checks at 10:52:19 UTC with exit code 0. ECS had zero tasks and services. The events, runtime and foundation stacks were deleted, and the lab SSM namespace was empty. |
 
-The Day 41 lab reuses the Day 40 task definitions and tracking resources. It uses private Fargate networking across two availability zones, one NAT gateway and one encrypted RDS PostgreSQL instance with separate order and tracking databases. The default entry point is the AWS-assigned CloudFront HTTPS hostname with an internal ALB as the VPC origin. Viewer TLS terminates at CloudFront. CloudFront forwards HTTP to the private ALB, and the application health checks use `/health/ready`. The alternative `HOSTING_MODE=alb` serves HTTPS directly from a public ALB with a custom hostname, ACM certificate and Route 53 alias. The lab uses the in-process rate cache and skips optional OpenSearch. API and Tracking Service Compose containers run in production mode with a generated local CA and `sslmode=verify-full` for both PostgreSQL instances. Both databases passed the Compose health checks and rejected a hostname mismatch. The API and worker runtime containers each negotiated TLS 1.3 in production mode. AWS API, worker and migration also require `sslmode=verify-full`. The image downloads the AWS RDS CA bundle during the build and the lab URLs select that bundle with `sslrootcert`. [Day 40 plan](../../../docs/day40.md) · [CloudFront VPC origins](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/private-content-vpc-origins.html) · [RDS PostgreSQL TLS](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/PostgreSQL.Concepts.General.SSL.html)
+The Day 41 lab reuses the Day 40 task definitions and tracking resources. It uses private Fargate networking across two availability zones, one NAT gateway and one encrypted RDS PostgreSQL instance with separate order and tracking databases. The default entry point is the AWS-assigned CloudFront HTTPS hostname with an internal ALB as the VPC origin. Viewer TLS terminates at CloudFront. CloudFront forwards HTTP to the private ALB, and the application health checks use `/health/ready`. The alternative `HOSTING_MODE=alb` serves HTTPS directly from a public ALB with a custom hostname, ACM certificate and Route 53 alias. The lab uses the in-process rate cache and skips optional OpenSearch. API and Tracking Service Compose containers run in production mode with a generated local CA and `sslmode=verify-full` for both PostgreSQL instances. Both databases passed the Compose health checks and rejected a hostname mismatch. The API and worker runtime containers each negotiated TLS 1.3 in production mode. AWS API, worker and migration also require `sslmode=verify-full`. The image downloads the AWS RDS CA bundle during the build and the lab URLs select that bundle with `sslrootcert`. [Day 40 plan](../../../../docs/day40.md) · [CloudFront VPC origins](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/private-content-vpc-origins.html) · [RDS PostgreSQL TLS](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/PostgreSQL.Concepts.General.SSL.html)
 
 ## Review follow-up
 
@@ -112,7 +112,7 @@ You can run `bash infra/aws/deploy/lab.sh bootstrap` after verifying the budget 
 
 Use a dedicated MongoDB `SecureString` with TLS enabled and valid certificate verification. Use a MongoDB deployment reachable over the lab NAT and add the lab's NAT IP to its access list if needed. Remove that access rule when the lab ends. Obtain the budget recipient and application admin email before starting. Use the same region, profile and state directory through teardown. The state directory holds release metadata and task definitions with SSM references. Keep it outside the repository.
 
-1. Run the CI checks from [the CI workflow](../../../.github/workflows/ci.yml) locally, including the isolated PostgreSQL and MongoDB integrations. Check out the tested commit and keep the application image inputs clean. The release builds each missing image from `git archive` with `linux/amd64`. ECR rejects tag overwrites.
+1. Run the CI checks from [the CI workflow](../../../../.github/workflows/ci.yml) locally, including the isolated PostgreSQL and MongoDB integrations. Check out the tested commit and keep the application image inputs clean. The release builds each missing image from `git archive` with `linux/amd64`. ECR rejects tag overwrites.
 
 2. Create and verify the budget before provisioning. The budget applies to account-wide monthly cost.
 
@@ -147,12 +147,12 @@ Use a dedicated MongoDB `SecureString` with TLS enabled and valid certificate ve
    export SHIPHUB_ORIGIN="https://$(aws cloudformation describe-stacks \
      --stack-name shiphup-web-application \
      --query 'Stacks[0].Outputs[?OutputKey==`PublicHostname`].OutputValue | [0]' --output text)"
-   journey="$(node infra/aws/deploy/journey.mjs order)"
+   journey="$(node infra/aws/deploy/verification/journey.mjs order)"
    correlation="$(jq -er .correlationId <<<"$journey")"
    order="$(jq -er .orderId <<<"$journey")"
    time bash infra/aws/deploy/lab.sh event "$correlation" \
      "$(jq -er .carrierCode <<<"$journey")" "$(jq -er .trackingNumber <<<"$journey")"
-   time node infra/aws/deploy/journey.mjs check "$correlation" "$order"
+   time node infra/aws/deploy/verification/journey.mjs check "$correlation" "$order"
    time bash infra/aws/deploy/telemetry.sh logs "$correlation"
    time bash infra/aws/deploy/telemetry.sh metrics
    ```

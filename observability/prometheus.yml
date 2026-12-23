@@ -17,3 +17,7 @@ scrape_configs:
     metrics_path: /metrics
     static_configs:
       - targets: [tracking-service:4008]
+  - job_name: carrier-mock
+    metrics_path: /metrics
+    static_configs:
+      - targets: [carrier-mock:4010]

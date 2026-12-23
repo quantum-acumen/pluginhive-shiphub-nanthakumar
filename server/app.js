@@ -17,7 +17,7 @@ import { createWebhookRouter } from './routes/webhooks.js'
 import { createSellerAuth } from './middleware/sellerAuth.js'
 import { createAdminAuth } from './middleware/adminAuth.js'
 import { createCarrierWebhookAuth } from './middleware/carrierWebhookAuth.js'
-import { renderMetrics, recordHttpError, recordHttpRequest } from '../observability/metrics.js'
+import { loopbackAddresses, renderMetrics, recordHttpError, recordHttpRequest } from '../observability/metrics.js'
 import { randomUUID } from 'node:crypto'
 import { httpTracingMiddleware } from '../observability/tracing.js'
 import { logger } from './logger.js'
@@ -35,6 +35,7 @@ export function createApp({
   authService,
   rateService,
   baseRates,
+  quoteCache,
   shipmentService,
   trackingClient,
   searchIndex,
@@ -96,17 +97,25 @@ export function createApp({
     }),
   )
   app.get('/health/live', (_request, response) => response.json({ status: 'ok', service: 'order-service', check: 'liveness' }))
-  app.get('/health/ready', async (_request, response) => {
+  async function checkReadiness() {
     const checks = await Promise.all(Object.entries(readinessChecks).map(async ([name, check]) => {
       try { await check(); return [name, 'ok'] } catch { return [name, 'unhealthy'] }
     }))
     const dependencies = Object.fromEntries(checks)
     const ready = checks.every(([, state]) => state === 'ok')
+    return { ready, dependencies }
+  }
+  app.get('/health/ready', async (_request, response) => {
+    const { ready, dependencies } = await checkReadiness()
     response.status(ready ? 200 : 503).json({ status: ready ? 'ok' : 'unhealthy', service: 'order-service', check: 'readiness', dependencies })
   })
   app.get('/health', (_request, response) => response.json({ status: 'ok', service: 'order-service', check: 'liveness' }))
-  app.get('/metrics', (_request, response) => {
-    response.type('text/plain; version=0.0.4; charset=utf-8').send(renderMetrics())
+  app.get('/metrics', async (request, response) => {
+    if (process.env.METRICS_LOOPBACK_ONLY === 'true' && !loopbackAddresses.has(request.socket.remoteAddress)) {
+      return response.sendStatus(404)
+    }
+    const readiness = process.env.METRICS_LOOPBACK_ONLY === 'true' ? await checkReadiness() : undefined
+    response.type('text/plain; version=0.0.4; charset=utf-8').send(renderMetrics('order-service', readiness?.ready))
   })
   app.post(
     // Order Step 05A -> Dispatch POST /graphql to the schema and resolver with authentication available in context.
@@ -141,6 +150,7 @@ export function createApp({
       userService,
       authenticate,
       searchIndex,
+      quoteCache,
     }),
   )
   app.use('/api/v1/webhooks', createWebhookRouter(shipmentService, webhookAuth, enqueueCarrierEvent ?? enqueueTrackingEvent))

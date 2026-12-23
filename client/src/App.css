@@ -1130,78 +1130,180 @@ td {
 }
 
 .rate-dialog {
+  --rate-border: #dce2eb;
+  --rate-muted: #52617a;
   box-sizing: border-box;
-  width: min(56rem, calc(100% - 2rem));
+  width: min(48rem, calc(100% - 2rem));
   max-height: calc(100dvh - 2rem);
   padding: 1.25rem;
-  border: 1px solid #d7e0eb;
+  border: 1px solid var(--rate-border);
   border-radius: 1rem;
   color: inherit;
+  background: #fff;
 }
 
 .rate-dialog::backdrop {
   background: rgb(15 23 42 / 55%);
 }
 
-.rate-dialog-header {
+.rate-dialog-header,
+.rate-dialog-toolbar,
+.rate-card-heading,
+.rate-service-actions {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 1rem;
-  margin-bottom: 1rem;
+  flex-wrap: wrap;
+  gap: 0.5rem 1rem;
+}
+
+.rate-dialog-header {
+  padding-bottom: 1.25rem;
+  margin-bottom: 1.25rem;
+  border-bottom: 1px solid var(--rate-border);
+}
+
+.rate-dialog-header h2 {
+  font-size: 1.125rem;
 }
 
 .rate-dialog-header h2,
-.rate-dialog-header h3 {
+.rate-dialog-toolbar h3,
+.rate-card-heading p {
   margin: 0;
 }
 
-.rate-dialog:has(.carrier-rate-form) .carrier-rate-summary {
-  display: none;
+.rate-dialog-header p,
+.rate-dialog-muted {
+  color: var(--rate-muted);
+  font-size: 0.875rem;
 }
 
-.rate-dialog .table-scroll {
+.rate-dialog-header p {
+  margin: 0.25rem 0 0;
+}
+
+.rate-dialog-toolbar h3 {
+  font-size: 1rem;
+}
+
+.rate-service-list {
+  display: grid;
+  gap: 0.75rem;
   margin-top: 1rem;
 }
 
-.carrier-rate-summary {
-  margin-bottom: 1rem;
-  padding: 1rem;
-  background: #f4f7fd;
-  border: 1px solid #d5e0f4;
+.rate-service-card {
+  border: 1px solid var(--rate-border);
   border-radius: 0.75rem;
+  overflow-wrap: anywhere;
 }
 
-.carrier-rate-heading {
-  display: flex;
-  align-items: baseline;
-  flex-wrap: wrap;
-  gap: 0.25rem 0.75rem;
-  margin-bottom: 0.875rem;
-}
-
-.carrier-rate-heading h3 {
-  margin: 0;
-}
-
-.carrier-rate-heading span {
-  font-size: 0.875rem;
-}
-
-.carrier-rate-summary dl {
+.rate-service-header {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr));
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  width: 100%;
   gap: 0.75rem;
-  margin: 0;
+  padding: 0.875rem;
+  border: 0;
+  border-radius: 0.75rem;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
 }
 
-.carrier-rate-summary dt {
+.rate-service-header::before {
+  content: '';
+  width: 0.4rem;
+  height: 0.4rem;
+  border: solid currentColor;
+  border-width: 0 2px 2px 0;
+  transform: rotate(-45deg);
+}
+
+.rate-service-header[aria-expanded="true"]::before {
+  transform: rotate(45deg);
+}
+
+.rate-service-label {
+  display: grid;
+  gap: 0.15rem;
+}
+
+.rate-service-body {
+  display: grid;
+  gap: 0.75rem;
+  padding: 0.875rem;
+  border-top: 1px solid var(--rate-border);
+}
+
+.rate-service-body[hidden] {
+  display: none;
+}
+
+.rate-service-status {
+  padding: 0.125rem 0.5rem;
+  border-radius: 999px;
+  color: var(--rate-muted);
+  background: #f5f7fb;
+  font-size: 0.75rem;
+}
+
+.rate-service-status[data-active="true"] {
+  color: #176b48;
+  background: #f1fbf6;
+}
+
+.rate-card {
+  padding: 0.75rem;
+  border: 1px solid #e8ebf0;
+  border-radius: 0.625rem;
+  background: #f5f7fb;
+}
+
+.rate-card-values {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.75rem;
+  margin: 0.75rem 0 0;
+}
+
+.rate-card-values dt {
+  color: var(--rate-muted);
   font-size: 0.875rem;
 }
 
-.carrier-rate-summary dd {
-  margin: 0.25rem 0 0;
-  font-weight: 600;
+.rate-card-values dd {
+  margin: 0.125rem 0 0;
+  font-weight: 650;
+}
+
+.rate-dialog .carrier-rate-form {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+@media (max-width: 540px) {
+  .rate-dialog {
+    padding: 1rem;
+  }
+
+  .rate-card-values,
+  .rate-dialog .form-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 380px) {
+  .rate-dialog .form-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .rate-fieldset {

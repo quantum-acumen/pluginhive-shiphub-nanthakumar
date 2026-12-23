@@ -3,8 +3,13 @@ import { createServer } from 'node:http'
 import { loadCarrierConfig } from './config.js'
 import { createFaultRegistry, faultLimits } from './faults.js'
 import { configureLogger, logger } from './logger.js'
-import { carrierProfiles, calculateRates, createMockLabel, validateShipment } from './rates.js'
+import { isCarrierCode, createMockLabel, validateShipment } from './rates.js'
 import { deliverWebhook } from './webhooks.js'
+import { SpanKind } from '@opentelemetry/api'
+import { currentTraceFields, injectTrace, startSpan, startTracing, stopTracing } from '../observability/tracing.js'
+import { loopbackAddresses, recordOperationFailure, recordVerifiedDelivery, renderMetrics } from '../observability/metrics.js'
+
+await startTracing('carrier-mock')
 
 const config = loadCarrierConfig()
 configureLogger(config.logLevel, [
@@ -197,6 +202,14 @@ const server = createServer(async (request, response) => {
     })
     return
   }
+  if (request.method === 'GET' && url.pathname === '/metrics') {
+    if (process.env.METRICS_LOOPBACK_ONLY === 'true' && !loopbackAddresses.has(request.socket.remoteAddress)) {
+      return send(response, 404, { error: { code: 'NOT_FOUND' } })
+    }
+    response.writeHead(200, { 'Content-Type': 'text/plain; version=0.0.4; charset=utf-8' })
+    response.end(renderMetrics('carrier-mock', true))
+    return
+  }
   if (request.method === 'GET' && ['/health', '/health/live'].includes(url.pathname)) {
     send(response, 200, { status: 'ok' })
     return
@@ -236,43 +249,13 @@ const server = createServer(async (request, response) => {
     const input = request.method === 'POST' ? await parseJson(request) : undefined
     if (request.method === 'POST' && url.pathname === '/rates') {
       if (await injectFault('rates')) return
-      const available = []
-      const unavailableCarriers = []
-      if (input?.carrierCode !== undefined && !carrierProfiles.some((carrier) => carrier.code === input.carrierCode)) {
-        send(response, 400, { error: { code: 'INVALID_CARRIER', message: 'Carrier code is invalid.' } })
+      if (!isCarrierCode(input?.carrierCode) || input?.availabilityOnly !== true) {
+        send(response, 400, { error: { code: 'INVALID_AVAILABILITY_REQUEST', message: 'A carrier code and availabilityOnly are required.' } })
         return
       }
-      if (input?.availabilityOnly === true && input.carrierCode) {
-        // Configured services have their own weight and route limits. Probe transport availability only.
-        validateShipment(input)
-        const rule = config.faultsEnabled ? faults.match({ endpoint: 'rates', carrierCode: input.carrierCode }) : undefined
-        if (rule?.mode === 'slow') await faults.delay(rule.delayMs, response)
-        if (!response.destroyed) send(response, 200, { available: !rule || rule.mode === 'slow' })
-        return
-      }
-      const requestedRates = calculateRates(input).filter(
-        (rate) => input?.carrierCode === undefined || input.carrierCode === rate.carrierCode,
-      )
-      for (const rate of requestedRates) {
-        // Carrier-specific rules model a partial outage: that carrier simply
-        // does not return a quote (or is slow), the others still answer.
-        const rule = config.faultsEnabled
-          ? faults.match({ endpoint: 'rates', carrierCode: rate.carrierCode })
-          : undefined
-        if (!rule) {
-          available.push(rate)
-        } else if (rule.mode === 'slow') {
-          await faults.delay(rule.delayMs, response)
-          available.push(rate)
-        } else {
-          unavailableCarriers.push({ carrierCode: rate.carrierCode, reason: rule.mode })
-        }
-      }
-      if (response.destroyed) return
-      send(response, 200, {
-        rates: available,
-        ...(unavailableCarriers.length ? { unavailableCarriers } : {}),
-      })
+      validateShipment(input)
+      if (await injectFault('rates', input.carrierCode)) return
+      send(response, 200, { available: true })
       return
     }
     if (request.method === 'POST' && url.pathname === '/labels') {
@@ -285,7 +268,7 @@ const server = createServer(async (request, response) => {
     if (request.method === 'POST' && url.pathname === '/events') {
       if (await injectFault('events')) return
       if (
-        !carrierProfiles.some((carrier) => carrier.code === input?.carrierCode) ||
+        !isCarrierCode(input?.carrierCode) ||
         typeof input?.trackingNumber !== 'string' ||
         !input.trackingNumber.trim() ||
         input.trackingNumber.length > 80 ||
@@ -317,17 +300,27 @@ const server = createServer(async (request, response) => {
       const incomingId = request.headers['x-correlation-id']
       const correlationId = typeof incomingId === 'string' && /^[a-zA-Z0-9._:-]{1,128}$/.test(incomingId)
         ? incomingId : randomUUID()
-      void deliverWebhook(event, {
-        baseUrl: config.webhookUrl,
-        secret: config.webhookSecret,
-        correlationId,
-      }).then((result) => {
-        const context = { service: 'carrier-mock', correlationId, eventId: event.eventId, attempts: result.attempts }
+      void startSpan('carrier.webhook', async (span) => {
+        const result = await deliverWebhook(event, {
+          baseUrl: config.webhookUrl,
+          secret: config.webhookSecret,
+          correlationId,
+          traceHeaders: injectTrace({}),
+        })
+        const fields = { service: 'carrier-mock', correlationId, eventId: event.eventId, attempts: result.attempts, ...currentTraceFields() }
         if (!result.delivered) {
-          logger.error(JSON.stringify({ ...context, outcome: 'webhook_delivery_failed', ...result }))
+          span.setStatus({ code: 2 })
+          recordOperationFailure()
+          logger.error(JSON.stringify({ ...fields, outcome: 'webhook_delivery_failed', ...result }))
         } else {
-          logger.info(JSON.stringify({ ...context, outcome: 'webhook_delivered' }))
+          logger.info(JSON.stringify({ ...fields, outcome: 'webhook_delivered' }))
+          if (event.eventType === 'DELIVERED') {
+            recordVerifiedDelivery(correlationId, fields, (entry) => logger.info(JSON.stringify(entry)))
+          }
         }
+      }, { correlationId }, SpanKind.SERVER).catch((error) => {
+        recordOperationFailure()
+        logger.error('Carrier webhook failed:', error)
       })
       send(response, 202, { accepted: true, eventId: event.eventId })
       return
@@ -356,3 +349,7 @@ server.listen(config.port, config.host, () => {
     )
   }
 })
+
+for (const signal of ['SIGTERM', 'SIGINT']) {
+  process.once(signal, () => server.close(() => void stopTracing()))
+}

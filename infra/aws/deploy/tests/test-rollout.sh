@@ -54,7 +54,7 @@ export PATH="$work/bin:$PATH"
 export IMAGE_SHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 export DEPLOY_SETTINGS='{"AWS_REGION":"us-east-1","AWS_ACCOUNT_ID":"123456789012","ECS_CLUSTER":"fixture","API_SERVICE":"api","CARRIER_SERVICE":"carrier","TRACKING_SERVICE":"tracking","MIGRATION_NETWORK_CONFIGURATION":"{}","APP_REPOSITORY":"fixture-app","CARRIER_REPOSITORY":"fixture-carrier"}'
 here=$(cd "$(dirname "$0")" && pwd)
-run() { bash "$here/deploy.sh" "$here/task-definitions" > "$work/run.log" 2>&1; }
+run() { bash "$here/../deploy.sh" "$here/../task-definitions" > "$work/run.log" 2>&1; }
 run || { cat "$work/run.log"; exit 1; }
 diff -u <(printf '%s\n' migration 'carrier shiphub-carrier:2' 'api shiphub-api:2' 'tracking shiphub-tracking:2') "$work/events"
 

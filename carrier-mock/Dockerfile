@@ -1,15 +1,11 @@
 FROM node:22-alpine
 ENV NODE_ENV=production
 WORKDIR /app
-COPY package.json ./
-COPY config.js ./
-COPY logger.js ./
-COPY server.js ./
-COPY rates.js ./
-COPY rateCards.js ./
-COPY rate-cards.json ./
-COPY faults.js ./
-COPY webhooks.js ./
+COPY package*.json ./
+RUN npm ci --omit=dev
+COPY observability/metrics.js observability/tracing.js ./observability/
+COPY carrier-mock/*.js carrier-mock/package.json ./carrier-mock/
+WORKDIR /app/carrier-mock
 USER node
 EXPOSE 4010
 CMD ["node", "server.js"]

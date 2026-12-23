@@ -6,8 +6,9 @@ import { createDocumentStore } from './s3.js'
 import { createTrackingProcessor } from './processor.js'
 import { createTrackingHttpApp } from './httpApp.js'
 import { createStructuredLogger } from '../observability/logger.js'
+import { SpanKind } from '@opentelemetry/api'
 import { startTracing, stopTracing, extractTrace, startSpan } from '../observability/tracing.js'
-import { setQueueDepth } from '../observability/metrics.js'
+import { recordOperationFailure, setQueueDepth } from '../observability/metrics.js'
 
 const required = (name) => {
   const value = process.env[name]?.trim()
@@ -114,16 +115,19 @@ async function main() {
     if (dlqUrl) queueMetrics.push(refreshQueueDepth('dlq', dlqUrl))
     const processing = (batch.Messages ?? []).map(async (message) => {
       let envelope
+      const attributes = { 'messaging.system': 'aws.sqs', 'messaging.operation': 'process' }
       try {
         envelope = JSON.parse(message.Body ?? '')
+        attributes.correlationId = envelope?.correlationId ?? ''
         const parent = envelope?.traceContext ? extractTrace(envelope.traceContext) : undefined
         if (parent) {
           const { context } = await import('@opentelemetry/api')
-          await context.with(parent, () => startSpan('tracking.process', () => processor.process(envelope), { 'messaging.system': 'aws.sqs', 'messaging.operation': 'process' }))
-        } else await startSpan('tracking.process', () => processor.process(envelope), { 'messaging.system': 'aws.sqs', 'messaging.operation': 'process' })
+          await context.with(parent, () => startSpan('tracking.process', () => processor.process(envelope), attributes, SpanKind.CONSUMER))
+        } else await startSpan('tracking.process', () => processor.process(envelope), attributes, SpanKind.CONSUMER)
         // Tracking Step 08 -> Acknowledge the message after processing succeeds. Unacknowledged work can be delivered again.
         await sqs.send(new DeleteMessageCommand({ QueueUrl: queueUrl, ReceiptHandle: message.ReceiptHandle }))
       } catch (error) {
+        recordOperationFailure()
         logger.error('Tracking message processing failed', {
           outcome: 'message_retry',
           sqsMessageId: message.MessageId ?? null,

@@ -1,5 +1,5 @@
 import { validateTrackingMessage } from './message.js'
-import { observeWebhookDuration } from '../observability/metrics.js'
+import { observeWebhookDuration, recordVerifiedDelivery } from '../observability/metrics.js'
 import { injectTrace } from '../observability/tracing.js'
 
 export function createTrackingProcessor({ database, documentStore, orderServiceInternalUrl, internalSecret, fetchImpl = fetch, logger = console }) {
@@ -61,6 +61,9 @@ export function createTrackingProcessor({ database, documentStore, orderServiceI
       // Tracking Step 07 -> Record completion after the callback or document write succeeds.
       await database.finishEvent(message.eventId)
       if (webhookProcessingSeconds !== undefined) observeWebhookDuration(webhookProcessingSeconds)
+      if (message.type === 'carrier.tracking-received' && message.payload.event.eventType === 'DELIVERED') {
+        recordVerifiedDelivery(message.correlationId, { eventId: message.eventId }, (fields) => logger.info('Delivery processed', fields))
+      }
       logger.info('Tracking event processed', { ...context, outcome: 'processed' })
       return { duplicate: false }
     } catch (error) {

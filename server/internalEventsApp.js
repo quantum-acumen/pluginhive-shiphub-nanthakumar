@@ -1,6 +1,8 @@
 import { timingSafeEqual } from 'node:crypto'
 import express from 'express'
 import { errorHandler } from './middleware/errorHandler.js'
+import { recordVerifiedDelivery } from '../observability/metrics.js'
+import { httpTracingMiddleware } from '../observability/tracing.js'
 import { logger } from './logger.js'
 
 const eventPath = '/internal/events/shipment-status'
@@ -14,6 +16,7 @@ export function createInternalEventsApp({ internalEventSecret, publishShipmentUp
 
   const app = express()
   app.disable('x-powered-by')
+  app.use(httpTracingMiddleware('order-service'))
   app.use(express.json({ limit: '16kb', strict: true }))
   const authorized = (request, response) => {
     const supplied = Buffer.from(request.get('X-ShipHub-Internal-Event') ?? '')
@@ -69,6 +72,9 @@ export function createInternalEventsApp({ internalEventSecret, publishShipmentUp
             eventId: event.eventId,
             occurredAt: event.occurredAt,
           })
+        }
+        if (shipment?.status === 'Delivered' && event.eventType === 'DELIVERED') {
+          recordVerifiedDelivery(correlationId, { eventId: event.eventId }, (fields) => logger.info('Delivery applied', fields))
         }
         logger.info('Carrier tracking event applied', { outcome: 'tracking_applied', eventId: event.eventId, correlationId })
         return response.json(result)

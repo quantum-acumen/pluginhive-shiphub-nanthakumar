@@ -1,92 +1,42 @@
 import mongoose from 'mongoose'
-import { carrierCodes } from '../constants/carrierCodes.js'
 import { HttpError } from '../errors.js'
 import { createCircuitBreaker } from './circuitBreaker.js'
 import { logger } from '../logger.js'
-import { rateCacheKey } from './rateCache.js'
-import { recordCacheResult } from '../../observability/metrics.js'
-import { startSpan } from '../../observability/tracing.js'
 import { sortRates } from './rateMoney.js'
 
 import { validateCustoms, validateDimensions } from './shipmentDetails.js'
 import { carrierRejection, requireAvailableServices } from './carrierCapabilities.js'
 
-export function createRateService({ orderService, carrierClient, cache, listPermittedCarriers, baseRates }) {
-  const breakers = new Map(carrierCodes.map((code) => [code, createCircuitBreaker({
-    threshold: 3,
-    resetAfterMs: 15000,
-    onStateChange: (state) => logger.warn('Carrier rate circuit state changed', { carrierCode: code, outcome: 'circuit_state', state }),
-  })]))
+export function createRateService({ orderService, carrierClient, listPermittedCarriers, baseRates, quoteCache }) {
+  const breakers = new Map()
+
+  function breakerFor(code) {
+    if (!breakers.has(code)) breakers.set(code, createCircuitBreaker({
+      threshold: 3,
+      resetAfterMs: 15000,
+      onStateChange: (state) => logger.warn('Carrier rate circuit state changed', { carrierCode: code, outcome: 'circuit_state', state }),
+    }))
+    return breakers.get(code)
+  }
 
   async function permittedCarriers(sellerId) {
-    // Rate Comparison Step 04 -> Read the seller's active carrier permissions from PostgreSQL.
-    const permitted = await listPermittedCarriers(sellerId)
+    const permitted = (await listPermittedCarriers(sellerId)).filter(({ isActive }) => isActive !== false)
     if (!permitted.length) {
       throw new HttpError(409, 'NO_ACTIVE_CARRIERS', 'No active carriers are assigned to this seller. Contact an administrator to request access.')
     }
-    const carriers = permitted.filter(({ code, isActive }) => isActive !== false && breakers.has(code))
-    if (!carriers.length) {
-      throw new HttpError(409, 'NO_CARRIER_RATE_INTEGRATIONS', 'The carriers assigned to this seller do not have a rate integration configured.')
-    }
-    return carriers
+    return permitted
   }
 
-  async function rateShopping(shipment, sellerId, carriers) {
-    const key = rateCacheKey(shipment, sellerId, carriers)
-    if (cache?.available) {
+  async function checkAvailability(shipment, carrierCode) {
+    await breakerFor(carrierCode).execute(async () => {
       try {
-        // Rate Comparison Step 05 -> Read the seller- and permission-scoped Redis quote. A cache failure falls through to carrier calls.
-        const cached = await startSpan('rate-cache.lookup', async (span) => {
-          const value = await cache.get(key)
-          span.setAttribute('cache.hit', Boolean(value))
-          return value
-        }, { 'cache.system': 'redis' })
-        if (cached) {
-          recordCacheResult('hit')
-          logger.info('Rate shopping cache hit', { outcome: 'rate_cache_hit' })
-          return {
-            rates: cached.rates.filter(({ carrierCode }) => carriers.includes(carrierCode)),
-            unavailableCarriers: [],
-          }
-        }
+        await carrierClient.checkCarrierAvailability(shipment, carrierCode)
       } catch (error) {
-        logger.warn('Rate cache lookup failed; querying carriers', { outcome: 'rate_cache_error', code: error.code ?? error.name })
+        if (!(error.status >= 500 || error.name === 'TimeoutError')) throw error
+        await new Promise((resolve) => setTimeout(resolve, 100))
+        await carrierClient.checkCarrierAvailability(shipment, carrierCode)
       }
-    }
-    recordCacheResult('miss')
-    logger.info('Rate shopping cache miss', { outcome: 'rate_cache_miss' })
-    // Rate Comparison Step 06 -> Query permitted carriers in parallel with circuit breakers, then recheck permissions before returning quotes.
-    const results = await Promise.all(carriers.map(async (carrierCode) => {
-      try {
-        const rate = await breakers.get(carrierCode).execute(async () => {
-          for (let attempt = 0; ; attempt += 1) {
-            try {
-              return await carrierClient.getRateForCarrier(shipment, carrierCode)
-            } catch (error) {
-              if (attempt >= 1 || !(error.status >= 500 || error.name === 'TimeoutError')) throw error
-              await new Promise((resolve) => setTimeout(resolve, 100 * (attempt + 1)))
-            }
-          }
-        })
-        return { carrierCode, rate: rate?.carrierCode === carrierCode ? rate : null }
-      } catch (error) {
-        logger.warn('Carrier rate request failed', { carrierCode, outcome: 'carrier_rate_failure', code: error.code ?? null, status: error.status ?? null, error })
-        return { carrierCode, error }
-      }
-    }))
-    const rates = results.flatMap(({ rate }) => rate ? [rate] : [])
-    const unavailableCarriers = results.filter(({ error }) => error).map(({ carrierCode, error }) => ({
-      carrierCode,
-      reason: error.code === 'CARRIER_CIRCUIT_OPEN' ? 'circuit_open' : 'unavailable',
-    }))
-    if (unavailableCarriers.length) logger.warn('Some carrier rates are unavailable', { outcome: 'partial_carrier_rates', unavailableCarriers })
-    const result = { rates, unavailableCarriers }
-    if (!unavailableCarriers.length && cache?.available) {
-      try { await cache.set(key, result) } catch (error) {
-        logger.warn('Could not populate rate cache', { outcome: 'rate_cache_error', code: error.code ?? error.name })
-      }
-    }
-    return result
+    })
   }
 
   async function getOrderShipment(id, dimensionsInput, sellerId) {
@@ -121,7 +71,7 @@ export function createRateService({ orderService, carrierClient, cache, listPerm
     }
   }
 
-  async function authorizedRates(order, shipment) {
+  async function authorizedRates(order, shipment, comparing = false) {
     // Service Availability Step 01 -> Load assigned active carriers and enforce route, package and product limits.
     const permitted = await permittedCarriers(order.sellerId)
     const rejected = permitted.flatMap((carrier) => {
@@ -129,38 +79,35 @@ export function createRateService({ orderService, carrierClient, cache, listPerm
       return reason ? [{ carrierCode: carrier.code, reason }] : []
     })
     const carriers = permitted.filter(({ code }) => !rejected.some(({ carrierCode }) => carrierCode === code))
-    const allConfigurations = baseRates && carriers.length
-      ? await baseRates.configuredCarriers(carriers.map(({ code }) => code)) : new Map()
-    const configured = new Map()
-    for (const [code, configurations] of allConfigurations) {
-      const matching = configurations.filter(({ shipmentType }) =>
-        (shipmentType ?? 'DOMESTIC') === (shipment.shipmentType ?? 'DOMESTIC'))
-      if (matching.length) configured.set(code, matching)
+    const catalog = carriers.length ? await baseRates.configuredCarriers(carriers.map(({ code }) => code)) : new Map()
+    if (carriers.length && ![...catalog.values()].some((rates) => rates.length)) {
+      throw new HttpError(409, 'NO_CARRIER_RATE_INTEGRATIONS', 'The carriers assigned to this seller do not have a rate integration configured.')
     }
-    const legacy = carriers.filter(({ code }) => !configured.has(code) && shipment.shipmentType !== 'INTERNATIONAL').map(({ code }) => code)
     const carrierRequest = { ...shipment }
     delete carrierRequest.customs
-    const results = await Promise.all([
-      legacy.length ? rateShopping(carrierRequest, order.sellerId, legacy) : { rates: [], unavailableCarriers: [] },
-      ...carriers.filter(({ code }) => configured.has(code)).map(async (carrier) => {
-        let result
-        try {
-          result = baseRates.quote(carrier, configured.get(carrier.code), shipment)
-        } catch (error) {
-          logger.error('Configured rate calculation failed', { carrierCode: carrier.code, error })
-          return { rates: [], unavailableCarriers: [{ carrierCode: carrier.code, reason: 'rate_calculation_failed' }] }
-        }
-        if (!result.rates.length) return result
-        try {
-          await breakers.get(carrier.code).execute(() => carrierClient.checkCarrierAvailability(carrierRequest, carrier.code))
-          return result
-        } catch (error) {
-          return { rates: [], unavailableCarriers: [...result.unavailableCarriers,
-            ...result.rates.map(({ serviceName }) => ({ carrierCode: carrier.code, serviceName,
-              reason: error.code === 'CARRIER_CIRCUIT_OPEN' ? 'circuit_open' : 'unavailable' }))] }
-        }
-      }),
-    ])
+    const cacheScopes = new Map()
+    const day = comparing && quoteCache ? baseRates.quoteDay() : undefined
+    const results = await Promise.all(carriers.map(async (carrier) => {
+      const configurations = (catalog.get(carrier.code) ?? []).filter(({ shipmentType }) =>
+        (shipmentType ?? 'DOMESTIC') === (shipment.shipmentType ?? 'DOMESTIC'))
+      let result
+      try {
+        const scope = day ? quoteCache.forCarrier({ order, carrier, shipment, day, configurations }) : undefined
+        if (scope) cacheScopes.set(carrier.code, scope)
+        result = baseRates.quote(carrier, configurations, shipment, { day, cachedQuotes: await scope?.load() })
+      } catch (error) {
+        logger.error('Configured rate calculation failed', { carrierCode: carrier.code, error })
+        return { rates: [], unavailableCarriers: [{ carrierCode: carrier.code, reason: 'rate_calculation_failed' }] }
+      }
+      if (!result.rates.length) return result
+      try {
+        await checkAvailability(carrierRequest, carrier.code)
+        return result
+      } catch (error) {
+        return { rates: [], unavailableCarriers: [...result.unavailableCarriers,
+          { carrierCode: carrier.code, reason: error.code === 'CARRIER_CIRCUIT_OPEN' ? 'circuit_open' : 'unavailable' }] }
+      }
+    }))
     // Service Availability Step 02 -> Check the current assignment and service policy again before returning quotes.
     const current = new Map((await permittedCarriers(order.sellerId)).map((carrier) => [carrier.code, carrier]))
     const attemptedFailures = results.flatMap((item) => item.unavailableCarriers).filter(({ carrierCode }) => current.has(carrierCode))
@@ -179,7 +126,10 @@ export function createRateService({ orderService, carrierClient, cache, listPerm
       }
       throw new HttpError(503, 'ALL_CARRIERS_UNAVAILABLE', 'All carrier rate services are currently unavailable. Please try again shortly.')
     }
-    if (!rates.length && shipment.shipmentType) requireAvailableServices(unavailableCarriers)
+    if (comparing && !rates.length && shipment.shipmentType) requireAvailableServices(unavailableCarriers)
+    if (cacheScopes.size) {
+      await Promise.all([...cacheScopes].map(([code, scope]) => scope.store(rates.filter(({ carrierCode }) => carrierCode === code))))
+    }
     return { rates: rates.sort(sortRates), unavailableCarriers }
   }
 
@@ -187,7 +137,7 @@ export function createRateService({ orderService, carrierClient, cache, listPerm
     async getRates(orderId, dimensions, sellerId) {
       // Rate Comparison Step 03 -> Validate dimensions and load the Pending order under the request's seller scope.
       const { order, shipment } = await getOrderShipment(orderId, dimensions, sellerId)
-      return authorizedRates(order, shipment)
+      return authorizedRates(order, shipment, true)
     },
     // Rate Selection Step 03 -> Validate the rate identifier and reconstruct the shipment using the persisted order.
     async selectRate(orderId, input, sellerId) {
@@ -211,7 +161,7 @@ export function createRateService({ orderService, carrierClient, cache, listPerm
         throw new HttpError(
           409,
           'RATE_UNAVAILABLE',
-          'The selected carrier rate is no longer available. Request rates again.',
+          'Rate updated, please compare again.',
         )
       }
       return orderService.selectOrderRate(

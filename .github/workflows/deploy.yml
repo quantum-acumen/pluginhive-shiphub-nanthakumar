@@ -48,7 +48,7 @@ jobs:
             echo "Skipping superseded SHA $IMAGE_SHA."
             exit 0
           fi
-          node infra/aws/deploy/plan.mjs render "$RUNNER_TEMP/shiphub-tasks"
+          node infra/aws/deploy/planning/plan.mjs render "$RUNNER_TEMP/shiphub-tasks"
           {
             echo "ready=true"
             echo "region=$(jq -er '.AWS_REGION' <<<"$DEPLOY_SETTINGS")"

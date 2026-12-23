@@ -2,7 +2,7 @@
 set -Eeuo pipefail
 umask 077
 
-usage='Usage: lab.sh bootstrap | preflight | foundation | release | status | probe | event | failure | destroy'
+usage='Usage: lab.sh snapshot | bootstrap | preflight | foundation | release | status | probe | event | failure | destroy'
 action=${1:?$usage}
 cd "$(git rev-parse --show-toplevel)"
 lab=shiphub-day41
@@ -17,6 +17,7 @@ chmod 700 "$state"
 events="$foundation_stack-events"
 runtime="$foundation_stack-runtime"
 services="$foundation_stack-services"
+observability="$foundation_stack-observability"
 bucket="$lab-$account-$AWS_REGION"
 prefix="/$lab/prod"
 hosting_mode=${HOSTING_MODE:-cloudfront}
@@ -80,8 +81,8 @@ ensure_random() {
 }
 
 check() {
-  node "$deploy_dir/plan.mjs" check
-  node "$deploy_dir/prepare.mjs" check
+  node "$deploy_dir/planning/plan.mjs" check
+  node "$deploy_dir/planning/prepare.mjs" check
   BUDGET_EMAIL="${BUDGET_EMAIL:-$(git config user.email)}" bash "$deploy_dir/budget.sh" verify
 }
 
@@ -95,7 +96,7 @@ bootstrap() {
   fi
   (( rc == 1 )) || return "$rc"
   aws cloudformation create-stack --stack-name "$foundation_stack" \
-    --template-body "file://$deploy_dir/foundation.yml" \
+    --template-body "file://$deploy_dir/cloudformation/foundation.yml" \
     --parameters ParameterKey=EnableHosting,ParameterValue=false --tags Key=Project,Value="$lab" >/dev/null
   aws cloudformation wait stack-create-complete --stack-name "$foundation_stack"
   echo "Stack $foundation_stack created in $((SECONDS - started))s with empty ECR repositories and an ECS cluster."
@@ -106,6 +107,10 @@ check_release_inputs() {
   if [[ ! ${ADMIN_EMAIL:-} =~ ^[^[:space:]@]+@[^[:space:]@]+$ ]]; then
     echo 'Set ADMIN_EMAIL to the ShipHub administrator email.' >&2
     rc=1
+  fi
+  if [[ ${IMAGE_SHA:-} =~ ^[a-f0-9]{40}$ && -f "$state/sources/$IMAGE_SHA.tar" ]] &&
+    [[ $(sha256sum "$state/sources/$IMAGE_SHA.tar" | cut -c1-40) == "$IMAGE_SHA" ]]; then
+    return "$rc"
   fi
   if [[ ! ${IMAGE_SHA:-} =~ ^[a-f0-9]{40}$ || $(git rev-parse HEAD) != "$IMAGE_SHA" ]] ||
     [[ -n $(git status --porcelain -- Dockerfile .dockerignore package.json package-lock.json client server tracking-service carrier-mock observability) ]]; then
@@ -159,7 +164,7 @@ preflight() {
     [[ $prefix_list =~ ^pl-[a-f0-9]+$ ]] ||
       { echo 'The AWS-managed CloudFront origin-facing prefix list is unavailable in this region.' >&2; return 1; }
   fi
-  for stack in "$foundation_stack" "$events" "$runtime" "$services"; do check_stack_name "$stack"; done
+  for stack in "$foundation_stack" "$events" "$runtime" "$services" "$observability"; do check_stack_name "$stack"; done
   [[ $(aws ssm get-parameter --name "$MONGO_PARAMETER_NAME" --query Parameter.Type --output text) == SecureString ]] ||
     { echo 'MONGO_PARAMETER_NAME must point to a SecureString in the deployment region.' >&2; return 1; }
   echo 'Day 41 deployment preflight passed.'
@@ -182,7 +187,7 @@ foundation() {
     hosting_parameters=(PublicHostname="$PUBLIC_HOSTNAME" CertificateArn="$ACM_CERTIFICATE_ARN" HostedZoneId="$HOSTED_ZONE_ID")
   fi
   version=$(ensure_random database/admin-password)
-  deploy_stack "$foundation_stack" "$deploy_dir/foundation.yml" --parameter-overrides EnableHosting=true HostingMode="$hosting_mode" \
+  deploy_stack "$foundation_stack" "$deploy_dir/cloudformation/foundation.yml" --parameter-overrides EnableHosting=true HostingMode="$hosting_mode" \
     DatabasePasswordVersion="$version" "${hosting_parameters[@]}"
   outputs "$foundation_stack" > "$state/foundation.json"
   local public_hostname
@@ -217,9 +222,13 @@ foundation() {
 }
 
 deploy_runtime() {
-  node "$deploy_dir/prepare.mjs" runtime "$state/runtime-template.json"
+  node "$deploy_dir/planning/prepare.mjs" runtime "$state/runtime-template.json"
+  local api_role tracking_role
+  api_role=$(out events ApiTaskRoleArn)
+  tracking_role=$(out events TrackingServiceTaskRoleArn)
   deploy_stack "$runtime" "$state/runtime-template.json" --parameter-overrides \
-    AppRepository="$(out foundation AppRepository)" CarrierRepository="$(out foundation CarrierRepository)"
+    AppRepository="$(out foundation AppRepository)" CarrierRepository="$(out foundation CarrierRepository)" \
+    ApiRoleName="${api_role##*/}" TrackingRoleName="${tracking_role##*/}"
   outputs "$runtime" > "$state/runtime.json"
 }
 
@@ -270,6 +279,32 @@ push_image() (
   docker --config "$config" push "$image"
 )
 
+snapshot() (
+  local archive source
+  mkdir -p "$state/sources"
+  archive=$(mktemp "$state/sources/build.XXXXXX")
+  trap 'rm -f "$archive"' EXIT
+  # Include pending additions and omit pending deletions from the working-tree snapshot.
+  git ls-files -z --cached --others --exclude-standard -- Dockerfile .dockerignore package.json package-lock.json client server tracking-service carrier-mock observability \
+    ':!**/.env*' ':!**/secrets/**' ':!**/*.pem' ':!**/*.key' |
+    sort -zu |
+    while IFS= read -r -d '' file; do
+      if [[ -f $file || -L $file ]]; then printf '%s\0' "$file"; fi
+    done |
+    tar --null --no-recursion --mtime='@0' --owner=0 --group=0 --numeric-owner -cf "$archive" --files-from=-
+  source=$(sha256sum "$archive" | cut -c1-40)
+  mv "$archive" "$state/sources/$source.tar"
+  printf '%s\n' "$source"
+)
+
+image_source() {
+  if [[ -f "$state/sources/$IMAGE_SHA.tar" ]]; then
+    cat "$state/sources/$IMAGE_SHA.tar"
+  else
+    git archive "$IMAGE_SHA"
+  fi
+}
+
 publish_images() {
   local registry=$1 name repo image lookup
   for name in App Carrier; do
@@ -278,9 +313,9 @@ publish_images() {
     if ! lookup=$(aws ecr describe-images --repository-name "$repo" --image-ids "imageTag=$IMAGE_SHA" 2>&1); then
       if [[ $lookup != *ImageNotFoundException* ]]; then printf '%s\n' "$lookup" >&2; return 1; fi
       if [[ $name == App ]]; then
-        git archive "$IMAGE_SHA" | docker build --platform linux/amd64 --tag "$image" -
+        image_source | docker build --platform linux/amd64 --tag "$image" -
       else
-        git archive "$IMAGE_SHA:carrier-mock" | docker build --platform linux/amd64 --tag "$image" -
+        image_source | docker build --platform linux/amd64 --file carrier-mock/Dockerfile --tag "$image" -
       fi
       push_image "$registry" "$image"
     fi
@@ -299,7 +334,7 @@ release_directory() {
       { echo 'DAY41_TASK_MONGO_PARAMETER must name an isolated Day 41 SSM parameter.' >&2; return 1; }
     mongo_binding="isolated-${DAY41_TASK_MONGO_PARAMETER##*/}"
   fi
-  printf '%s/releases/%s/%s/%s\n' "$state" "$generation" "$mongo_binding" "$IMAGE_SHA"
+  printf '%s/releases/%s/day42/%s/%s\n' "$state" "$generation" "$mongo_binding" "$IMAGE_SHA"
 }
 
 release() {
@@ -326,8 +361,8 @@ release() {
     echo 'Could not build ECS deployment settings from the foundation, events, and runtime outputs.' >&2
     return 1
   fi
-  DEPLOY_SETTINGS="$deploy_settings" node "$deploy_dir/plan.mjs" render "$dir"
-  node "$deploy_dir/prepare.mjs" tasks "$dir"
+  DEPLOY_SETTINGS="$deploy_settings" node "$deploy_dir/planning/plan.mjs" render "$dir"
+  node "$deploy_dir/planning/prepare.mjs" tasks "$dir"
 
   publish_images "$registry"
   echo "Images finished in $((SECONDS - started))s."
@@ -371,13 +406,15 @@ release() {
   else
     echo "Migration exit code 0 was recorded for this foundation and release at $(cat "$dir/migration.passed")."
   fi
-  deploy_stack "$services" "$deploy_dir/services.yml" --parameter-overrides Cluster="$cluster" \
+  deploy_stack "$services" "$deploy_dir/cloudformation/services.yml" --parameter-overrides Cluster="$cluster" \
     Subnets="$(out foundation PrivateSubnets)" ApiGroup="$(out foundation ApiGroup)" WorkerGroup="$(out foundation WorkerGroup)" \
     CarrierGroup="$(out foundation CarrierGroup)" ApiDiscovery="$(out foundation ApiDiscovery)" \
     WorkerDiscovery="$(out foundation WorkerDiscovery)" CarrierDiscovery="$(out foundation CarrierDiscovery)" \
     ApiTargets="$(out foundation ApiTargets)" ApiTask="$(cat "$dir/api.arn")" \
     WorkerTask="$(cat "$dir/tracking.arn")" CarrierTask="$(cat "$dir/carrier.arn")"
   status
+  node "$deploy_dir/observability/dashboard.mjs" "$state" "$AWS_REGION"
+  deploy_stack "$observability" "$state/dashboard-template.json"
   for name in api tracking carrier; do
     aws ecs describe-services --cluster "$cluster" --services "$lab-$name" --output json |
       jq -e --arg expected "$(cat "$dir/$name.arn")" '.services[0].taskDefinition == $expected' >/dev/null
@@ -425,9 +462,15 @@ status() {
       map({port:.Target.Port,health:.TargetHealth.State})'
   curl -fsS "$origin/health/ready" |
     jq -e 'select(.status == "ok" and .dependencies.postgres == "ok" and .dependencies.mongodb == "ok" and .dependencies.sqs == "ok")'
-  for path in /internal/events/carrier /internal/documents/day41/label; do
-    [[ $(curl -sS -o /dev/null -w '%{http_code}' "$origin$path") == 404 ]]
-    printf 'Public %s returned HTTP 404\n' "$path"
+  for path in /internal/events/carrier /internal/events/shipment-status /internal/documents/day41/label /metrics /METRICS/; do
+    local method=GET response
+    [[ $path != /internal/events/* ]] || method=POST
+    response=$(curl --max-time 15 -sS -X "$method" -o /dev/null -w '%{http_code}' "$origin$path")
+    if [[ $response != 404 ]]; then
+      printf 'Public %s %s returned HTTP %s (expected 404)\n' "$method" "$path" "$response" >&2
+      return 1
+    fi
+    printf 'Public %s %s returned HTTP 404\n' "$method" "$path"
   done
 }
 
@@ -441,12 +484,13 @@ one_off() {
   case "$action" in
     event)
       [[ ${1:-} =~ ^[A-Za-z0-9._:-]{1,128}$ && ${2:-} =~ ^[A-Za-z0-9_-]{1,30}$ && ${3:-} =~ ^[A-Za-z0-9._-]{1,80}$ ]]
+      [[ ${4:-PICKED_UP} =~ ^(PICKED_UP|IN_TRANSIT|OUT_FOR_DELIVERY|DELIVERED)$ ]]
       name=carrier
-      command=$(jq -cn --rawfile js "$deploy_dir/submit-event.mjs" --args \
+      command=$(jq -cn --rawfile js "$deploy_dir/verification/submit-event.mjs" --args \
         '["node","--input-type=module","-e",$js,"--"] + $ARGS.positional' "$@")
       ;;
     probe)
-      command=$(jq -cn --rawfile js "$deploy_dir/probe.mjs" '["node","--input-type=module","-e",$js]')
+      command=$(jq -cn --rawfile js "$deploy_dir/verification/probe.mjs" '["node","--input-type=module","-e",$js]')
       ;;
     failure)
       expected=1
@@ -470,7 +514,7 @@ one_off() {
     jq -er 'select(.failures | length == 0) | .tasks[0].taskArn')
   aws ecs wait tasks-stopped --cluster "$cluster" --tasks "$arn"
   termination=$(aws ecs describe-tasks --cluster "$cluster" --tasks "$arn" --output json |
-    jq -e '.tasks[0] | select(.lastStatus == "STOPPED") | {stopCode,stoppedReason,exitCode:.containers[0].exitCode}')
+    jq -e --arg name "$name" '.tasks[0] | select(.lastStatus == "STOPPED") | {stopCode,stoppedReason,exitCode:(.containers[] | select(.name == $name) | .exitCode)}')
   sed "s/$account/[account-id]/g" <<<"$termination"
   local logs
   for attempt in {1..12}; do
@@ -501,7 +545,7 @@ destroy() {
   local rc=0 cluster task_arn name result count stack snapshot
   local -a tasks=()
   echo "Day 41 teardown started at $(date -u +%FT%TZ) in $AWS_REGION."
-  for stack in "$foundation_stack" "$events" "$runtime" "$services"; do check_stack_name "$stack"; done
+  for stack in "$foundation_stack" "$events" "$runtime" "$services" "$observability"; do check_stack_name "$stack"; done
   require_owned_stack "$foundation_stack" || rc=$?
   (( rc < 2 )) || return "$rc"
   if (( rc == 0 )); then
@@ -511,6 +555,7 @@ destroy() {
       printf '%s\n' "$snapshot" > "$state/cleanup.json"
     fi
   fi
+  delete_stack "$observability"
   delete_stack "$services"
   if (( rc == 0 )) && cluster=$(jq -er '.Cluster' <<<"$snapshot"); then
     if result=$(aws ecs list-tasks --cluster "$cluster" --output json 2>&1); then
@@ -555,8 +600,8 @@ destroy() {
       done
     fi
   fi
-  delete_stack "$events"
   delete_stack "$runtime"
+  delete_stack "$events"
   delete_stack "$foundation_stack"
   result=$(aws ssm describe-parameters --parameter-filters "Key=Path,Option=Recursive,Values=$prefix" --output json)
   while read -r name; do
@@ -596,6 +641,7 @@ assert_gone() {
 }
 
 case "$action" in
+  snapshot) snapshot ;;
   bootstrap) bootstrap ;;
   preflight) preflight ;;
   foundation) foundation ;;

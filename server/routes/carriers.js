@@ -22,6 +22,21 @@ export function createCarriersRouter(service, authenticate = createUserAdminAuth
       const rateCard = await baseRates.defaultCard(request.params.id)
       response.set('Cache-Control', 'no-store').json({ data: rateCard })
     }))
+    const servicesPath = '/:id/services'
+    router.use(servicesPath, rateAdminAuth, (_request, response, next) => {
+      response.set('Cache-Control', 'no-store')
+      next()
+    })
+    router.get(servicesPath, asyncHandler(async (request, response) => {
+      response.json({ data: await baseRates.listServices(request.params.id) })
+    }))
+    router.post(servicesPath, asyncHandler(async (request, response) => {
+      response.status(201).json(await baseRates.saveService(request.params.id, request.body))
+    }))
+    router.patch(servicesPath + '/:serviceId', asyncHandler(async (request, response) => {
+      const { id, serviceId } = request.params
+      response.json(await baseRates.saveService(id, request.body, serviceId))
+    }))
     const path = '/:id/rate-card/configurations'
     router.use(path, rateAdminAuth, (_request, response, next) => {
       response.set('Cache-Control', 'no-store')

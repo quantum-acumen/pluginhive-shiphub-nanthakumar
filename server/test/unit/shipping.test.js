@@ -1,17 +1,18 @@
 import { createHmac } from 'node:crypto'
 import { jest } from '@jest/globals'
-import {
-  calculateRates,
-  createMockLabel,
-} from '../../../carrier-mock/rates.js'
+import { createMockLabel } from '../../../carrier-mock/rates.js'
 import { deliverWebhook } from '../../../carrier-mock/webhooks.js'
-import { carrierCodes } from '../../constants/carrierCodes.js'
+import { carrierCodes, calculateRates, fixtureCatalog } from '../fixtures/carrierCatalog.js'
 import { carrierWebhookAuth } from '../../middleware/carrierWebhookAuth.js'
-import { createRateService } from '../../services/rateService.js'
+import { createRateService as rateService } from '../../services/rateService.js'
 import { createShipmentService } from '../../services/shipmentService.js'
+import profiles from '../../db/migrations/legacy-carrier-rate-cards.json' with { type: 'json' }
+
+const permittedCarrier = (code) => ({ code, name: profiles.find((profile) => profile.code === code)?.name })
+const createRateService = (options) => rateService({ baseRates: fixtureCatalog(), ...options })
 
 const sellerId = 'a7f74b15-b2e1-4d3b-ae28-78ca9724ef7a'
-const listPermittedCarriers = async () => carrierCodes.map((code) => ({ code }))
+const listPermittedCarriers = async () => carrierCodes.map(permittedCarrier)
 const order = {
   sellerId,
   id: '65f1a2b3c4d5e6f7890a1234',
@@ -67,7 +68,7 @@ test('carrier webhook authentication verifies the exact raw body signature', () 
   }
 })
 
-test('mock carrier rates respond to weight and dimensions and remain comparable', () => {
+test('catalog rates respond to weight and dimensions and remain comparable', () => {
   const rates = calculateRates(input)
   const heavier = calculateRates({ ...input, weightKg: 18 })
   expect(rates.map(({ carrierCode }) => carrierCode).sort()).toEqual([...carrierCodes].sort())
@@ -76,15 +77,16 @@ test('mock carrier rates respond to weight and dimensions and remain comparable'
   )
   expect(heavier[0].price).toBeGreaterThan(rates[0].price)
   expect(() => calculateRates({ ...input, dimensions: { ...dimensions, heightCm: 0 } }))
-    .toThrow('Shipment details are invalid.')
+    .toThrow('Check the shipment locations, weight and package dimensions.')
 })
 
-test('mock label references are deterministic and require a current rate', () => {
+test('mock label references are deterministic and require a confirmed service', () => {
   const rate = calculateRates(input)[0]
   const labelInput = {
     ...input,
     orderNumber: 'SH-2026-ABC12345',
     rateId: rate.rateId,
+    configuredService: rate,
   }
   const first = createMockLabel(labelInput)
   const retry = createMockLabel(labelInput)
@@ -94,8 +96,8 @@ test('mock label references are deterministic and require a current rate', () =>
     labelReference: first.labelReference,
     rateId: rate.rateId,
   })
-  expect(() => createMockLabel({ ...labelInput, rateId: 'RATE-ffffffffffffffff' }))
-    .toThrow('The selected carrier rate is no longer available.')
+  expect(() => createMockLabel({ ...labelInput, configuredService: undefined }))
+    .toThrow('A confirmed carrier service and rate ID are required.')
 })
 
 test('carrier rate service selects only a current quote for the seller order', async () => {
@@ -108,8 +110,8 @@ test('carrier rate service selects only a current quote for the seller order', a
     getOrder: jest.fn(async () => order),
     selectOrderRate,
   }
-  const carrierClient = { getRateForCarrier: jest.fn(async (_shipment, code) => code === rate.carrierCode ? rate : null) }
-  const service = createRateService({ orderService, carrierClient, listPermittedCarriers })
+  const carrierClient = { checkCarrierAvailability: jest.fn(async () => {}) }
+  const service = createRateService({ orderService, carrierClient, listPermittedCarriers: async () => [permittedCarrier(rate.carrierCode)] })
 
   await expect(service.getRates(order.id, dimensions, sellerId)).resolves.toEqual({ rates: [rate], unavailableCarriers: [] })
   const selected = await service.selectRate(
@@ -136,40 +138,28 @@ test('carrier rate service selects only a current quote for the seller order', a
   )
 })
 
-test('rate shopping serves repeated complete quotes from cache and falls back when Redis fails', async () => {
-  const rate = calculateRates(input)[0]
-  const values = new Map()
-  const cache = {
-    available: true,
-    get: jest.fn(async (key) => values.get(key) ?? null),
-    set: jest.fn(async (key, value) => values.set(key, value)),
-  }
-  const carrierClient = { getRateForCarrier: jest.fn(async (_shipment, code) => code === rate.carrierCode ? rate : null) }
-  const service = createRateService({
-    orderService: { getOrder: async () => order },
-    carrierClient,
-    cache,
-    listPermittedCarriers: async () => [{ code: rate.carrierCode }],
-  })
-
-  await expect(service.getRates(order.id, dimensions, sellerId)).resolves.toEqual({ rates: [rate], unavailableCarriers: [] })
-  await expect(service.getRates(order.id, dimensions, sellerId)).resolves.toEqual({ rates: [rate], unavailableCarriers: [] })
-  expect(carrierClient.getRateForCarrier).toHaveBeenCalledTimes(1)
-  expect(cache.get).toHaveBeenCalledTimes(2)
-
-  cache.get.mockRejectedValueOnce(new Error('Redis stopped'))
-  values.clear()
-  await expect(service.getRates(order.id, dimensions, sellerId)).resolves.toEqual({ rates: [rate], unavailableCarriers: [] })
-  expect(carrierClient.getRateForCarrier).toHaveBeenCalledTimes(2)
+test('rate shopping reads changed catalog prices and rejects an earlier unselected quote', async () => {
+  const baseRates = fixtureCatalog()
+  const carrierClient = { checkCarrierAvailability: jest.fn(async () => {}) }
+  const service = createRateService({ baseRates, orderService: { getOrder: async () => order }, carrierClient,
+    listPermittedCarriers: async () => [permittedCarrier('parcelpost')] })
+  const { rates: [first] } = await service.getRates(order.id, dimensions, sellerId)
+  const [configuration] = baseRates.records.get('parcelpost')
+  configuration.basePrice += 5
+  configuration.revision += 1
+  const { rates: [updated] } = await service.getRates(order.id, dimensions, sellerId)
+  expect(updated.price).toBeGreaterThan(first.price)
+  expect(updated.rateId).not.toBe(first.rateId)
+  await expect(service.selectRate(order.id, { rateId: first.rateId, dimensions }, sellerId))
+    .rejects.toMatchObject({ code: 'RATE_UNAVAILABLE' })
 })
 
 test('carrier rate service returns partial rates and identifies the unavailable carrier', async () => {
   const rates = calculateRates(input)
   const orderService = { getOrder: jest.fn(async () => order) }
   const carrierClient = {
-    getRateForCarrier: jest.fn(async (_shipment, code) => {
+    checkCarrierAvailability: jest.fn(async (_shipment, code) => {
       if (code === 'parcelpost') throw Object.assign(new Error('down'), { status: 503, code: 'CARRIER_UNAVAILABLE' })
-      return rates.find((rate) => rate.carrierCode === code) ?? null
     }),
   }
   const service = createRateService({ orderService, carrierClient, listPermittedCarriers })
@@ -186,7 +176,7 @@ test('rate service rejects invalid dimensions and stale quotes', async () => {
   }
   const service = createRateService({
     orderService,
-    carrierClient: { getRateForCarrier: async () => null },
+    carrierClient: { checkCarrierAvailability: async () => {} },
     listPermittedCarriers,
   })
 
@@ -242,9 +232,7 @@ test('label generation is idempotent and shipment events enforce transitions', a
     })),
   }
   const carrierClient = {
-    createLabel: jest.fn(async () => ({
-      ...createMockLabel({ ...input, orderNumber: order.orderNumber, rateId: rate.rateId }),
-    })),
+    createLabel: jest.fn(async (input) => createMockLabel(input)),
   }
   const service = createShipmentService({
     orderService,
@@ -331,38 +319,32 @@ test('mock carrier stops retrying permanent webhook errors', async () => {
   expect(wait).not.toHaveBeenCalled()
 })
 
-test('quote cache and selection use the current carrier allowlist for the persisted seller', async () => {
+test('quote calculation and selection use the current carrier allowlist for the persisted seller', async () => {
   const rates = calculateRates(input)
   const quote = rates.find(({ carrierCode }) => carrierCode === 'swiftship')
   let allowed = ['swiftship', 'portal_carrier']
-  const entries = new Map()
-  const getRateForCarrier = jest.fn(async (_shipment, code) => rates.find(({ carrierCode }) => carrierCode === code))
+  const checkCarrierAvailability = jest.fn(async () => {})
   const selectOrderRate = jest.fn()
   const service = createRateService({
     orderService: { getOrder: async () => order, selectOrderRate },
-    carrierClient: { getRateForCarrier },
-    listPermittedCarriers: async (id) => id === sellerId ? allowed.map((code) => ({ code })) : [],
-    cache: {
-      available: true,
-      get: async (key) => entries.get(key),
-      set: async (key, value) => entries.set(key, value),
-    },
+    carrierClient: { checkCarrierAvailability },
+    listPermittedCarriers: async (id) => id === sellerId ? allowed.map(permittedCarrier) : [],
   })
 
   await expect(service.getRates(order.id, dimensions)).resolves.toEqual({ rates: [quote], unavailableCarriers: [] })
-  expect(getRateForCarrier.mock.calls.map(([, code]) => code)).toEqual(['swiftship'])
+  expect(checkCarrierAvailability.mock.calls.map(([, code]) => code)).toEqual(['swiftship'])
   allowed = ['parcelpost']
   await expect(service.selectRate(order.id, { rateId: quote.rateId, dimensions }, sellerId))
     .rejects.toMatchObject({ code: 'RATE_UNAVAILABLE' })
   expect(selectOrderRate).not.toHaveBeenCalled()
-  expect(getRateForCarrier.mock.calls.map(([, code]) => code)).toEqual(['swiftship', 'parcelpost'])
+  expect(checkCarrierAvailability.mock.calls.map(([, code]) => code)).toEqual(['swiftship', 'parcelpost'])
   allowed = ['portal_carrier']
   await expect(service.getRates(order.id, dimensions, sellerId))
     .rejects.toMatchObject({ code: 'NO_CARRIER_RATE_INTEGRATIONS' })
   allowed = []
   await expect(service.getRates(order.id, dimensions, sellerId))
     .rejects.toMatchObject({ code: 'NO_ACTIVE_CARRIERS' })
-  expect(getRateForCarrier).toHaveBeenCalledTimes(2)
+  expect(checkCarrierAvailability).toHaveBeenCalledTimes(2)
 })
 
 test.each([
@@ -381,7 +363,7 @@ test.each([
     },
     carrierClient: { createLabel },
     repository: { findByOrder: async () => null },
-    listPermittedCarriers: async () => [{ code: 'portal_carrier' }],
+    listPermittedCarriers: async () => [{ code: 'portal_carrier', hasRateIntegration: false }],
   })
   await expect(service.createLabel(order.id, sellerId))
     .rejects.toMatchObject({ code: expectedError })

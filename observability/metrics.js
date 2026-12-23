@@ -37,11 +37,31 @@ export function recordOrderCreated() {
   increment(counters, 'shiphub_order_creations_total')
 }
 
+export const loopbackAddresses = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1'])
+
+export function recordLabelCreated() {
+  increment(counters, 'shiphub_labels_total')
+}
+
+export function recordOperationFailure() {
+  increment(counters, 'shiphub_operation_failures_total')
+}
+
+export function recordVerifiedDelivery(correlationId, fields, writeLog) {
+  if (!/^day42-[a-f0-9-]{36}$/.test(correlationId ?? '')) return
+  const metric = 'shiphub_verification_completed_at_milliseconds'
+  const previous = gauges.get(metric)?.get('[]')?.value ?? 0
+  const observedAt = Math.max(Date.now(), previous + 1)
+  gauges.set(metric, new Map([['[]', { labels: {}, value: observedAt }]]))
+  writeLog({ ...fields, correlationId, observedAt, outcome: 'verification_delivery' })
+}
+
 export function recordTrackingEventAccepted() {
   increment(counters, 'shiphub_tracking_events_accepted_total')
 }
 
 export function recordHttpError(service, method, status) {
+  if (status >= 500) recordOperationFailure()
   increment(counters, 'shiphub_http_errors_total', { service, method, status: String(status) })
 }
 
@@ -73,11 +93,19 @@ export function setQueueDepth(queue, visible, inFlight = 0) {
   values.set(labelKey({ queue, state: 'in_flight' }), { labels: { queue, state: 'in_flight' }, value: inFlight })
 }
 
+function recordCounterBaselines(service) {
+  const names = ['shiphub_operation_failures_total']
+  if (service === 'order-service') names.push('shiphub_order_creations_total', 'shiphub_labels_total')
+  for (const name of names) {
+    if (!counters.has(name)) increment(counters, name, {}, 0)
+  }
+}
+
 function escapeHelp(value) {
   return value.replaceAll('\\', '\\\\').replaceAll('\n', '\\n')
 }
 
-export function renderMetrics() {
+export function renderMetrics(service, ready) {
   const projectionLag = oldestProjectionEvent === null ? 0 : Math.max(0, (Date.now() - oldestProjectionEvent) / 1000)
   const searchLag = oldestSearchEvent === null ? 0 : Math.max(0, (Date.now() - oldestSearchEvent) / 1000)
   const lines = [
@@ -88,7 +116,13 @@ export function renderMetrics() {
     '# TYPE shiphub_search_index_lag_seconds gauge',
     `shiphub_search_index_lag_seconds ${searchLag}`,
   ]
+  if (typeof ready === 'boolean') {
+    lines.push('# TYPE shiphub_ready_tasks gauge', `shiphub_ready_tasks ${Number(ready)}`)
+  }
+  if (service) recordCounterBaselines(service)
   const counterHelp = {
+    shiphub_labels_total: 'Labels successfully created.',
+    shiphub_operation_failures_total: 'Server errors or failed asynchronous delivery operations.',
     shiphub_order_creations_total: 'Orders successfully created.',
     shiphub_tracking_events_accepted_total: 'Carrier tracking events accepted into SQS.',
     shiphub_http_errors_total: 'HTTP requests that completed with an error status.',
@@ -101,7 +135,7 @@ export function renderMetrics() {
     for (const { labels, value } of series.values()) lines.push(`${name}${labelsText(labels)} ${value}`)
   }
   for (const [name, series] of gauges) {
-    lines.push(`# HELP ${name} Current queue message counts by queue state.`, `# TYPE ${name} gauge`)
+    lines.push(`# HELP ${name} ${name === 'shiphub_sqs_queue_messages' ? 'Current queue message counts by queue state.' : 'Timestamp of the last verification delivery in milliseconds.'}`, `# TYPE ${name} gauge`)
     for (const { labels, value } of series.values()) lines.push(`${name}${labelsText(labels)} ${value}`)
   }
   for (const [name, series] of histograms) {

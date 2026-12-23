@@ -386,7 +386,7 @@ Resources:
       Priority: 1
       Conditions:
         - Field: path-pattern
-          Values: [/internal, '/internal/*']
+          Values: [/internal, '/internal/*', /metrics, '/metrics/*']
       Actions:
         - Type: fixed-response
           FixedResponseConfig: {StatusCode: '404', ContentType: text/plain}

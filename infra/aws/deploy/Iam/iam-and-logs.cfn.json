@@ -116,9 +116,6 @@
                       "Fn::Sub": "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/shiphub/prod/api/user-admin-api-key"
                     },
                     {
-                      "Fn::Sub": "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/shiphub/prod/api/redis-url"
-                    },
-                    {
                       "Fn::Sub": "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/shiphub/prod/shared/carrier-mock-api-key"
                     },
                     {

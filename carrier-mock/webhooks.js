@@ -8,6 +8,7 @@ export async function deliverWebhook(event, {
   baseUrl,
   secret,
   correlationId,
+  traceHeaders = {},
   fetchImpl = fetch,
   wait = defaultDelay,
   maximumAttempts = 5,
@@ -21,6 +22,7 @@ export async function deliverWebhook(event, {
       const response = await fetchImpl(url, {
         method: 'POST',
         headers: {
+          ...traceHeaders,
           'Content-Type': 'application/json',
           'X-Carrier-Signature': signature,
           ...(correlationId ? { 'X-Correlation-ID': correlationId } : {}),
