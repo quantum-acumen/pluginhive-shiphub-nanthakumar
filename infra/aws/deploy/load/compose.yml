@@ -1,0 +1,63 @@
+# Use with the root docker-compose.yml in a separate Compose project.
+x-local-aws: &local-aws
+  AWS_REGION: us-east-1
+  AWS_ACCESS_KEY_ID: test
+  AWS_SECRET_ACCESS_KEY: test
+  AWS_SESSION_TOKEN: ""
+  AWS_EC2_METADATA_DISABLED: "true"
+  AWS_ENDPOINT_URL_SQS: https://localhost.localstack.cloud:4566
+  TRACKING_QUEUE_URL: https://localhost.localstack.cloud:4566/queue/us-east-1/000000000000/shiphub-day43-events
+  TRACKING_DLQ_URL: https://localhost.localstack.cloud:4566/queue/us-east-1/000000000000/shiphub-day43-dlq
+
+services:
+  api:
+    ports: !override ["127.0.0.1:4400:4000"]
+    environment:
+      <<: *local-aws
+      PORT: 4000
+      CLIENT_ORIGIN: http://127.0.0.1:4400
+      RUN_STARTUP_MIGRATIONS: "true"
+    depends_on:
+      localstack:
+        condition: service_healthy
+  tracking-service:
+    ports: !override ["127.0.0.1:4408:4008"]
+    environment:
+      <<: *local-aws
+      TRACKING_DOCUMENTS_BUCKET: shiphub-day43-documents
+      S3_ENDPOINT: http://localhost.localstack.cloud:4566
+      S3_FORCE_PATH_STYLE: "true"
+      RUN_STARTUP_MIGRATIONS: "true"
+    depends_on:
+      localstack:
+        condition: service_healthy
+  tracking-postgres:
+    ports: !reset []
+  carrier-mock:
+    ports: !reset []
+    environment:
+      SHIPHUB_WEBHOOK_URL: http://api:4000/api/v1/webhooks/carriers
+  jaeger:
+    ports: !override ["127.0.0.1:4468:16686"]
+  localstack:
+    image: localstack/localstack:3.8
+    environment:
+      SERVICES: sqs,s3
+      SQS_ENDPOINT_STRATEGY: path
+    volumes:
+      - ./infra/aws/deploy/load/init-localstack.sh:/etc/localstack/init/ready.d/shiphub.sh:ro
+    networks:
+      default:
+        aliases: [localhost.localstack.cloud]
+    healthcheck:
+      test: [CMD-SHELL, 'awslocal sqs get-queue-url --queue-name shiphub-day43-events >/dev/null && awslocal s3api head-bucket --bucket shiphub-day43-documents >/dev/null']
+      interval: 5s
+      timeout: 5s
+      retries: 12
+  runner:
+    profiles: [day43]
+    build: ./infra/aws/deploy/load
+    environment:
+      SHIPHUB_LOAD_ORIGIN: http://api:4000
+      USER_ADMIN_API_KEY: ${USER_ADMIN_API_KEY:?Set USER_ADMIN_API_KEY in .env}
+      CARRIER_WEBHOOK_SECRET: ${CARRIER_WEBHOOK_SECRET:?Set CARRIER_WEBHOOK_SECRET in .env}

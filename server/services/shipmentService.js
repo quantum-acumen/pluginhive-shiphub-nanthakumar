@@ -358,11 +358,6 @@ export function createShipmentService({
       ) {
         throw new HttpError(400, 'INVALID_CARRIER_EVENT', 'occurredAt must be a valid timestamp.')
       }
-      const shipment = await repository.findByTrackingNumber(input.trackingNumber)
-      if (!shipment || shipment.carrierCode !== carrierCode) {
-        throw notFound('Shipment')
-      }
-
       const nextStatus = eventStatuses[input.eventType]
       const allowedStatuses = Object.entries(transitions)
         .filter(([, nextStatuses]) => nextStatuses.includes(nextStatus))
@@ -376,26 +371,14 @@ export function createShipmentService({
           ? { message: input.message.slice(0, 240) }
           : {}),
       }
-      const result = await repository.applyEvent(shipment._id ?? shipment.id, allowedStatuses, event)
-      if (!result) {
-        const current = await repository.findByTrackingNumber(input.trackingNumber)
-        if (current?.events.some((item) => item.eventId === input.eventId)) {
-          const updated = toResponse(current)
-          const orderStatus = orderStatusForShipment(current.status)
-          if (orderStatus) {
-            await orderService.updateOrderStatus(
-              String(current.orderId),
-              { status: orderStatus },
-              undefined,
-              current.sellerId,
-            )
-          }
-          return { shipment: updated, duplicate: true }
-        }
+      if (typeof carrierCode !== 'string') throw notFound('Shipment')
+      const result = await repository.applyCarrierEvent(input.trackingNumber, carrierCode, allowedStatuses, event)
+      if (!result) throw notFound('Shipment')
+      if (result.rejected) {
         throw new HttpError(
           409,
           'INVALID_SHIPMENT_TRANSITION',
-          `Shipment cannot transition from ${shipment.status} to ${nextStatus}.`,
+          `Shipment cannot transition from ${result.shipment.status} to ${nextStatus}.`,
         )
       }
 

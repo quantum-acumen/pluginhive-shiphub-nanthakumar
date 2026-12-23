@@ -1,6 +1,31 @@
 import { Shipment } from '../models/Shipment.js'
 import { dashboardEvent, withDashboardEvent } from '../db/dashboardEvents.js'
 
+async function applyShipmentEvent(shipmentFilter, allowedStatuses, event) {
+  // Tracking Step 06.1 -> Guard the MongoDB transition against duplicate event IDs and older milestones.
+  const newerStatusEvent = { occurredAt: { $gt: event.occurredAt }, eventType: { $ne: 'MANIFESTED' } }
+  const shipment = await Shipment.findOneAndUpdate(
+    {
+      ...shipmentFilter,
+      status: { $in: allowedStatuses },
+      'events.eventId': { $ne: event.eventId },
+      events: { $not: { $elemMatch: newerStatusEvent } },
+    },
+    withDashboardEvent('ShipmentStatusChanged', {
+      $set: { status: event.status },
+      $push: { events: event },
+    }),
+    { new: true, runValidators: true },
+  ).lean()
+  if (shipment) return { shipment, duplicate: false }
+
+  const existing = await Shipment.findOne(shipmentFilter).lean()
+  if (!existing) return null
+  const duplicate = existing.events.some((item) => item.eventId === event.eventId ||
+    (item.eventType !== 'MANIFESTED' && item.occurredAt > event.occurredAt))
+  return duplicate ? { shipment: existing, duplicate } : { shipment: existing, rejected: true }
+}
+
 export const shipmentRepository = {
   findByOrder: (orderId) => Shipment.findOne({ orderId }).lean(),
   findByTrackingNumber: (trackingNumber) =>
@@ -43,28 +68,9 @@ export const shipmentRepository = {
       { new: true, runValidators: true },
     ).lean(),
   applyEvent: async (id, allowedStatuses, event) => {
-    // Tracking Step 06.1 -> Guard the MongoDB transition against duplicate event IDs and older milestones.
-    const newerStatusEvent = { occurredAt: { $gt: event.occurredAt }, eventType: { $ne: 'MANIFESTED' } }
-    const shipment = await Shipment.findOneAndUpdate(
-      {
-        _id: id,
-        status: { $in: allowedStatuses },
-        'events.eventId': { $ne: event.eventId },
-        events: { $not: { $elemMatch: newerStatusEvent } },
-      },
-      withDashboardEvent('ShipmentStatusChanged', {
-        $set: { status: event.status },
-        $push: { events: event },
-      }),
-      { new: true, runValidators: true },
-    ).lean()
-    if (shipment) return { shipment, duplicate: false }
-
-    const existing = await Shipment.findById(id).lean()
-    if (existing?.events.some((item) => item.eventId === event.eventId ||
-      (item.eventType !== 'MANIFESTED' && item.occurredAt > event.occurredAt))) {
-      return { shipment: existing, duplicate: true }
-    }
-    return null
+    const result = await applyShipmentEvent({ _id: id }, allowedStatuses, event)
+    return result?.rejected ? null : result
   },
+  applyCarrierEvent: (trackingNumber, carrierCode, allowedStatuses, event) =>
+    applyShipmentEvent({ trackingNumber, carrierCode }, allowedStatuses, event),
 }

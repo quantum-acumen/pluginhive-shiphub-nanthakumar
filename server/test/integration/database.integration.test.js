@@ -697,8 +697,10 @@ integration('database integration boundaries (dedicated test databases only)', (
     await expect(orderService.cancelOrder(String(order._id), { role: 'admin', userId: 'admin-test' }))
       .rejects.toMatchObject({ code: 'CARRIER_VOID_UNSUPPORTED' })
     const event = { eventId: randomUUID(), eventType: 'PICKED_UP', status: 'PickedUp', occurredAt: new Date() }
-    const first = await shipmentRepository.applyEvent(shipment._id, ['LabelCreated'], event)
-    const duplicate = await shipmentRepository.applyEvent(shipment._id, ['LabelCreated'], event)
+    await expect(shipmentRepository.applyCarrierEvent(shipment.trackingNumber, 'parcelpost', ['LabelCreated'], event))
+      .resolves.toBeNull()
+    const first = await shipmentRepository.applyCarrierEvent(shipment.trackingNumber, shipment.carrierCode, ['LabelCreated'], event)
+    const duplicate = await shipmentRepository.applyCarrierEvent(shipment.trackingNumber, shipment.carrierCode, ['LabelCreated'], event)
     const invalidTransition = await shipmentRepository.applyEvent(shipment._id, ['LabelCreated'], { ...event, eventId: randomUUID(), status: 'Delivered' })
 
     expect(first).toMatchObject({ duplicate: false, shipment: { status: 'PickedUp' } })
