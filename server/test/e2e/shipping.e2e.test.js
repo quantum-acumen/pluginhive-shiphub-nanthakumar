@@ -111,6 +111,11 @@ function createMemoryRepositories() {
       shipment.updatedAt = new Date()
       return { shipment, duplicate: false }
     },
+    async applyCarrierEvent(trackingNumber, carrierCode, allowed, event) {
+      const shipment = await this.findByTrackingNumber(trackingNumber)
+      if (!shipment || shipment.carrierCode !== carrierCode) return null
+      return (await this.applyEvent(shipment._id, allowed, event)) ?? { shipment, rejected: true }
+    },
   }
   return { data, orderRepository, shipmentRepository }
 }

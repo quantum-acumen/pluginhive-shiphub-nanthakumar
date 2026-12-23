@@ -219,6 +219,10 @@ test('label generation is idempotent and shipment events enforce transitions', a
       savedShipment.events.push(event)
       return { shipment: savedShipment, duplicate: false }
     },
+    async applyCarrierEvent(trackingNumber, carrierCode, allowed, event) {
+      if (savedShipment?.trackingNumber !== trackingNumber || savedShipment.carrierCode !== carrierCode) return null
+      return (await this.applyEvent(savedShipment._id, allowed, event)) ?? { shipment: savedShipment, rejected: true }
+    },
   }
   const ratedOrder = { ...order, selectedRate: { ...rate, dimensions } }
   const orderService = {
