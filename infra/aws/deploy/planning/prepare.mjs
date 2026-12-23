@@ -65,7 +65,9 @@ async function runtimeTemplate() {
         PolicyDocument: {
           Version: '2012-10-17',
           Statement: [
-            { Effect: 'Allow', Action: 'xray:PutTraceSegments', Resource: '*' },
+            {
+              Effect: 'Allow', Action: ['xray:PutTraceSegments', 'xray:PutTelemetryRecords'], Resource: '*',
+            },
             {
               Effect: 'Allow', Action: ['logs:CreateLogStream', 'logs:PutLogEvents'],
               Resource: { 'Fn::GetAtt': [title + 'EmfLogGroup', 'Arn'] },
