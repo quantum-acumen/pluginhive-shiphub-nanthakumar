@@ -6,11 +6,17 @@ groups:
         for: 1m
         annotations:
           summary: '{{ $labels.job }} metrics endpoint is unreachable'
-          description: 'Prometheus could not scrape {{ $labels.instance }} for at least one minute.'
+          description: |-
+            docs/RUNBOOK.md#local-prometheus-service-down. First command:
+            docker compose ps
+            Prometheus could not scrape {{ $labels.instance }} for at least one minute.
 
       - alert: ShipHubTrackingQueueBacklog
         expr: max by (queue) (shiphub_sqs_queue_messages{queue="main",state="visible"}) >= 100
         for: 5m
         annotations:
           summary: 'ShipHub tracking queue is backed up'
-          description: 'The main queue has had at least 100 visible messages for five minutes.'
+          description: |-
+            docs/RUNBOOK.md#local-prometheus-tracking-queue-backlog. First command:
+            docker compose logs --tail 50 tracking-service
+            The main queue has had at least 100 visible messages for five minutes.

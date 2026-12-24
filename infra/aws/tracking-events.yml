@@ -20,7 +20,44 @@ Parameters:
     Type: String
     Description: Globally unique name for the private label and manifest bucket.
 
+  AlarmEmail:
+    Type: String
+    Default: ''
+    Description: Approved email address for alarm and recovery notifications. The recipient must confirm the subscription.
+
+Conditions:
+  HasAlarmEmail: !Not [!Equals [!Ref AlarmEmail, '']]
+
 Resources:
+
+  AlarmTopic:
+    Type: AWS::SNS::Topic
+
+  AlarmTopicPolicy:
+    Type: AWS::SNS::TopicPolicy
+    Properties:
+      Topics: [!Ref AlarmTopic]
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: cloudwatch.amazonaws.com
+            Action: sns:Publish
+            Resource: !Ref AlarmTopic
+            Condition:
+              StringEquals:
+                'aws:SourceAccount': !Ref AWS::AccountId
+              ArnLike:
+                'aws:SourceArn': !Sub 'arn:${AWS::Partition}:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:*'
+
+  AlarmEmailSubscription:
+    Type: AWS::SNS::Subscription
+    Condition: HasAlarmEmail
+    Properties:
+      Protocol: email
+      TopicArn: !Ref AlarmTopic
+      Endpoint: !Ref AlarmEmail
 
   # Dead-letter queue for failed tracking events
   TrackingDeadLetterQueue:
@@ -123,8 +160,14 @@ Resources:
 
   TrackingQueueDepthAlarm:
     Type: AWS::CloudWatch::Alarm
+    DependsOn: AlarmTopicPolicy
     Properties:
-      AlarmDescription: Tracking events visible in the source queue are above 100 for five minutes.
+      AlarmDescription: |-
+        docs/RUNBOOK.md#tracking-queue-backlog. First command:
+        aws sqs get-queue-attributes --queue-url "$TRACKING_QUEUE_URL" --attribute-names ApproximateNumberOfMessages
+        At least 100 tracking events were visible in each of five one-minute periods.
+      AlarmActions: [!Ref AlarmTopic]
+      OKActions: [!Ref AlarmTopic]
       Namespace: AWS/SQS
       MetricName: ApproximateNumberOfMessagesVisible
       Dimensions:
@@ -141,8 +184,14 @@ Resources:
   # CloudWatch -> Alert when failed tracking messages remain visible in the dead-letter queue.
   TrackingDeadLetterQueueAlarm:
     Type: AWS::CloudWatch::Alarm
+    DependsOn: AlarmTopicPolicy
     Properties:
-      AlarmDescription: One or more messages are waiting in the tracking dead-letter queue.
+      AlarmDescription: |-
+        docs/RUNBOOK.md#tracking-dead-letter-queue. First command:
+        aws sqs get-queue-attributes --queue-url "$TRACKING_DLQ_URL" --attribute-names ApproximateNumberOfMessages
+        One or more messages are visible in the tracking dead-letter queue.
+      AlarmActions: [!Ref AlarmTopic]
+      OKActions: [!Ref AlarmTopic]
       Namespace: AWS/SQS
       MetricName: ApproximateNumberOfMessagesVisible
       Dimensions:
@@ -157,6 +206,8 @@ Resources:
       TreatMissingData: notBreaching
 
 Outputs:
+  AlarmTopicArn:
+    Value: !Ref AlarmTopic
   QueueAlarmArn:
     Value: !GetAtt TrackingQueueDepthAlarm.Arn
   DlqAlarmArn:

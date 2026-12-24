@@ -9,6 +9,9 @@ const target = foundation.ApiTargets.split(':').at(-1)
 const cluster = foundation.Cluster.split('/').at(-1)
 const services = { api: 'order-service', tracking: 'tracking-service', carrier: 'carrier-mock' }
 const namespace = 'ShipHub/Day42'
+const alarmArns = [events.QueueAlarmArn, events.DlqAlarmArn]
+// Older lab state can still render the dashboard before the events stack is updated.
+if (events.AlarmTopicArn) alarmArns.push('${ApiNoHealthyTasks.Arn}')
 
 function graph(title, metrics, x, y, width = 8, type = 'timeSeries') {
   return { type: 'metric', x, y, width, height: 6, properties: { title, region, metrics, period: 60, view: type, stat: 'Average' } }
@@ -59,7 +62,7 @@ widgets.push(
     queue('NumberOfMessagesDeleted', events.TrackingQueueUrl, 'Deleted', 'Sum'),
   ], 8, 12),
   { type: 'alarm', x: 16, y: 12, width: 8, height: 6,
-    properties: { title: 'Tracking alarms', alarms: [events.QueueAlarmArn, events.DlqAlarmArn] } },
+    properties: { title: 'ShipHub alarms', alarms: alarmArns } },
   { type: 'log', x: 0, y: 18, width: 24, height: 6, properties: {
     region, title: 'Recent errors', view: 'table',
     query: Object.keys(services).flatMap((task) => [task, task + '-collector'])
@@ -72,7 +75,38 @@ widgets.push(
 
 const template = { AWSTemplateFormatVersion: '2010-09-09', Resources: {
   Dashboard: { Type: 'AWS::CloudWatch::Dashboard', Properties: {
-    DashboardName: 'ShipHub-Day42-' + region, DashboardBody: JSON.stringify({ widgets }),
+    DashboardName: 'ShipHub-Day42-' + region,
+    DashboardBody: events.AlarmTopicArn ? { 'Fn::Sub': JSON.stringify({ widgets }) } : JSON.stringify({ widgets }),
   } },
 } }
+if (events.AlarmTopicArn) {
+  template.Resources.ApiNoHealthyTasks = {
+    Type: 'AWS::CloudWatch::Alarm',
+    Properties: {
+      AlarmDescription: 'docs/RUNBOOK.md#api-has-no-healthy-tasks. First command:\n' +
+        'bash infra/aws/deploy/lab.sh status\nThe API has zero healthy ALB targets in three of five minutes. Missing samples count as zero.',
+      Metrics: [
+        {
+          Id: 'healthy', ReturnData: false,
+          MetricStat: {
+            Metric: {
+              Namespace: 'AWS/ApplicationELB', MetricName: 'HealthyHostCount',
+              Dimensions: [{ Name: 'LoadBalancer', Value: alb }, { Name: 'TargetGroup', Value: target }],
+            },
+            Period: 60, Stat: 'Maximum',
+          },
+        },
+        { Id: 'healthy_or_zero', Expression: 'FILL(healthy, 0)', ReturnData: true },
+      ],
+      EvaluationPeriods: 5,
+      DatapointsToAlarm: 3,
+      Threshold: 1,
+      ComparisonOperator: 'LessThanThreshold',
+      TreatMissingData: 'breaching',
+      AlarmActions: [events.AlarmTopicArn],
+      OKActions: [events.AlarmTopicArn],
+    },
+  }
+  template.Outputs = { ApiNoHealthyTasksAlarmName: { Value: { Ref: 'ApiNoHealthyTasks' } } }
+}
 await writeFile(join(state, 'dashboard-template.json'), JSON.stringify(template, null, 2))

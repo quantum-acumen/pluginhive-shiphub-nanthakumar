@@ -2,7 +2,7 @@
 set -Eeuo pipefail
 umask 077
 
-usage='Usage: lab.sh snapshot | bootstrap | preflight | foundation | release | status | probe | event | failure | destroy'
+usage='Usage: lab.sh snapshot | bootstrap | preflight | foundation | release | alarms | status | probe | event | failure | rotate-admin-password [previous-version] | destroy'
 action=${1:?$usage}
 cd "$(git rev-parse --show-toplevel)"
 lab=shiphub-day41
@@ -194,8 +194,7 @@ foundation() {
   public_hostname=$(out foundation PublicHostname)
   printf '%s\n' "$public_hostname" > "$state/hostname"
   echo "Public endpoint: https://$public_hostname"
-  deploy_stack "$events" infra/aws/tracking-events.yml --parameter-overrides DocumentsBucketName="$bucket"
-  outputs "$events" > "$state/events.json"
+  deploy_events
   deploy_runtime
 
   for name in api/jwt-secret api/admin-password api/user-admin-api-key shared/internal-event-secret \
@@ -219,6 +218,46 @@ foundation() {
   local nat_ip
   nat_ip=$(out foundation NatAddress)
   printf 'NAT egress IP for the MongoDB allowlist: %s/32\n' "$nat_ip"
+}
+
+deploy_events() {
+  local -a parameters=(DocumentsBucketName="$bucket")
+  if [[ -n ${ALARM_EMAIL:-} ]]; then parameters+=(AlarmEmail="$ALARM_EMAIL"); fi
+  deploy_stack "$events" infra/aws/tracking-events.yml --parameter-overrides "${parameters[@]}"
+  outputs "$events" > "$state/events.json"
+}
+
+deploy_observability() {
+  node "$deploy_dir/observability/dashboard.mjs" "$state" "$AWS_REGION"
+  deploy_stack "$observability" "$state/dashboard-template.json"
+}
+
+alarms() {
+  require_owned_stack "$foundation_stack" && require_owned_stack "$events" && require_owned_stack "$services" || return
+  check_stack_name "$observability"
+  status
+  outputs "$foundation_stack" > "$state/foundation.json"
+  deploy_events
+  deploy_observability
+}
+
+rotate_admin_password() {
+  local name="$prefix/api/admin-password" previous=${1:-} version cluster
+  (( $# <= 1 )) && [[ -z $previous || $previous =~ ^[1-9][0-9]*$ ]] || return 2
+  require_owned_stack "$foundation_stack" && require_owned_stack "$services" || return
+  status
+  cluster=$(outputs "$foundation_stack" | jq -er .Cluster)
+  version=$(aws ssm get-parameter --name "$name" --query Parameter.Version --output text)
+  [[ $version =~ ^[1-9][0-9]*$ ]] || return 1
+  printf 'Previous admin password parameter version %s\n' "$version"
+  if [[ -n $previous ]]; then
+    version=$(get_parameter "$name:$previous" | tr -d '\n' | put_parameter "$name")
+  else
+    version=$(openssl rand -hex 32 | tr -d '\n' | put_parameter "$name")
+  fi
+  printf 'Wrote admin password parameter version %s\n' "$version"
+  aws ecs update-service --cluster "$cluster" --service "$lab-api" --force-new-deployment >/dev/null
+  status
 }
 
 deploy_runtime() {
@@ -413,8 +452,7 @@ release() {
     ApiTargets="$(out foundation ApiTargets)" ApiTask="$(cat "$dir/api.arn")" \
     WorkerTask="$(cat "$dir/tracking.arn")" CarrierTask="$(cat "$dir/carrier.arn")"
   status
-  node "$deploy_dir/observability/dashboard.mjs" "$state" "$AWS_REGION"
-  deploy_stack "$observability" "$state/dashboard-template.json"
+  deploy_observability
   for name in api tracking carrier; do
     aws ecs describe-services --cluster "$cluster" --services "$lab-$name" --output json |
       jq -e --arg expected "$(cat "$dir/$name.arn")" '.services[0].taskDefinition == $expected' >/dev/null
@@ -646,6 +684,8 @@ case "$action" in
   preflight) preflight ;;
   foundation) foundation ;;
   release) release ;;
+  alarms) alarms ;;
+  rotate-admin-password) rotate_admin_password "${@:2}" ;;
   status) status ;;
   probe|event|failure) one_off "${@:2}" ;;
   destroy) destroy ;;

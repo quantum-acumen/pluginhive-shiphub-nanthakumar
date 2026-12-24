@@ -90,6 +90,7 @@ jobs:
           bash infra/aws/deploy/tests/test-rollout.sh
           node infra/aws/deploy/planning/prepare.mjs check
           node --test infra/aws/deploy/tests/*.mjs
+          node infra/aws/deploy/observability/check-runbook.mjs
 
       - name: Validate PostgreSQL schema and rollback
         run: npm run validate:migrations
