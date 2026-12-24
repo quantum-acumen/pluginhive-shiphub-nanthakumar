@@ -38,7 +38,7 @@ async function request(method, path, { token, body, idempotencyKey } = {}) {
   return response
 }
 
-const prefix = '/shiphub-day41/prod/api/'
+const prefix = '/shiphub-lab/runtime/api/'
 function encrypt(publicKey, password, label) {
   return publicEncrypt({
     key: publicKey, format: 'der', type: 'spki', padding: constants.RSA_PKCS1_OAEP_PADDING,

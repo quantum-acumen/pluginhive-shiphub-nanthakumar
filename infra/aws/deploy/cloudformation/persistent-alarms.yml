@@ -1,0 +1,55 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: ShipHub alarms for persistent tracking queues outside disposable deployments.
+
+Resources:
+  PersistentTrackingQueueDepthAlarm:
+    Type: AWS::CloudWatch::Alarm
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      AlarmName: ShipHub-TrackingQueueDepthAlarm
+      AlarmDescription: |-
+        docs/RUNBOOK.md#persistent-tracking-queue-backlog. First command:
+        aws sqs get-queue-url --queue-name shiphup-tracking-event
+        At least 100 tracking events were visible in each of five one-minute periods.
+      ActionsEnabled: true
+      AlarmActions: [!Sub 'arn:${AWS::Partition}:sns:${AWS::Region}:${AWS::AccountId}:ShipHub-SqsAlarmEmail']
+      OKActions: [!Sub 'arn:${AWS::Partition}:sns:${AWS::Region}:${AWS::AccountId}:ShipHub-SqsAlarmEmail']
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions:
+        - Name: QueueName
+          Value: shiphup-tracking-event
+      Statistic: Maximum
+      Period: 60
+      EvaluationPeriods: 5
+      DatapointsToAlarm: 5
+      Threshold: 100
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+
+  PersistentTrackingDeadLetterQueueAlarm:
+    Type: AWS::CloudWatch::Alarm
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      AlarmName: ShipHub-TrackingDeadLetterQueueAlarm
+      AlarmDescription: |-
+        docs/RUNBOOK.md#persistent-tracking-dead-letter-queue. First command:
+        aws sqs get-queue-url --queue-name shiphup-tracking-event-dlq
+        One or more failed tracking events are visible in the persistent dead-letter queue.
+      ActionsEnabled: true
+      AlarmActions: [!Sub 'arn:${AWS::Partition}:sns:${AWS::Region}:${AWS::AccountId}:ShipHub-SqsAlarmEmail']
+      OKActions: [!Sub 'arn:${AWS::Partition}:sns:${AWS::Region}:${AWS::AccountId}:ShipHub-SqsAlarmEmail']
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions:
+        - Name: QueueName
+          Value: shiphup-tracking-event-dlq
+      Statistic: Maximum
+      Period: 60
+      EvaluationPeriods: 1
+      DatapointsToAlarm: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching

@@ -2,14 +2,14 @@ import { databaseAddress } from './server/db/databaseAddress.js'
 import { createPostgresPool } from './server/db/postgres.js'
 
 try {
-  const response = await fetch('http://tracking.shiphub-day41.internal:4008/health/ready', { signal: AbortSignal.timeout(8000) })
+  const response = await fetch('http://tracking.shiphub-lab.internal:4008/health/ready', { signal: AbortSignal.timeout(8000) })
   const readiness = await response.json()
   if (!response.ok || readiness.dependencies?.postgres !== 'ok' || readiness.dependencies?.sqs !== 'ok') {
     throw new Error('Tracking Service readiness failed.')
   }
   console.log(JSON.stringify(readiness))
 
-  const carrierResponse = await fetch('http://carrier.shiphub-day41.internal:4010/health/live', {
+  const carrierResponse = await fetch('http://carrier.shiphub-lab.internal:4010/health/live', {
     signal: AbortSignal.timeout(8000),
   })
   const carrier = await carrierResponse.json()

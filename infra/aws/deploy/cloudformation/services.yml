@@ -29,14 +29,14 @@ Resources:
   Api:
     Type: AWS::ECS::Service
     Properties:
-      ServiceName: shiphub-day41-api
+      ServiceName: shiphub-lab-api
       Cluster: !Ref Cluster
       TaskDefinition: !Ref ApiTask
       LaunchType: FARGATE
       DesiredCount: 1
       EnableECSManagedTags: true
       PropagateTags: SERVICE
-      Tags: [{Key: Project, Value: shiphub-day41}]
+      Tags: [{Key: Project, Value: shiphub-lab}]
       DeploymentConfiguration:
         DeploymentCircuitBreaker: {Enable: true, Rollback: true}
         MinimumHealthyPercent: 100
@@ -55,14 +55,14 @@ Resources:
   Tracking:
     Type: AWS::ECS::Service
     Properties:
-      ServiceName: shiphub-day41-tracking
+      ServiceName: shiphub-lab-tracking
       Cluster: !Ref Cluster
       TaskDefinition: !Ref WorkerTask
       LaunchType: FARGATE
       DesiredCount: 1
       EnableECSManagedTags: true
       PropagateTags: SERVICE
-      Tags: [{Key: Project, Value: shiphub-day41}]
+      Tags: [{Key: Project, Value: shiphub-lab}]
       DeploymentConfiguration:
         DeploymentCircuitBreaker: {Enable: true, Rollback: true}
         MinimumHealthyPercent: 100
@@ -76,14 +76,14 @@ Resources:
   Carrier:
     Type: AWS::ECS::Service
     Properties:
-      ServiceName: shiphub-day41-carrier
+      ServiceName: shiphub-lab-carrier
       Cluster: !Ref Cluster
       TaskDefinition: !Ref CarrierTask
       LaunchType: FARGATE
       DesiredCount: 1
       EnableECSManagedTags: true
       PropagateTags: SERVICE
-      Tags: [{Key: Project, Value: shiphub-day41}]
+      Tags: [{Key: Project, Value: shiphub-lab}]
       DeploymentConfiguration:
         DeploymentCircuitBreaker: {Enable: true, Rollback: true}
         MinimumHealthyPercent: 100

@@ -3,24 +3,25 @@ import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 const services = ['api', 'tracking', 'carrier', 'migration']
-const prefix = 'shiphub-day41'
+const prefix = 'shiphub-lab'
+const secretPath = '/shiphub-lab/runtime'
 const monitored = {
   api: ['order-service', 4000],
   tracking: ['tracking-service', 4008],
   carrier: ['carrier-mock', 4010],
 }
 const collectorConfig = await readFile(new URL('../observability/collector.yml', import.meta.url), 'utf8')
-const isolatedMongo = (process.env.SHIPHUB_TASK_MONGO_PARAMETER || process.env.DAY41_TASK_MONGO_PARAMETER)?.trim()
-if (isolatedMongo && !/^\/shiphub-day41\/prod\/isolated\/[a-z0-9-]+$/.test(isolatedMongo)) {
+const isolatedMongo = process.env.SHIPHUB_TASK_MONGO_PARAMETER?.trim()
+if (isolatedMongo && (!isolatedMongo.startsWith(secretPath + '/isolated/') || !/^[a-z0-9-]+$/.test(isolatedMongo.slice((secretPath + '/isolated/').length)))) {
   throw new Error('SHIPHUB_TASK_MONGO_PARAMETER must name an isolated deployment SSM parameter.')
 }
 const readJson = async (file) => JSON.parse(await readFile(file, 'utf8'))
 const writeJson = (file, data) => writeFile(file, JSON.stringify(data, null, 2) + '\n')
 const labNames = (data) => JSON.parse(JSON.stringify(data)
   .replaceAll('/ecs/shiphub/', '/ecs/' + prefix + '/')
-  .replaceAll(':parameter/shiphub/prod/', ':parameter/' + prefix + '/prod/')
-  .replace(/:parameter\/shiphub-day41\/prod\/(api|migration)\/mongodb-uri/g,
-    (original) => isolatedMongo ? ':parameter' + isolatedMongo : original))
+  .replace(/:parameter\/shiphub\/prod\/(api|migration)\/mongodb-uri/g,
+    (original) => isolatedMongo ? ':parameter' + isolatedMongo : original)
+  .replaceAll(':parameter/shiphub/prod/', ':parameter' + secretPath + '/'))
 
 async function runtimeTemplate() {
   const source = await readJson(new URL('../iam/iam-and-logs.cfn.json', import.meta.url))
@@ -42,7 +43,7 @@ async function runtimeTemplate() {
     const statement = template.Resources[title + 'ExecutionRole'].Properties.Policies[0].PolicyDocument.Statement
       .find(({ Action }) => Action === 'ssm:GetParameters')
     if (name === 'migration') statement.Resource.push({
-      'Fn::Sub': 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/shiphub-day41/prod/migration/bootstrap-url',
+      'Fn::Sub': 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter' + secretPath + '/migration/bootstrap-url',
     })
   }
   for (const name of Object.keys(monitored)) {

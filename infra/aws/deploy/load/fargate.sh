@@ -6,8 +6,9 @@ cd "$(git rev-parse --show-toplevel)"
 : "${AWS_REGION:?Set AWS_REGION}"
 export AWS_PAGER=""
 directory=infra/aws/deploy/load
+lab=shiphub-lab
 account=$(aws sts get-caller-identity --query Account --output text)
-state=${SHIPHUB_DEPLOY_STATE:-${DAY41_STATE:-/tmp/shiphub-day41-$UID-$account-$AWS_REGION}}
+state=${SHIPHUB_DEPLOY_STATE:-/tmp/$lab-$UID-$account-$AWS_REGION}
 foundation="$state/foundation.json"
 [[ -s "$foundation" ]] || { echo 'Set SHIPHUB_DEPLOY_STATE to the saved deployment state, then pass deployment verification.' >&2; exit 1; }
 cluster=$(jq -er .Cluster "$foundation")
@@ -39,7 +40,7 @@ workload=${2:?Pass rates or webhook}
 profile=${3:?Pass smoke, load, stress or spike}
 run=${4:?Pass a unique run ID}
 [[ $workload =~ ^(rates|webhook)$ && $profile =~ ^(smoke|load|stress|spike)$ && $run =~ ^[A-Za-z0-9_-]{1,60}$ ]] || exit 2
-api_revision=$(aws ecs describe-services --cluster "$cluster" --services shiphub-day41-api \
+api_revision=$(aws ecs describe-services --cluster "$cluster" --services "$lab-api" \
   --query 'services[0].taskDefinition' --output text)
 definition=$(mktemp)
 task=''
@@ -57,13 +58,13 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 aws ecs describe-task-definition --task-definition "$api_revision" --output json |
-  jq -e --arg image "$image" --arg workload "$workload" '
+  jq -e --arg origin "http://api.$lab.internal:4000" --arg image "$image" --arg workload "$workload" '
   .taskDefinition |
   (.containerDefinitions[] | select(.name == "api")) as $api |
   {family:"shiphub-lab-performance-k6", networkMode, requiresCompatibilities, runtimePlatform, executionRoleArn,
     cpu:"512", memory:"1024", containerDefinitions:[{
       name:"api", image:$image, essential:true,
-      environment:[{name:"SHIPHUB_LOAD_ORIGIN", value:"http://api.shiphub-day41.internal:4000"}],
+      environment:[{name:"SHIPHUB_LOAD_ORIGIN", value:$origin}],
       secrets:[$api.secrets[] | select(.name=="USER_ADMIN_API_KEY" or ($workload=="webhook" and .name=="CARRIER_WEBHOOK_SECRET"))],
       logConfiguration:$api.logConfiguration
     }]} | select(.containerDefinitions[0].secrets | length == (if $workload=="webhook" then 2 else 1 end))
@@ -77,7 +78,7 @@ network=$(jq -ec '{
 overrides=$(jq -nc --arg workload "$workload" --arg profile "$profile" --arg run "$run" \
   '{containerOverrides:[{name:"api",command:[$workload,$profile,$run]}]}')
 task=$(aws ecs run-task --cluster "$cluster" --launch-type FARGATE --task-definition "$revision" \
-  --network-configuration "$network" --overrides "$overrides" --tags key=Project,value=shiphub-day41 --output json |
+  --network-configuration "$network" --overrides "$overrides" --tags "key=Project,value=$lab" --output json |
   jq -er 'select(.failures | length==0) | .tasks[0].taskArn')
 echo "Started $workload $profile in $AWS_REGION as $run."
 termination=''
@@ -93,7 +94,7 @@ exit_code=$(jq -er '.exitCode' <<< "$termination")
 task_stream="ecs/api/${task##*/}"
 task=''
 for attempt in {1..10}; do
-  if logs=$(aws logs get-log-events --log-group-name /ecs/shiphub-day41/api --log-stream-name "$task_stream" --start-from-head \
+  if logs=$(aws logs get-log-events --log-group-name "/ecs/$lab/api" --log-stream-name "$task_stream" --start-from-head \
       --query 'events[].message' --output json 2>/dev/null) && jq -e 'length > 0' <<< "$logs" >/dev/null; then
     if [[ $exit_code != 0 && $exit_code != 99 ]] || jq -e --arg run "$run" \
         'any(.[] | fromjson?; .run == $run and has("busiestUtcMinute"))' <<< "$logs" >/dev/null; then

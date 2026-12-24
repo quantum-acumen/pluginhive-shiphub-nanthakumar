@@ -6,7 +6,7 @@ Work from the repository root. Use the Sydney lab operator role for AWS and the 
 
 1. Record UTC time and confirm which environment owns the alarm. Set the profile and region shown below, and set `SHIPHUB_DEPLOY_STATE` to the saved directory for this deployment. Keep commands that read credentials out of transcripts.
 2. Run the first command from the alarm description. Check ECS and the public readiness endpoint. A readiness failure can be caused by an API task, PostgreSQL, MongoDB or SQS.
-3. Open **CloudWatch → Dashboards → ShipHub-Day42-ap-southeast-2**. Compare the alarm timestamp against readiness, queue age and recent errors. Use a correlation ID to find the corresponding trace in X-Ray.
+3. Open **CloudWatch → Dashboards → ShipHub-Lab-ap-southeast-2**. Compare the alarm timestamp against readiness, queue age and recent errors. Use a correlation ID to find the corresponding trace in X-Ray.
 4. Record affected workflows, last known good revision, and any intentional deployment or drill. Escalate to the lab operator before making changes. Keep the original and replacement values for any manual change, with secrets represented only by parameter names or version numbers.
 
 ```bash
@@ -17,7 +17,7 @@ export SHIPHUB_DEPLOY_STATE=/path/to/saved/deployment-state
 bash infra/aws/deploy/lab.sh status
 ```
 
-Replace the example state path with the one used at deployment. The default is `/tmp/shiphub-day41-<uid>-<account>-<region>`. The identity command returns the account ID length. Compare the selected profile against the operator's approved account in your own session. Mask the account ID and personal email addresses in evidence. For queue alarms, read the queue URLs from the saved events outputs and set `TRACKING_QUEUE_URL` and `TRACKING_DLQ_URL` privately before running their first commands.
+Replace the example state path with the one used at deployment. The default state directory is `/tmp/shiphub-lab-<uid>-<account>-<region>`. The identity command returns the account ID length. Compare the selected profile against the operator's approved account in your own session. Mask the account ID and personal email addresses in evidence. The [persistent CloudWatch alarm stack](../infra/aws/deploy/runbooks/operations-evidence.md#persistent-alarm-migration) has its own queue procedures and is independent of lab teardown. For queue alarms, read the queue URLs from the saved events outputs and set `TRACKING_QUEUE_URL` and `TRACKING_DLQ_URL` privately before running their first commands.
 
 ```bash
 jq -er '.TrackingQueueUrl, .TrackingDlqUrl' "$SHIPHUB_DEPLOY_STATE/events.json"
@@ -56,13 +56,13 @@ jq -er '.TrackingQueueUrl, .TrackingDlqUrl' "$SHIPHUB_DEPLOY_STATE/events.json"
 2. Set `CLUSTER` from the saved foundation outputs. Check desired, running and pending task counts. If desired is zero outside a planned shutdown, confirm the lab operator's intended count before restoring it.
 
    ```bash
-   aws ecs describe-services --cluster "$CLUSTER" --services shiphub-day41-api --query 'services[].{desired:desiredCount,running:runningCount,pending:pendingCount,rollout:deployments[0].rolloutState}'
+   aws ecs describe-services --cluster "$CLUSTER" --services shiphub-lab-api --query 'services[].{desired:desiredCount,running:runningCount,pending:pendingCount,rollout:deployments[0].rolloutState}'
    ```
 
 3. If desired is one and running stays zero, use ECS service events to inspect startup failures. If tasks start but stay unhealthy, check the target state and dependency readiness before rolling back.
 
    ```bash
-   aws ecs describe-services --cluster "$CLUSTER" --services shiphub-day41-api --query 'services[0].events[0:5].message'
+   aws ecs describe-services --cluster "$CLUSTER" --services shiphub-lab-api --query 'services[0].events[0:5].message'
    bash infra/aws/deploy/lab.sh status
    ```
 
@@ -84,7 +84,7 @@ jq -er '.TrackingQueueUrl, .TrackingDlqUrl' "$SHIPHUB_DEPLOY_STATE/events.json"
 2. Compare visible messages, oldest age, and deletes in CloudWatch. Check the worker rollout and recent errors before changing capacity.
 
    ```bash
-   aws ecs describe-services --cluster "$CLUSTER" --services shiphub-day41-tracking --query 'services[].{desired:desiredCount,running:runningCount,pending:pendingCount,rollout:deployments[0].rolloutState}'
+   aws ecs describe-services --cluster "$CLUSTER" --services shiphub-lab-tracking --query 'services[].{desired:desiredCount,running:runningCount,pending:pendingCount,rollout:deployments[0].rolloutState}'
    ```
 
 3. Restore worker health or roll back the failing revision. Watch the queue drain and use the dead-letter procedure if errors are exhausting retries.
@@ -112,6 +112,54 @@ jq -er '.TrackingQueueUrl, .TrackingDlqUrl' "$SHIPHUB_DEPLOY_STATE/events.json"
    ```
 
 - **Fixed when** — The cause is resolved, the fresh journey completes, and approved disposition of failed messages brings the dead-letter count to zero and the alarm to `OK`.
+
+### Persistent tracking queue backlog
+<!-- alarm: PersistentTrackingQueueDepthAlarm -->
+
+- **Meaning** — The persistent queue has at least 100 visible messages in each of five one-minute periods.
+- **Affected users** — Shipments using this queue can receive delayed updates.
+- **Expected during** — An approved pause of the persistent consumer while producers remain active.
+
+1. Resolve the queue URL for the incident. This queue belongs to the persistent alarm stack and is outside the disposable lab.
+
+   ```bash
+   aws sqs get-queue-url --queue-name shiphup-tracking-event
+   ```
+
+2. Set `PERSISTENT_QUEUE_URL` to the returned URL and read counts.
+
+   ```bash
+   aws sqs get-queue-attributes --queue-url "$PERSISTENT_QUEUE_URL" --attribute-names ApproximateNumberOfMessages ApproximateNumberOfMessagesNotVisible
+   aws cloudwatch describe-alarms --alarm-names ShipHub-TrackingQueueDepthAlarm --query 'MetricAlarms[0].StateValue' --output text
+   ```
+
+3. Compare the oldest message age and delete rate in CloudWatch. Ask the persistent queue owner to identify the consumer and restore its processing.
+
+- **Fixed when** — Processing resumes, backlog and age decline, and the alarm returns to `OK`.
+
+### Persistent tracking dead letter queue
+<!-- alarm: PersistentTrackingDeadLetterQueueAlarm -->
+
+- **Meaning** — One or more failed messages are visible in the persistent dead-letter queue.
+- **Affected users** — Shipments associated with those events can miss tracking updates.
+- **Expected during** — An approved synthetic failure drill on that queue.
+
+1. Resolve the persistent dead-letter queue URL.
+
+   ```bash
+   aws sqs get-queue-url --queue-name shiphup-tracking-event-dlq
+   ```
+
+2. Set `PERSISTENT_DLQ_URL` to the returned URL and inspect message counts and the alarm without consuming messages.
+
+   ```bash
+   aws sqs get-queue-attributes --queue-url "$PERSISTENT_DLQ_URL" --attribute-names ApproximateNumberOfMessages ApproximateNumberOfMessagesNotVisible
+   aws cloudwatch describe-alarms --alarm-names ShipHub-TrackingDeadLetterQueueAlarm --query 'MetricAlarms[0].StateValue' --output text
+   ```
+
+3. Have the persistent queue owner correlate processing errors with the alarm window and obtain approval before any redrive or deletion.
+
+- **Fixed when** — The consumer handles a fresh test event, approved handling clears the failed messages, and the alarm returns to `OK`.
 
 ### Local Prometheus service down
 <!-- alarm: ShipHubServiceDown -->
@@ -198,20 +246,22 @@ Timing — The API revision rollback rehearsal took 164 seconds to restore the s
 For an API-only rollback with a compatible worker and schema, set `PREVIOUS_API_TASK_ARN` privately to the saved task revision and update the lab service stack. The revision check returns `True` after ECS selects the expected revision.
 
 ```bash
-aws cloudformation deploy --stack-name shiphup-web-application-services --template-file infra/aws/deploy/cloudformation/services.yml --parameter-overrides "ApiTask=$PREVIOUS_API_TASK_ARN" --tags Project=shiphub-day41 --no-fail-on-empty-changeset
-aws ecs wait services-stable --cluster "$CLUSTER" --services shiphub-day41-api
-aws ecs describe-services --cluster "$CLUSTER" --services shiphub-day41-api --query "services[0].taskDefinition == '$PREVIOUS_API_TASK_ARN'" --output text
+aws cloudformation deploy --stack-name shiphub-lab-services --template-file infra/aws/deploy/cloudformation/services.yml --parameter-overrides "ApiTask=$PREVIOUS_API_TASK_ARN" --tags Project=shiphub-lab --no-fail-on-empty-changeset
+aws ecs wait services-stable --cluster "$CLUSTER" --services shiphub-lab-api
+aws ecs describe-services --cluster "$CLUSTER" --services shiphub-lab-api --query "services[0].taskDefinition == '$PREVIOUS_API_TASK_ARN'" --output text
 bash infra/aws/deploy/lab.sh status
 node infra/aws/deploy/verification/verify.mjs
 ```
 
 ### Rotate the lab admin password
 
-Parameter name — `/shiphub-day41/prod/api/admin-password`. Schedule a lab maintenance window because replacement tasks bootstrap the configured admin account. Record the version metadata, rotate, and verify with the new version through the standard verifier. To recover after a failed cutover, set `PREVIOUS_PASSWORD_VERSION` to the numeric version printed by rotation, restore that value as a fresh version, and verify again.
+Parameter name — `/shiphub-lab/runtime/api/admin-password`. Schedule a lab maintenance window because replacement tasks bootstrap the configured admin account. Record the version metadata, rotate, and verify with the new version through the standard verifier. To recover after a failed cutover, set `PREVIOUS_PASSWORD_VERSION` to the numeric version printed by rotation, restore that value as a fresh version, and verify again.
 
 ```bash
+date -u +%FT%TZ
 bash infra/aws/deploy/lab.sh rotate-admin-password
 node infra/aws/deploy/verification/verify.mjs
+date -u +%FT%TZ
 ```
 
 ```bash
@@ -219,13 +269,13 @@ bash infra/aws/deploy/lab.sh rotate-admin-password "$PREVIOUS_PASSWORD_VERSION"
 node infra/aws/deploy/verification/verify.mjs
 ```
 
-Timing — Allow an API rollout and full verification window. Collect actual timing on a future authorized rotation. The API alarm can fire if readiness is interrupted. Queue alarms are possible if tracking callbacks stall. The rotation command emits version numbers and redeploys the service.
+Timing — Reserve **15 minutes** for the API rollout and verification. This is a planning estimate. A prior API revision change took 164 seconds, and the password rotation itself has no live timing yet. The command reports elapsed seconds after readiness passes. A healthy rolling rotation should leave alarms in `OK`. The lab API healthy-task alarm can fire if readiness drops, and the lab backlog or dead-letter alarm can fire if tracking callbacks stall or exhaust retries.
 
 ### Tear down
 
-1. Obtain teardown approval after the peer drill and capture redacted evidence. Confirm all intended data can be deleted. Check whether an external MongoDB address was added specifically for this lab and arrange its removal with the owner.
+1. Before provisioning, book the peer and obtain approval for a teardown window on the same Sydney calendar day. Reserve 45 minutes before the deadline for teardown and verification. If the peer is delayed, capture available evidence, end the exercise with enough time for cleanup, and schedule another same-day drill. Confirm all intended data can be deleted. Check whether an external MongoDB address was added specifically for this lab and arrange its removal with the owner.
 2. Run teardown in the same profile and state directory. If CloudFormation reports a failed deletion, capture the failing resource and retry after resolving the dependency.
-3. Verify the Budget and retain the exact-resource teardown output. Confirm zero ECS tasks and verify deletion of the ALB, RDS instance, NAT gateway and public IPv4 allocation. Record any provider resource still in use.
+3. Verify the Budget and retain the exact-resource teardown output. Confirm zero ECS tasks and verify deletion of the ALB, RDS instance, NAT gateway and public IPv4 allocation. Record the deployment and verified teardown timestamps with the Sydney date and UTC offset. Record any provider resource still in use.
 
 ```bash
 bash infra/aws/deploy/lab.sh destroy

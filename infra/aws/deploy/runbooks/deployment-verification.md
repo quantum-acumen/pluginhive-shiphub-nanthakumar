@@ -10,10 +10,12 @@
 
 ## Deploy, verify and tear down
 
-Use the [Fargate deployment setup](deployment.md) for credentials, the budget alert and the MongoDB allowlist. Run the same CI commands in [the workflow](../../../../.github/workflows/ci.yml). Locally, Compose still sends OTLP to Jaeger and scrapes the three services with Prometheus.
+For an existing `shiphub-lab` deployment, keep its state directory throughout verification and teardown. Use the [Fargate deployment setup](deployment.md) for credentials, the budget alert and the MongoDB allowlist. Run the same CI commands in [the workflow](../../../../.github/workflows/ci.yml). Locally, Compose still sends OTLP to Jaeger and scrapes the three services with Prometheus.
 
 ```bash
 export AWS_REGION=ap-southeast-2
+# For a fresh lab only, choose a state directory.
+export SHIPHUB_DEPLOY_STATE="$(mktemp -d /tmp/shiphub-lab.XXXXXX)"
 # Set the configured AWS profile, ADMIN_EMAIL and MONGO_PARAMETER_NAME.
 bash infra/aws/deploy/budget.sh verify
 export IMAGE_SHA="$(bash infra/aws/deploy/lab.sh snapshot)"

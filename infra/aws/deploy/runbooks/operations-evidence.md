@@ -2,19 +2,19 @@
 
 ## Live Sydney evidence
 
-Record actual UTC timestamps and redacted output here. Record changes made outside CloudFormation and their restoration before reporting completion. Leave the lab available until the peer has finished and submitted findings.
+Record actual UTC timestamps and redacted output here. Record changes made outside CloudFormation and their restoration before reporting completion. Schedule the peer drill before provisioning and reserve a same-day teardown window. The peer can submit findings after cleanup.
 
 | Evidence | Status |
 | --- | --- |
 | Day 42 verification for this lab | Passed all four levels before switching alarm infrastructure. Run `day42-40a3145c-9eee-4dc1-b8ed-fbe9d4f7e3b7` reached Delivered with label, seller notification, logs, trace `1-4f89c541-e64be6ac056ac75920404186`, and matching metrics. |
 | ALARM and OK actions | Both actions verified on all three live CloudWatch alarms. SNS reported zero subscribers as requested. |
-| Alarms outside this lab | `ShipHub-TrackingDeadLetterQueueAlarm` and `ShipHub-TrackingQueueDepthAlarm` target other queues. Ownership and migration are pending. |
+| Alarms outside this lab | `ShipHub-TrackingDeadLetterQueueAlarm` and `ShipHub-TrackingQueueDepthAlarm` target other queues. Their configuration and ownership were outside the disposable lab scope during this rehearsal. See the follow-up below. |
 | API scale-to-zero alarm timing | Passed. The corrected alarm fired after 292 seconds at zero tasks and returned to OK 349 seconds after the restore request. |
 | Rollback rehearsal | CloudFormation restored API revision `shiphub-day41-api:9` in 164 seconds. Full Day 42 verification passed after session renewal. |
 | Peer drill | The lab owner confirmed that a real peer finished. Attribution, observations, and redacted evidence have been requested. |
 | Final teardown | Completed on 24 December in 21 minutes 22 seconds. The lab was retained overnight for the peer, so same-day teardown was missed. |
 
-### Sydney alarm inventory
+### Sydney alarm inventory during the original rehearsal
 
 | Observed alarm name | Scope | Matching SNS actions after deployment |
 | --- | --- | --- |
@@ -23,6 +23,28 @@ Record actual UTC timestamps and redacted output here. Record changes made outsi
 | `shiphup-web-application-observability-ApiNoHealthyTasks-9WtVz7q7T5nV` | Lab API target group | One ALARM and one OK |
 | `ShipHub-TrackingQueueDepthAlarm` | Outside the lab, owner unverified | One existing ALARM action and zero OK actions |
 | `ShipHub-TrackingDeadLetterQueueAlarm` | Outside the lab, owner unverified | One existing ALARM action and zero OK actions. It was in ALARM at inventory time. |
+
+## Persistent alarm migration
+
+On 24 December 2026, the approved import brought both existing alarms into the independent Sydney stack `shiphub-persistent-tracking-alarms`. The import used the existing configuration. A separate change set showed `Modify` and `Replacement=False` for both alarms. The [persistent alarm template](../cloudformation/persistent-alarms.yml) keeps the original targets and ALARM actions and adds recovery notifications and runbook links.
+
+CloudFormation finished in `UPDATE_COMPLETE`. Before and after comparison found the metric settings, thresholds, queue targets, and existing ALARM actions unchanged.
+
+| Alarm | Observed state after update | ALARM actions | OK actions |
+| --- | --- | --- | --- |
+| `ShipHub-TrackingQueueDepthAlarm` | OK | 1 | 1 |
+| `ShipHub-TrackingDeadLetterQueueAlarm` | ALARM | 1 | 1 |
+
+The existing SNS topic reported one confirmed subscription and zero pending. No alarm transition was induced. The runbook check passed for five CloudWatch alarms and two Prometheus alerts. Removing the persistent backlog section marker in a temporary copy failed with `Missing runbook section for PersistentTrackingQueueDepthAlarm`.
+
+Inspect ownership and action counts without displaying the account ID or SNS endpoint.
+
+```bash
+aws cloudformation list-stack-resources --stack-name shiphub-persistent-tracking-alarms --query 'StackResourceSummaries[].{Alarm:PhysicalResourceId,Status:ResourceStatus}'
+aws cloudwatch describe-alarms --alarm-names ShipHub-TrackingQueueDepthAlarm ShipHub-TrackingDeadLetterQueueAlarm --query 'MetricAlarms[].{Alarm:AlarmName,State:StateValue,AlarmActions:length(AlarmActions),OKActions:length(OKActions)}'
+```
+
+Apply future changes in this stack from the checked-in template. Review the change set first. To roll back just the notification changes, use an approved CloudFormation update based on the private pre-import configuration. Both resources use `Retain` to preserve the alarms if stack ownership is removed. The lab teardown only targets the lab stacks.
 
 ## Runbook CI check
 
@@ -80,6 +102,8 @@ Verified actual-cost email alert at 80%.
 ```
 
 The existing external MongoDB provider was outside this teardown. The USD 5 monthly AWS Budget remained active.
+
+The original lab remained up across the Sydney date boundary while waiting for the peer exercise. The historical run missed the same-day requirement. For subsequent drills, the [teardown recipe](../../../../docs/RUNBOOK.md#tear-down) reserves a 45-minute cleanup window on the deployment day. The operator captures redacted evidence and proceeds with the approved teardown even if written peer findings are still outstanding.
 
 ## Operator-only peer preparation
 

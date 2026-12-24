@@ -5,22 +5,25 @@ umask 077
 usage='Usage: lab.sh snapshot | bootstrap | preflight | foundation | release | alarms | status | probe | event | failure | rotate-admin-password [previous-version] | destroy'
 action=${1:?$usage}
 cd "$(git rev-parse --show-toplevel)"
-lab=shiphub-day41
-foundation_stack=shiphup-web-application
 deploy_dir=infra/aws/deploy
-export SHIPHUB_TASK_MONGO_PARAMETER=${SHIPHUB_TASK_MONGO_PARAMETER:-${DAY41_TASK_MONGO_PARAMETER:-}}
+lab=shiphub-lab
+foundation_stack=shiphub-lab-foundation
+events=shiphub-lab-events
+runtime=shiphub-lab-runtime
+services=shiphub-lab-services
+observability=shiphub-lab-observability
+prefix=/shiphub-lab/runtime
 export AWS_REGION=${AWS_REGION:?Set AWS_REGION}
 export AWS_PAGER=""
 account=$(aws sts get-caller-identity --query Account --output text)
-state=${SHIPHUB_DEPLOY_STATE:-${DAY41_STATE:-/tmp/$lab-$UID-$account-$AWS_REGION}}
+state=${SHIPHUB_DEPLOY_STATE:-/tmp/$lab-$UID-$account-$AWS_REGION}
 mkdir -p "$state"
 chmod 700 "$state"
-events="$foundation_stack-events"
-runtime="$foundation_stack-runtime"
-services="$foundation_stack-services"
-observability="$foundation_stack-observability"
+if [[ -f "$state/lab-profile" && $(<"$state/lab-profile") != standard ]]; then
+  echo 'This state directory belongs to the previous lab. Use its original deployment scripts for cleanup.' >&2
+  exit 1
+fi
 bucket="$lab-$account-$AWS_REGION"
-prefix="/$lab/prod"
 hosting_mode=${HOSTING_MODE:-cloudfront}
 target_names=("$lab-api" "$lab-tracking" "$lab-carrier")
 
@@ -243,7 +246,7 @@ alarms() {
 }
 
 rotate_admin_password() {
-  local name="$prefix/api/admin-password" previous=${1:-} version cluster
+  local name="$prefix/api/admin-password" previous=${1:-} version cluster started=$SECONDS
   (( $# <= 1 )) && [[ -z $previous || $previous =~ ^[1-9][0-9]*$ ]] || return 2
   require_owned_stack "$foundation_stack" && require_owned_stack "$services" || return
   status
@@ -259,6 +262,7 @@ rotate_admin_password() {
   printf 'Wrote admin password parameter version %s\n' "$version"
   aws ecs update-service --cluster "$cluster" --service "$lab-api" --force-new-deployment >/dev/null
   status
+  printf 'Admin password rotation and API readiness completed in %s seconds.\n' "$((SECONDS - started))"
 }
 
 deploy_runtime() {
@@ -370,14 +374,11 @@ release_directory() {
   [[ $generation =~ ^[a-f0-9-]{36}$ ]] || { echo 'Could not identify the live ShipHub foundation.' >&2; return 1; }
   # Bind cached task definitions and migration results to the actual foundation and MongoDB binding.
   if [[ -n ${SHIPHUB_TASK_MONGO_PARAMETER:-} ]]; then
-    [[ $SHIPHUB_TASK_MONGO_PARAMETER =~ ^/shiphub-day41/prod/isolated/[a-z0-9-]+$ ]] ||
+    [[ $SHIPHUB_TASK_MONGO_PARAMETER =~ ^"$prefix"/isolated/[a-z0-9-]+$ ]] ||
       { echo 'SHIPHUB_TASK_MONGO_PARAMETER must name an isolated deployment SSM parameter.' >&2; return 1; }
     mongo_binding="isolated-${SHIPHUB_TASK_MONGO_PARAMETER##*/}"
   fi
-  local release="$state/releases/$generation/observability/$mongo_binding/$IMAGE_SHA"
-  local previous="$state/releases/$generation/day42/$mongo_binding/$IMAGE_SHA"
-  if [[ ! -d $release && -d $previous ]]; then release=$previous; fi
-  printf '%s\n' "$release"
+  printf '%s/releases/%s/observability/%s/%s\n' "$state" "$generation" "$mongo_binding" "$IMAGE_SHA"
 }
 
 release() {

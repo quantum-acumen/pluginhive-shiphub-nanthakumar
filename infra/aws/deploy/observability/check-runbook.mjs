@@ -45,6 +45,7 @@ try {
 
 const cloudAlarms = Object.entries({
   ...yaml('infra/aws/tracking-events.yml').Resources,
+  ...yaml('infra/aws/deploy/cloudformation/persistent-alarms.yml').Resources,
   ...generated.Resources,
 }).filter(([, resource]) => resource.Type === 'AWS::CloudWatch::Alarm')
 const localAlarms = yaml('observability/prometheus-alerts.yml').groups.flatMap(({ rules }) => rules.filter(({ alert }) => alert))

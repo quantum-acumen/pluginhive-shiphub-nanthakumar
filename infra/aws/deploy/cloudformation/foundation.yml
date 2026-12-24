@@ -296,7 +296,7 @@ Resources:
       DBParameterGroupName: !Ref DatabaseParameters
       VPCSecurityGroups: [!Ref DatabaseGroup]
       MasterUsername: labadmin
-      MasterUserPassword: !Sub '{{resolve:ssm-secure:/shiphub-day41/prod/database/admin-password:${DatabasePasswordVersion}}}'
+      MasterUserPassword: !Sub '{{resolve:ssm-secure:/shiphub-lab/runtime/database/admin-password:${DatabasePasswordVersion}}}'
 
   Cluster:
     Type: AWS::ECS::Cluster
@@ -304,7 +304,7 @@ Resources:
     Type: AWS::ServiceDiscovery::PrivateDnsNamespace
     Condition: CreateHosting
     Properties:
-      Name: shiphub-day41.internal
+      Name: shiphub-lab.internal
       Vpc: !Ref Vpc
   ApiDiscovery:
     Type: AWS::ServiceDiscovery::Service
@@ -408,7 +408,7 @@ Resources:
     Properties:
       VpcOriginEndpointConfig:
         Arn: !Ref LoadBalancer
-        Name: shiphub-day41-alb
+        Name: shiphub-lab-alb
         HTTPPort: 80
         HTTPSPort: 443
         OriginProtocolPolicy: http-only

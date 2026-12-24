@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { readFile, stat } from 'node:fs/promises'
+import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -9,8 +9,8 @@ import { promisify } from 'node:util'
 
 const run = promisify(execFile)
 const dir = fileURLToPath(new URL('.', import.meta.url))
-const lab = 'shiphub-day41'
-const stack = 'shiphup-web-application'
+const lab = 'shiphub-lab'
+const stack = 'shiphub-lab-foundation'
 const services = { api: 'order-service', tracking: 'tracking-service', carrier: 'carrier-mock' }
 const tasks = Object.keys(services)
 const names = Object.values(services)
@@ -119,7 +119,7 @@ async function telemetry(delivery) {
 
   const queries = names.map((name, index) => ({
     Id: 'service' + index,
-    MetricStat: { Metric: { Namespace: 'ShipHub/Day42', MetricName: metricName,
+    MetricStat: { Metric: { Namespace: 'ShipHub/Lab', MetricName: metricName,
       Dimensions: [{ Name: 'service', Value: name }] }, Period: 60, Stat: 'Maximum' },
   }))
   const metrics = await waitFor('4 metrics', async () => {
@@ -139,20 +139,13 @@ async function main() {
   let stage = '1 ECS rollout'
   try {
     const { Account } = await aws('sts', 'get-caller-identity')
-    const state = process.env.SHIPHUB_DEPLOY_STATE || process.env.DAY41_STATE || '/tmp/' + lab + '-' + process.getuid() + '-' + Account + '-' + region
+    const state = process.env.SHIPHUB_DEPLOY_STATE || '/tmp/' + lab + '-' + process.getuid() + '-' + Account + '-' + region
     const { Stacks: [foundation] } = await aws('cloudformation', 'describe-stacks', '--stack-name', stack)
     const generation = foundation.StackId.split('/').at(-1)
     const outputs = Object.fromEntries(foundation.Outputs.map(({ OutputKey, OutputValue }) => [OutputKey, OutputValue]))
-    const binding = process.env.SHIPHUB_TASK_MONGO_PARAMETER || process.env.DAY41_TASK_MONGO_PARAMETER
+    const binding = process.env.SHIPHUB_TASK_MONGO_PARAMETER
     const mongoBinding = binding ? 'isolated-' + binding.split('/').at(-1) : 'standard'
-    const releases = join(state, 'releases', generation)
-    let release = join(releases, 'observability', mongoBinding, sha)
-    try {
-      if (!(await stat(release)).isDirectory()) throw new Error('Deployment release path is not a directory.')
-    } catch (error) {
-      if (error.code !== 'ENOENT') throw error
-      release = join(releases, 'day42', mongoBinding, sha)
-    }
+    const release = join(state, 'releases', generation, 'observability', mongoBinding, sha)
     const revisions = await Promise.all(tasks.map(async (task) => {
       const recorded = (await readFile(join(release, task + '.arn'), 'utf8')).trim()
       const drill = process.env['VERIFY_' + task.toUpperCase() + '_REVISION']

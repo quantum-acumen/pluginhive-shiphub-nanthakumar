@@ -6,7 +6,7 @@ action=${1:?Usage: telemetry.sh logs <correlation-id> | metrics}
 : "${START_TIME:?Set START_TIME (UTC, ISO 8601)}" "${AWS_REGION:?Set AWS_REGION}"
 end_time=${END_TIME:-$(date -u +%FT%TZ)}
 export AWS_PAGER=""
-lab=shiphub-day41
+lab=shiphub-lab
 
 if [[ $action == logs ]]; then
   correlation=${2:?Set the correlation ID from the journey}
@@ -39,7 +39,7 @@ fi
 
 [[ $action == metrics ]] || exit 2
 account=$(aws sts get-caller-identity --query Account --output text)
-state=${SHIPHUB_DEPLOY_STATE:-${DAY41_STATE:-/tmp/$lab-$UID-$account-$AWS_REGION}}
+state=${SHIPHUB_DEPLOY_STATE:-/tmp/$lab-$UID-$account-$AWS_REGION}
 cluster=$(jq -er .Cluster "$state/foundation.json")
 alb=$(jq -er '.LoadBalancer | split("loadbalancer/")[1]' "$state/foundation.json")
 queue=$(jq -er '.TrackingQueueUrl | split("/")[-1]' "$state/events.json")

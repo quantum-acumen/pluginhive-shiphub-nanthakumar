@@ -10,7 +10,7 @@ ShipHub is a React/Vite seller and admin portal backed by a versioned Node.js AP
 
 ## AWS lab and observability
 
-The Sydney lab (`ap-southeast-2`) runs on ECS Fargate. CloudFormation manages the lab, and `infra/aws/deploy/lab.sh` handles provisioning, release, status, and teardown. Use the [AWS routine jobs](docs/RUNBOOK.md#routine-jobs) for operator commands and verify the intended account, region, and Budget before provisioning.
+The Sydney lab (`ap-southeast-2`) runs on ECS Fargate. New deployments use the `shiphub-lab` names directly. Use the original deployment scripts to clean up any older lab before provisioning a new one. CloudFormation manages the lab, and `infra/aws/deploy/lab.sh` handles provisioning, release, status, and teardown. Use the [AWS routine jobs](docs/RUNBOOK.md#routine-jobs) for operator commands and verify the intended account, region, and Budget before provisioning.
 
 - [Deployment verification](infra/aws/deploy/runbooks/deployment-verification.md#deploy-verify-and-tear-down) checks deployed revisions, readiness, a synthetic shipment through delivery, and the corresponding logs, traces, and metrics.
 - [Performance testing](infra/aws/deploy/runbooks/performance-testing.md) covers isolated local k6 tests and same-region Fargate tests for rates and signed webhooks. Run deployment verification before sending AWS load.

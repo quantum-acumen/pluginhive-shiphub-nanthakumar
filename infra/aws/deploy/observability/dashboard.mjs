@@ -8,7 +8,8 @@ const alb = foundation.LoadBalancer.split('loadbalancer/')[1]
 const target = foundation.ApiTargets.split(':').at(-1)
 const cluster = foundation.Cluster.split('/').at(-1)
 const services = { api: 'order-service', tracking: 'tracking-service', carrier: 'carrier-mock' }
-const namespace = 'ShipHub/Day42'
+const lab = 'shiphub-lab'
+const namespace = 'ShipHub/Lab'
 const alarmArns = [events.QueueAlarmArn, events.DlqAlarmArn]
 // Older lab state can still render the dashboard before the events stack is updated.
 if (events.AlarmTopicArn) alarmArns.push('${ApiNoHealthyTasks.Arn}')
@@ -38,7 +39,7 @@ if (foundation.DistributionId) {
 }
 for (const [index, [task, service]] of Object.entries(services).entries()) {
   const utilization = ['CPUUtilization', 'MemoryUtilization'].map((metric) =>
-    ['AWS/ECS', metric, 'ClusterName', cluster, 'ServiceName', 'shiphub-day41-' + task])
+    ['AWS/ECS', metric, 'ClusterName', cluster, 'ServiceName', lab + '-' + task])
   const health = [business('shiphub_ready_tasks', service, { label: 'App readiness (0 or 1)', yAxis: 'right' })]
   if (task === 'api') {
     health.push(['AWS/ApplicationELB', 'HealthyHostCount', 'TargetGroup', target, 'LoadBalancer', alb,
@@ -66,7 +67,7 @@ widgets.push(
   { type: 'log', x: 0, y: 18, width: 24, height: 6, properties: {
     region, title: 'Recent errors', view: 'table',
     query: Object.keys(services).flatMap((task) => [task, task + '-collector'])
-      .map((group) => "SOURCE '/ecs/shiphub-day41/" + group + "'").join(' | ') +
+      .map((group) => "SOURCE '/ecs/" + lab + "/" + group + "'").join(' | ') +
       '\n| fields @timestamp, @log, correlationId, outcome, @message' +
       '\n| filter level = "error" or @message like /(?i)error|accessdenied|failed/' +
       '\n| sort @timestamp desc\n| limit 25',
@@ -75,7 +76,7 @@ widgets.push(
 
 const template = { AWSTemplateFormatVersion: '2010-09-09', Resources: {
   Dashboard: { Type: 'AWS::CloudWatch::Dashboard', Properties: {
-    DashboardName: 'ShipHub-Day42-' + region,
+    DashboardName: 'ShipHub-Lab-' + region,
     DashboardBody: events.AlarmTopicArn ? { 'Fn::Sub': JSON.stringify({ widgets }) } : JSON.stringify({ widgets }),
   } },
 } }
