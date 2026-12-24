@@ -39,7 +39,7 @@ fi
 
 [[ $action == metrics ]] || exit 2
 account=$(aws sts get-caller-identity --query Account --output text)
-state=${DAY41_STATE:-/tmp/$lab-$UID-$account-$AWS_REGION}
+state=${SHIPHUB_DEPLOY_STATE:-${DAY41_STATE:-/tmp/$lab-$UID-$account-$AWS_REGION}}
 cluster=$(jq -er .Cluster "$state/foundation.json")
 alb=$(jq -er '.LoadBalancer | split("loadbalancer/")[1]' "$state/foundation.json")
 queue=$(jq -er '.TrackingQueueUrl | split("/")[-1]' "$state/events.json")

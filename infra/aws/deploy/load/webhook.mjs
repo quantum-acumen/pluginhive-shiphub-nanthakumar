@@ -18,7 +18,7 @@ export default function () {
   if (!test.scheduled()) return
   const index = test.stages[exec.scenario.name].offset + exec.scenario.iterationInTest
   const { carrierCode, trackingNumber } = shipments[index]
-  const eventId = 'day43-' + __ENV.SHIPHUB_LOAD_RUN + '-' + index
+  const eventId = 'performance-' + __ENV.SHIPHUB_LOAD_RUN + '-' + index
   const body = JSON.stringify({ eventId, carrierCode, trackingNumber, eventType: 'PICKED_UP',
     occurredAt: new Date().toISOString() })
   const signature = crypto.hmac('sha256', secret, body, 'hex')

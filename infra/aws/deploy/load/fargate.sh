@@ -3,16 +3,17 @@ set -Eeuo pipefail
 umask 077
 
 cd "$(git rev-parse --show-toplevel)"
-: "${AWS_REGION:?Set AWS_REGION}" "${DAY41_STATE:?Use the same DAY41_STATE as the Day 42 deployment}"
+: "${AWS_REGION:?Set AWS_REGION}"
 export AWS_PAGER=""
 directory=infra/aws/deploy/load
-[[ -s "$DAY41_STATE/foundation.json" ]] || { echo 'Deploy the lab and pass Day 42 verification first.' >&2; exit 1; }
-foundation="$DAY41_STATE/foundation.json"
-cluster=$(jq -er .Cluster "$foundation")
 account=$(aws sts get-caller-identity --query Account --output text)
+state=${SHIPHUB_DEPLOY_STATE:-${DAY41_STATE:-/tmp/shiphub-day41-$UID-$account-$AWS_REGION}}
+foundation="$state/foundation.json"
+[[ -s "$foundation" ]] || { echo 'Set SHIPHUB_DEPLOY_STATE to the saved deployment state, then pass deployment verification.' >&2; exit 1; }
+cluster=$(jq -er .Cluster "$foundation")
 repository=$(jq -er .AppRepository "$foundation")
 registry="$account.dkr.ecr.$AWS_REGION.amazonaws.com"
-tag="day43-k6-$(find "$directory" -maxdepth 1 \( -name '*.mjs' -o -name 'Dockerfile' \) -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum | cut -c1-24)"
+tag="performance-k6-$(find "$directory" -maxdepth 1 \( -name '*.mjs' -o -name 'Dockerfile' \) -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum | cut -c1-24)"
 image="$registry/$repository:$tag"
 
 action=${1:?Usage: fargate.sh publish | run <rates|webhook> <profile> <run-id>}
@@ -59,7 +60,7 @@ aws ecs describe-task-definition --task-definition "$api_revision" --output json
   jq -e --arg image "$image" --arg workload "$workload" '
   .taskDefinition |
   (.containerDefinitions[] | select(.name == "api")) as $api |
-  {family:"shiphub-day43-k6", networkMode, requiresCompatibilities, runtimePlatform, executionRoleArn,
+  {family:"shiphub-lab-performance-k6", networkMode, requiresCompatibilities, runtimePlatform, executionRoleArn,
     cpu:"512", memory:"1024", containerDefinitions:[{
       name:"api", image:$image, essential:true,
       environment:[{name:"SHIPHUB_LOAD_ORIGIN", value:"http://api.shiphub-day41.internal:4000"}],

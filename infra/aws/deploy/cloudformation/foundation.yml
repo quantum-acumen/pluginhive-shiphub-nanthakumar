@@ -418,7 +418,7 @@ Resources:
     Properties:
       DistributionConfig:
         Enabled: true
-        Comment: ShipHub Day 41 lab
+        Comment: ShipHub deployment lab
         ViewerCertificate: {CloudFrontDefaultCertificate: true}
         Origins:
           - Id: ShipHubAlb

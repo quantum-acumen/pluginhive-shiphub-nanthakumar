@@ -8,10 +8,11 @@ cd "$(git rev-parse --show-toplevel)"
 lab=shiphub-day41
 foundation_stack=shiphup-web-application
 deploy_dir=infra/aws/deploy
+export SHIPHUB_TASK_MONGO_PARAMETER=${SHIPHUB_TASK_MONGO_PARAMETER:-${DAY41_TASK_MONGO_PARAMETER:-}}
 export AWS_REGION=${AWS_REGION:?Set AWS_REGION}
 export AWS_PAGER=""
 account=$(aws sts get-caller-identity --query Account --output text)
-state=${DAY41_STATE:-/tmp/$lab-$UID-$account-$AWS_REGION}
+state=${SHIPHUB_DEPLOY_STATE:-${DAY41_STATE:-/tmp/$lab-$UID-$account-$AWS_REGION}}
 mkdir -p "$state"
 chmod 700 "$state"
 events="$foundation_stack-events"
@@ -167,7 +168,7 @@ preflight() {
   for stack in "$foundation_stack" "$events" "$runtime" "$services" "$observability"; do check_stack_name "$stack"; done
   [[ $(aws ssm get-parameter --name "$MONGO_PARAMETER_NAME" --query Parameter.Type --output text) == SecureString ]] ||
     { echo 'MONGO_PARAMETER_NAME must point to a SecureString in the deployment region.' >&2; return 1; }
-  echo 'Day 41 deployment preflight passed.'
+  echo 'ShipHub deployment preflight passed.'
 }
 
 foundation() {
@@ -366,14 +367,17 @@ release_directory() {
   local stack_id generation mongo_binding=standard
   stack_id=$(aws cloudformation describe-stacks --stack-name "$foundation_stack" --query 'Stacks[0].StackId' --output text) || return
   generation=${stack_id##*/}
-  [[ $generation =~ ^[a-f0-9-]{36}$ ]] || { echo 'Could not identify the live Day 41 foundation.' >&2; return 1; }
+  [[ $generation =~ ^[a-f0-9-]{36}$ ]] || { echo 'Could not identify the live ShipHub foundation.' >&2; return 1; }
   # Bind cached task definitions and migration results to the actual foundation and MongoDB binding.
-  if [[ -n ${DAY41_TASK_MONGO_PARAMETER:-} ]]; then
-    [[ $DAY41_TASK_MONGO_PARAMETER =~ ^/shiphub-day41/prod/isolated/[a-z0-9-]+$ ]] ||
-      { echo 'DAY41_TASK_MONGO_PARAMETER must name an isolated Day 41 SSM parameter.' >&2; return 1; }
-    mongo_binding="isolated-${DAY41_TASK_MONGO_PARAMETER##*/}"
+  if [[ -n ${SHIPHUB_TASK_MONGO_PARAMETER:-} ]]; then
+    [[ $SHIPHUB_TASK_MONGO_PARAMETER =~ ^/shiphub-day41/prod/isolated/[a-z0-9-]+$ ]] ||
+      { echo 'SHIPHUB_TASK_MONGO_PARAMETER must name an isolated deployment SSM parameter.' >&2; return 1; }
+    mongo_binding="isolated-${SHIPHUB_TASK_MONGO_PARAMETER##*/}"
   fi
-  printf '%s/releases/%s/day42/%s/%s\n' "$state" "$generation" "$mongo_binding" "$IMAGE_SHA"
+  local release="$state/releases/$generation/observability/$mongo_binding/$IMAGE_SHA"
+  local previous="$state/releases/$generation/day42/$mongo_binding/$IMAGE_SHA"
+  if [[ ! -d $release && -d $previous ]]; then release=$previous; fi
+  printf '%s\n' "$release"
 }
 
 release() {
@@ -383,9 +387,9 @@ release() {
     echo 'Run the foundation phase successfully in this account and region before release.' >&2
     return 1
   fi
-  if [[ -n ${DAY41_TASK_MONGO_PARAMETER:-} ]]; then
-    [[ $(aws ssm get-parameter --name "$DAY41_TASK_MONGO_PARAMETER" --query Parameter.Type --output text) == SecureString ]] ||
-      { echo 'The isolated Day 41 MongoDB parameter must be a SecureString.' >&2; return 1; }
+  if [[ -n ${SHIPHUB_TASK_MONGO_PARAMETER:-} ]]; then
+    [[ $(aws ssm get-parameter --name "$SHIPHUB_TASK_MONGO_PARAMETER" --query Parameter.Type --output text) == SecureString ]] ||
+      { echo 'The isolated MongoDB parameter must be a SecureString.' >&2; return 1; }
     check_stack_name "$runtime"
     deploy_runtime
   fi
@@ -463,7 +467,7 @@ status() {
   local cluster target origin path rc=0
   require_owned_stack "$foundation_stack" || rc=$?
   if (( rc == 1 )); then
-    echo "Day 41 is not running in $AWS_REGION. The $foundation_stack CloudFormation stack does not exist." >&2
+    echo "ShipHub is not running in $AWS_REGION. The $foundation_stack CloudFormation stack does not exist." >&2
     return 1
   fi
   (( rc == 0 )) || return "$rc"
@@ -475,7 +479,7 @@ status() {
   fi
   require_owned_stack "$services" || rc=$?
   if (( rc == 1 )); then
-    echo "The Day 41 foundation exists in $AWS_REGION. Run release to create the ECS services stack." >&2
+    echo "The ShipHub foundation exists in $AWS_REGION. Run release to create the ECS services stack." >&2
     return 1
   fi
   (( rc == 0 )) || return "$rc"
@@ -500,7 +504,7 @@ status() {
       map({port:.Target.Port,health:.TargetHealth.State})'
   curl -fsS "$origin/health/ready" |
     jq -e 'select(.status == "ok" and .dependencies.postgres == "ok" and .dependencies.mongodb == "ok" and .dependencies.sqs == "ok")'
-  for path in /internal/events/carrier /internal/events/shipment-status /internal/documents/day41/label /metrics /METRICS/; do
+  for path in /internal/events/carrier /internal/events/shipment-status /internal/documents/verification/label /metrics /METRICS/; do
     local method=GET response
     [[ $path != /internal/events/* ]] || method=POST
     response=$(curl --max-time 15 -sS -X "$method" -o /dev/null -w '%{http_code}' "$origin$path")
@@ -582,7 +586,7 @@ delete_stack() {
 destroy() {
   local rc=0 cluster task_arn name result count stack snapshot
   local -a tasks=()
-  echo "Day 41 teardown started at $(date -u +%FT%TZ) in $AWS_REGION."
+  echo "ShipHub teardown started at $(date -u +%FT%TZ) in $AWS_REGION."
   for stack in "$foundation_stack" "$events" "$runtime" "$services" "$observability"; do check_stack_name "$stack"; done
   require_owned_stack "$foundation_stack" || rc=$?
   (( rc < 2 )) || return "$rc"
@@ -665,7 +669,7 @@ destroy() {
   else
     echo 'No saved hosting resource IDs were available for exact ALB, RDS, NAT, and IPv4 verification.'
   fi
-  echo "Day 41 teardown checks finished at $(date -u +%FT%TZ) in $AWS_REGION."
+  echo "ShipHub teardown checks finished at $(date -u +%FT%TZ) in $AWS_REGION."
 }
 
 assert_gone() {

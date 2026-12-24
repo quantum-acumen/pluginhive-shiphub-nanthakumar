@@ -10,9 +10,9 @@ const monitored = {
   carrier: ['carrier-mock', 4010],
 }
 const collectorConfig = await readFile(new URL('../observability/collector.yml', import.meta.url), 'utf8')
-const isolatedMongo = process.env.DAY41_TASK_MONGO_PARAMETER?.trim()
+const isolatedMongo = (process.env.SHIPHUB_TASK_MONGO_PARAMETER || process.env.DAY41_TASK_MONGO_PARAMETER)?.trim()
 if (isolatedMongo && !/^\/shiphub-day41\/prod\/isolated\/[a-z0-9-]+$/.test(isolatedMongo)) {
-  throw new Error('DAY41_TASK_MONGO_PARAMETER must name an isolated Day 41 SSM parameter.')
+  throw new Error('SHIPHUB_TASK_MONGO_PARAMETER must name an isolated deployment SSM parameter.')
 }
 const readJson = async (file) => JSON.parse(await readFile(file, 'utf8'))
 const writeJson = (file, data) => writeFile(file, JSON.stringify(data, null, 2) + '\n')
@@ -23,7 +23,7 @@ const labNames = (data) => JSON.parse(JSON.stringify(data)
     (original) => isolatedMongo ? ':parameter' + isolatedMongo : original))
 
 async function runtimeTemplate() {
-  const source = await readJson(new URL('../Iam/iam-and-logs.cfn.json', import.meta.url))
+  const source = await readJson(new URL('../iam/iam-and-logs.cfn.json', import.meta.url))
   const template = labNames(source)
   template.Description = 'ShipHub lab execution roles, CloudWatch logs and task telemetry permissions.'
   template.Parameters = {
@@ -152,7 +152,7 @@ if (mode === 'runtime') {
     }
     if (mode === 'tasks') await writeJson(file, task)
   }
-  console.log('Day 41 task bindings passed the offline check.')
+  console.log('ShipHub task bindings passed the offline check.')
 } else {
   throw new Error('Usage: node prepare.mjs check | runtime <file> | tasks <directory>')
 }

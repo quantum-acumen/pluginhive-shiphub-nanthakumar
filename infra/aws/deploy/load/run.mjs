@@ -11,7 +11,7 @@ const [workload, profile, run] = process.argv.slice(2)
 plan(workload, profile)
 if (!/^[a-zA-Z0-9_-]{1,60}$/.test(run ?? '')) throw new Error('Pass a unique run ID.')
 const script = (name) => fileURLToPath(new URL('./' + name + '.mjs', import.meta.url))
-const dir = await mkdtemp(join(tmpdir(), 'shiphub-day43-'))
+const dir = await mkdtemp(join(tmpdir(), 'shiphub-performance-'))
 const fixtures = join(dir, 'data')
 const points = join(dir, 'points.jsonl')
 

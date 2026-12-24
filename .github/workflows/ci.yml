@@ -86,7 +86,7 @@ jobs:
       - name: Check the deployment plans offline
         run: |
           node infra/aws/deploy/planning/plan.mjs check
-          for script in infra/aws/deploy/*.sh infra/aws/deploy/tests/*.sh; do bash -n "$script" || exit; done
+          for script in infra/aws/deploy/*.sh infra/aws/deploy/load/*.sh infra/aws/deploy/tests/*.sh; do bash -n "$script" || exit; done
           bash infra/aws/deploy/tests/test-rollout.sh
           node infra/aws/deploy/planning/prepare.mjs check
           node --test infra/aws/deploy/tests/*.mjs

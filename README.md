@@ -6,15 +6,17 @@ ShipHub is a React/Vite seller and admin portal backed by a versioned Node.js AP
 
 - New developer. Set up [the local Compose stack](#run-the-complete-stack-with-docker-compose), try the [browser workflow](#browser-user-flow), and run [the tests](#tests-and-ci).
 - On-call operator. Open the [operations runbook](docs/RUNBOOK.md) for incident response, dashboard signals, and routine jobs.
-- Launch reviewer. Read the [production readiness checklist](docs/PRODUCTION-READINESS.md), the [Day 43 load-test results](infra/aws/deploy/runbooks/day43.md), and the [Day 44 alarm, rollback, and teardown evidence](infra/aws/deploy/runbooks/day44.md).
+- Launch reviewer. Read the [production readiness checklist](docs/PRODUCTION-READINESS.md), the [performance test results](infra/aws/deploy/runbooks/performance-testing.md), and the [alarm, rollback, and teardown evidence](infra/aws/deploy/runbooks/operations-evidence.md).
 
 ## AWS lab and observability
 
 The Sydney lab (`ap-southeast-2`) runs on ECS Fargate. CloudFormation manages the lab, and `infra/aws/deploy/lab.sh` handles provisioning, release, status, and teardown. Use the [AWS routine jobs](docs/RUNBOOK.md#routine-jobs) for operator commands and verify the intended account, region, and Budget before provisioning.
 
-- [Day 42 verification](infra/aws/deploy/runbooks/day42.md#deploy-verify-and-tear-down) checks deployed revisions, readiness, a synthetic shipment through delivery, and the corresponding logs, traces, and metrics.
-- [Day 43 load testing](infra/aws/deploy/runbooks/day43.md) covers isolated local k6 tests and same-region Fargate tests for rates and signed webhooks. Run Day 42 verification before sending AWS load.
-- [Day 44 dashboard and alarm procedures](docs/RUNBOOK.md#dashboard-guide) explain what each widget measures, how to verify an alert, and when to escalate.
+- [Deployment verification](infra/aws/deploy/runbooks/deployment-verification.md#deploy-verify-and-tear-down) checks deployed revisions, readiness, a synthetic shipment through delivery, and the corresponding logs, traces, and metrics.
+- [Performance testing](infra/aws/deploy/runbooks/performance-testing.md) covers isolated local k6 tests and same-region Fargate tests for rates and signed webhooks. Run deployment verification before sending AWS load.
+- [Dashboard and alarm procedures](docs/RUNBOOK.md#dashboard-guide) explain what each widget measures, how to verify an alert, and when to escalate.
+
+See the [cloud deployment plan](docs/cloud-deployment.md) and the [AWS naming and migration guide](infra/aws/deploy/runbooks/resource-naming.md) for resource names and compatibility settings.
 
 ## Order-status dashboard and CQRS
 
@@ -59,7 +61,7 @@ For a host-run API, start only `opensearch` with the same Compose files and set 
 
 To observe lag, restart the local API with `SEARCH_INDEX_DELAY_MS=5000` and create orders. Sample `curl -fsS http://localhost:4000/metrics | grep '^shiphub_search_index_lag_seconds '` each second. The gauge measures the age of the oldest pending search change through the OpenSearch refresh. It returns to zero when the backlog clears. The **Order search indexing lag** panel in Grafana charts the same metric. For Grafana sampling at the default 15-second scrape interval, use a delay of at least 20 seconds for the exercise and restore `SEARCH_INDEX_DELAY_MS=0` afterward.
 
-See the [Day 39 ADR](./docs/iteration-9.md#keep-opensearch-local-for-order-search) for the production decision and [Day 39 PR evidence](./docs/iteration-9.md#day-39-order-search) for API output and execution plans.
+See the [order search ADR](./docs/iteration-9.md#keep-opensearch-local-for-order-search) for the production decision and [recorded order search evidence](./docs/iteration-9.md#day-39-order-search) for API output and execution plans.
 
 ## Requirements
 
@@ -85,7 +87,7 @@ docker compose up --build
 
 Open `http://localhost:4000` and sign in using `ADMIN_EMAIL` and `ADMIN_PASSWORD` from the local `.env`. The API bootstraps that Admin account on startup. Compose starts the Order API, Tracking Service, mock carrier, MongoDB, and separate Order and Tracking PostgreSQL databases. The tracking database and service ports are bound to loopback for local inspection; the services use private Compose networking. Database files use named volumes and remain after containers restart or are recreated. Set `TRACKING_DOCUMENTS_BUCKET` to the private S3 bucket created by the Iteration 7 infrastructure template. `USER_ADMIN_API_KEY` remains available for administrative API clients, while the web app uses the Admin JWT.
 
-For an isolated test with local SQS and S3 emulation, use the [Day 43 Compose override](infra/aws/deploy/runbooks/day43.md#local-verification). Keep `.env` and generated credentials out of Git.
+For an isolated test with local SQS and S3 emulation, use the [performance testing Compose override](infra/aws/deploy/runbooks/performance-testing.md#local-verification). Keep `.env` and generated credentials out of Git.
 
 ```sh
 docker compose logs -f api

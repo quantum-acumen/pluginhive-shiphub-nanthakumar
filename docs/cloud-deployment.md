@@ -1,8 +1,8 @@
-# Day 40
+# ShipHub cloud deployment
 
 ## ADR 0040 — Deploy ShipHub on ECS with Fargate
 
-**Status** Proposed for Day 41. The repository contains the plan and deployment checks. Approval, accounts, and resources are open.
+**Status** Proposed at the time of this architecture decision. The repository contains the plan and deployment checks. Approval, accounts, and resources are open.
 
 ### Decision
 
@@ -44,7 +44,7 @@ Reopen the decision when ShipHub needs a Kubernetes-only operator or service-mes
 
 ## Cloud deployment plan
 
-The Day 41 target is ECS on Fargate. Production deployment is opt-in and remains disabled until the open settings have owners and approved values. No AWS resources are required to validate this plan. [Platform ADR and cost](#adr-0040--deploy-shiphub-on-ecs-with-fargate) · [Task definitions](../infra/aws/deploy/task-definitions/) · [GitHub deployment workflow](../.github/workflows/deploy.yml)
+The deployment target is ECS on Fargate. Production deployment is opt-in and remains disabled until the open settings have owners and approved values. No AWS resources are required to validate this plan. [Platform ADR and cost](#adr-0040--deploy-shiphub-on-ecs-with-fargate) · [Task definitions](../infra/aws/deploy/task-definitions/) · [GitHub deployment workflow](../.github/workflows/deploy.yml)
 
 ### Container and network plan
 
@@ -57,7 +57,7 @@ The Day 41 target is ECS on Fargate. Production deployment is opt-in and remains
 
 Deploy tasks to private subnets without public IPs. The public HTTPS ALB forwards to API port 4000 and targets `/health/ready`. Use an IP target group and an approved ACM certificate. The browser uses the same origin for static assets, REST, GraphQL and Socket.IO. Cloud Map private DNS names resolve API, Tracking Service and Carrier Mock. Permit 4007 only from the tracking worker, 4008 only from API, 4010 only from API, and 4000 from the ALB and Carrier Mock for signed webhook callbacks. Give the migration task network access to the two PostgreSQL databases and MongoDB. Confirm private DNS, outbound paths for ECR, SSM, CloudWatch, SQS and S3, and TLS connectivity to external database providers before enabling deployment.
 
-Each task has a distinct execution role and task role. The execution role reads only its SSM parameter ARNs, pulls its ECR repository, and writes its log streams. The existing tracking infrastructure supplies the API and worker application roles. The new template supplies empty application roles for Carrier Mock and migration, four execution roles, log groups, and the deploy role. Its deploy role can pass those eight roles to ECS. The IAM template assumes the GitHub OIDC provider already exists and SSM uses its AWS-managed key. For a customer-managed key, add a scoped `kms:Decrypt` grant to the applicable execution role and key policy before rollout. [Tracking roles](../infra/aws/tracking-events.yml) · [IAM and log group template](../infra/aws/deploy/Iam/iam-and-logs.cfn.json) · [ECS execution roles](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task_execution_IAM_role.html)
+Each task has a distinct execution role and task role. The execution role reads only its SSM parameter ARNs, pulls its ECR repository, and writes its log streams. The existing tracking infrastructure supplies the API and worker application roles. The new template supplies empty application roles for Carrier Mock and migration, four execution roles, log groups, and the deploy role. Its deploy role can pass those eight roles to ECS. The IAM template assumes the GitHub OIDC provider already exists and SSM uses its AWS-managed key. For a customer-managed key, add a scoped `kms:Decrypt` grant to the applicable execution role and key policy before rollout. [Tracking roles](../infra/aws/tracking-events.yml) · [IAM and log group template](../infra/aws/deploy/iam/iam-and-logs.cfn.json) · [ECS execution roles](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task_execution_IAM_role.html)
 
 ### Laptop versus AWS settings
 
@@ -107,7 +107,7 @@ Each task has a distinct execution role and task role. The execution role reads 
 
 Keep populated `.env` files, AWS credentials, and application secret values outside Git. The tracked `.env.example` files are local setup templates. Keep AWS credential fields empty in those templates. In AWS, supply application secrets through the named SSM parameters and AWS access through IAM roles. Keep database connection strings out of GitHub variables, plain task environment values, build arguments, and logs.
 
-### Day 41 handoff and release
+### Deployment handoff and release
 
 1. Approve the region and create the VPC topology, private discovery namespace, ECS cluster, target group, ALB, databases, endpoints or egress, and two **immutable-tag** ECR repositories. Deploy the existing tracking resources and planned IAM/logs template after reviewing account-specific permissions. Put the required database and application secrets in SSM. Verify the task security groups and the GitHub production environment's main-only rule.
 2. Set GitHub's nonsecret settings and the deploy role ARN. Keep the release gate disabled during setup. Render the initial definitions with the same settings and an actual main SHA using `node infra/aws/deploy/planning/plan.mjs render <output-directory>` with `DEPLOY_SETTINGS` and `IMAGE_SHA` set. Register the API, tracking, and carrier definitions and create their rolling ECS services at **desired count zero**. Attach the API ALB target group on port 4000, register all three internal names, and set the service networking. Registering task definitions and zero-count services prepares the services for the first release without pulling nonexistent images.
@@ -118,14 +118,14 @@ Keep populated `.env` files, AWS credentials, and application secret values outs
 
 ### Telemetry
 
-| Signal | Day 41 routing and operational check |
+| Signal | Deployment routing and operational check |
 | --- | --- |
 | Structured stdout/stderr | `awslogs` forwards to `/ecs/shiphub/api`, `/ecs/shiphub/tracking`, `/ecs/shiphub/carrier`, and `/ecs/shiphub/migration`. Retain service logs 14 days and migration logs 30 days. Use correlation IDs and task streams to trace operations. |
 | Built-in AWS metrics | ECS service CPU and memory utilization are available automatically for Fargate services. Start monitoring ALB healthy hosts, target 5xx and latency, and SQS visible messages, oldest-message age and DLQ depth. Container Insights, dashboards and alarms may incur charges. |
 | Application metrics | **Open.** Use an approved private ADOT collector to scrape the API and worker `/metrics`. Decide on CloudWatch EMF versus Managed Prometheus before enabling exports. Measure series cardinality and set a retention budget. |
 | Traces | **Open.** Route existing OTLP traces from API and tracking to the private collector, then use AWS X-Ray with a collector-specific IAM role and an explicit sampling policy. |
 
-[Amazon ECS CloudWatch metrics](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/cloudwatch-metrics.html) · [IAM and log group template](../infra/aws/deploy/Iam/iam-and-logs.cfn.json)
+[Amazon ECS CloudWatch metrics](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/cloudwatch-metrics.html) · [IAM and log group template](../infra/aws/deploy/iam/iam-and-logs.cfn.json)
 
 ### Open decisions
 
@@ -150,8 +150,8 @@ Propose ECS on Fargate for ShipHub. The API/frontend, tracking worker, carrier m
 | Requirement | Evidence |
 | --- | --- |
 | Platform choice and estimate | [ADR 0040](#adr-0040--deploy-shiphub-on-ecs-with-fargate) estimates $0.67 for an eight-hour class day and $61.23 for continuous monthly ECS compute and public ingress, before databases, network egress and telemetry. |
-| Roles, secrets, ports and liveness | [API task definition](../infra/aws/deploy/task-definitions/api.json) has separate role references, SSM paths, a full-SHA image placeholder, ports 4000 and 4007, and the 4000 liveness probe. [IAM and log group policy](../infra/aws/deploy/Iam/iam-and-logs.cfn.json) scopes secret reads to those names. |
-| Settings, telemetry, and owners | [Laptop versus AWS settings](#laptop-versus-aws-settings) lists the environment differences. [Day 41 handoff](#day-41-handoff-and-release) describes release steps, with telemetry and open decisions below. |
+| Roles, secrets, ports and liveness | [API task definition](../infra/aws/deploy/task-definitions/api.json) has separate role references, SSM paths, a full-SHA image placeholder, ports 4000 and 4007, and the 4000 liveness probe. [IAM and log group policy](../infra/aws/deploy/iam/iam-and-logs.cfn.json) scopes secret reads to those names. |
+| Settings, telemetry, and owners | [Laptop versus AWS settings](#laptop-versus-aws-settings) lists the environment differences. [Deployment handoff](#deployment-handoff-and-release) describes release steps, with telemetry and open decisions below. |
 | CI trigger and offline tests | [Deployment workflow](../.github/workflows/deploy.yml) waits for successful push CI on main. [CI verification](../.github/workflows/ci.yml) runs the plan and rollout checks without AWS credentials. |
 
 ### Local results

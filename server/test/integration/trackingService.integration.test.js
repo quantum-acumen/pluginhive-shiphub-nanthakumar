@@ -15,7 +15,7 @@ function trackingMessage(overrides = {}) {
     version: 1,
     eventId: 'carrier:event-123',
     occurredAt: '2026-12-10T10:00:00.000Z',
-    correlationId: 'flow-7-day-31',
+    correlationId: 'tracking-event-flow-7',
     payload: {
       carrierCode: 'swiftship',
       event: {
@@ -77,9 +77,9 @@ test('Order and Tracking services apply a queued event with the same correlation
       sellerId: 'seller-1', orderId: 'order-1', shipmentStatus: 'PickedUp', eventId: 'event-123',
     }))
     expect(database.finishEvent).toHaveBeenCalledWith('carrier:event-123')
-    expect(trackingLogs.info.mock.calls[0][1].correlationId).toBe('flow-7-day-31')
-    expect(JSON.parse(apiLog.mock.calls.find(([line]) => line.includes('tracking_applied'))[0]).correlationId).toBe('flow-7-day-31')
-    expect(JSON.parse(apiErrorLog.mock.calls[0][0]).correlationId).toBe('flow-7-day-31')
+    expect(trackingLogs.info.mock.calls[0][1].correlationId).toBe('tracking-event-flow-7')
+    expect(JSON.parse(apiLog.mock.calls.find(([line]) => line.includes('tracking_applied'))[0]).correlationId).toBe('tracking-event-flow-7')
+    expect(JSON.parse(apiErrorLog.mock.calls[0][0]).correlationId).toBe('tracking-event-flow-7')
   } finally {
     apiLog.mockRestore()
     apiErrorLog.mockRestore()

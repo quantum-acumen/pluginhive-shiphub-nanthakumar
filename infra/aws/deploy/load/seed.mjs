@@ -14,7 +14,7 @@ if (!admin) throw new Error('Set USER_ADMIN_API_KEY from the isolated lab.')
 const { iterations } = plan('webhook', profile)
 const shipmentCount = flags.includes('--rates-only') ? 0 : iterations
 const ordersPath = '/api/v1/orders'
-const correlation = 'day43-seed-' + randomUUID()
+const correlation = 'performance-seed-' + randomUUID()
 
 async function request(method, path, { token, body, idempotencyKey, documentPending = false } = {}) {
   let response
@@ -53,7 +53,7 @@ async function createSeller(carrierId, key) {
   const email = correlation + '-' + randomBytes(3).toString('hex') + '@example.test'
   const password = randomBytes(24).toString('hex')
   await request('POST', '/api/v1/sellers', { token: admin,
-    body: { name: 'Day 43 Load Seller', email, password, address: 'Austin, TX', carrierIds: [carrierId] } })
+    body: { name: 'Load Test Seller', email, password, address: 'Austin, TX', carrierIds: [carrierId] } })
   const loginResult = await login(key, email, password)
   if (loginResult.token) return loginResult.token
   const temporary = loginResult.passwordChangeToken
@@ -70,7 +70,7 @@ async function createSeller(carrierId, key) {
 const date = (days) => new Date(Date.now() + days * 86_400_000).toISOString().slice(0, 10)
 async function createOrder(token) {
   return request('POST', ordersPath, { token, idempotencyKey: randomUUID(), body: {
-    customerName: 'Day 43 Load Customer', origin: 'Austin, TX', destination: 'Dallas, TX',
+    customerName: 'Load Test Customer', origin: 'Austin, TX', destination: 'Dallas, TX',
     shipmentDate: date(0), estimatedDelivery: date(5), packageCount: 1, weightKg: 2,
   } })
 }

@@ -2,9 +2,9 @@
 
 ## Access and the first five minutes
 
-Work from the repository root. Use the Sydney lab operator role for AWS and the approved MongoDB project for provider metrics. Read access covers CloudFormation, ECS, ELB, CloudWatch Logs and alarms, X-Ray, SQS attributes, RDS metadata, SNS subscription status and AWS Budgets. Deploy, scale, rotate and teardown operations need operator permissions and explicit authorization for the target lab. Use a test seller and the simulated carrier. Keep [Day 42 verification](../infra/aws/deploy/runbooks/day42.md) and the [production readiness checklist](PRODUCTION-READINESS.md) open.
+Work from the repository root. Use the Sydney lab operator role for AWS and the approved MongoDB project for provider metrics. Read access covers CloudFormation, ECS, ELB, CloudWatch Logs and alarms, X-Ray, SQS attributes, RDS metadata, SNS subscription status and AWS Budgets. Deploy, scale, rotate and teardown operations need operator permissions and explicit authorization for the target lab. Use a test seller and the simulated carrier. Keep [deployment verification](../infra/aws/deploy/runbooks/deployment-verification.md) and the [production readiness checklist](PRODUCTION-READINESS.md) open.
 
-1. Record UTC time and confirm which environment owns the alarm. Set the profile and region shown below, and set `DAY41_STATE` to the saved directory for this deployment. Keep commands that read credentials out of transcripts.
+1. Record UTC time and confirm which environment owns the alarm. Set the profile and region shown below, and set `SHIPHUB_DEPLOY_STATE` to the saved directory for this deployment. Keep commands that read credentials out of transcripts.
 2. Run the first command from the alarm description. Check ECS and the public readiness endpoint. A readiness failure can be caused by an API task, PostgreSQL, MongoDB or SQS.
 3. Open **CloudWatch → Dashboards → ShipHub-Day42-ap-southeast-2**. Compare the alarm timestamp against readiness, queue age and recent errors. Use a correlation ID to find the corresponding trace in X-Ray.
 4. Record affected workflows, last known good revision, and any intentional deployment or drill. Escalate to the lab operator before making changes. Keep the original and replacement values for any manual change, with secrets represented only by parameter names or version numbers.
@@ -13,13 +13,14 @@ Work from the repository root. Use the Sydney lab operator role for AWS and the 
 export AWS_PROFILE=shiphub-admin AWS_REGION=ap-southeast-2
 date -u +%FT%TZ
 aws sts get-caller-identity --query 'length(Account)' --output text
+export SHIPHUB_DEPLOY_STATE=/path/to/saved/deployment-state
 bash infra/aws/deploy/lab.sh status
 ```
 
-The identity command returns the account ID length. Compare the selected profile against the operator's approved account in your own session. Mask the account ID and personal email addresses in evidence. For queue alarms, read the queue URLs from the saved events outputs and set `TRACKING_QUEUE_URL` and `TRACKING_DLQ_URL` privately before running their first commands.
+Replace the example state path with the one used at deployment. The default is `/tmp/shiphub-day41-<uid>-<account>-<region>`. The identity command returns the account ID length. Compare the selected profile against the operator's approved account in your own session. Mask the account ID and personal email addresses in evidence. For queue alarms, read the queue URLs from the saved events outputs and set `TRACKING_QUEUE_URL` and `TRACKING_DLQ_URL` privately before running their first commands.
 
 ```bash
-jq -er '.TrackingQueueUrl, .TrackingDlqUrl' "$DAY41_STATE/events.json"
+jq -er '.TrackingQueueUrl, .TrackingDlqUrl' "$SHIPHUB_DEPLOY_STATE/events.json"
 ```
 
 ## Dashboard guide
@@ -28,7 +29,7 @@ jq -er '.TrackingQueueUrl, .TrackingDlqUrl' "$DAY41_STATE/events.json"
 | --- | --- | --- |
 | Front door requests | Traffic follows the test window. Idle minutes can have zero requests. | Requests drop to zero during expected traffic or climb beyond the tested profile. Compare ALB target requests with CloudFront viewer requests when CloudFront is enabled. |
 | Front door errors | No sustained ALB or target 5xx. Some 4xx can come from invalid credentials or a planned stress test. | 5xx persist, or 4xx rise with failed sign-ins or rejected webhooks. Inspect status codes before latency. |
-| Front door latency (seconds) | Percentiles track the endpoint mix. Compare like workloads and use Day 43 for endpoint-specific targets. | The same workload becomes slower or breaches its target. Sydney rates already breached the Day 43 targets. |
+| Front door latency (seconds) | Percentiles track the endpoint mix. Compare like workloads and use the [performance test guide](../infra/aws/deploy/runbooks/performance-testing.md) for endpoint-specific targets. | The same workload becomes slower or breaches its target. Sydney rates already breached the recorded latency targets. |
 | order-service · utilization and readiness | App readiness 1 and one healthy ALB target. | Readiness is zero or missing, healthy targets drop, or CPU or memory climbs persistently. |
 | tracking-service · utilization and readiness | App readiness 1 and worker CPU and memory below their limits. | Readiness drops or disappears, or utilization rises alongside growing queue age. |
 | carrier-mock · utilization and readiness | App readiness 1 and modest CPU and memory during test traffic. | Readiness drops or disappears, or utilization rises with quote failures and webhook retries. |
@@ -65,7 +66,7 @@ jq -er '.TrackingQueueUrl, .TrackingDlqUrl' "$DAY41_STATE/events.json"
    bash infra/aws/deploy/lab.sh status
    ```
 
-- **Fixed when** — One API task is running and healthy, public readiness is OK, and the alarm returns to `OK`. Use the Day 42 journey to confirm seller and tracking recovery.
+- **Fixed when** — One API task is running and healthy, public readiness is OK, and the alarm returns to `OK`. Use the deployment verification journey to confirm seller and tracking recovery.
 
 ### Tracking queue backlog
 <!-- alarm: TrackingQueueDepthAlarm -->
@@ -162,7 +163,7 @@ bash infra/aws/deploy/lab.sh preflight
 bash infra/aws/deploy/lab.sh foundation
 ```
 
-Timing reference — Day 43 foundation, events and runtime took about 19 minutes in the recorded Sydney run. During initial deployment expect missing health data until the API becomes healthy. The API alarm is created by release or the alarms job. The SQS alarms depend on traffic.
+Timing reference — The Sydney performance test foundation, events and runtime took about 19 minutes. During initial deployment expect missing health data until the API becomes healthy. The API alarm is created by release or the alarms job. The SQS alarms depend on traffic.
 
 ### Deploy
 
@@ -174,7 +175,7 @@ bash infra/aws/deploy/lab.sh release
 node infra/aws/deploy/verification/verify.mjs
 ```
 
-Timing reference — The Day 43 candidate migration took 66 seconds and the ECS stack update took 160 seconds. Add image publication and the Day 42 journey. A healthy rolling deploy should keep the API alarm in `OK`. Queue alarms can fire if the worker stops processing for long enough.
+Timing reference — The performance test candidate migration took 66 seconds and the ECS stack update took 160 seconds. Add image publication and the deployment verification journey. A healthy rolling deploy should keep the API alarm in `OK`. Queue alarms can fire if the worker stops processing for long enough.
 
 For an alarm-only change on an existing lab, verify the current release first, then update the events and observability stacks with the approved subscription settings.
 
@@ -192,7 +193,7 @@ bash infra/aws/deploy/lab.sh release
 node infra/aws/deploy/verification/verify.mjs
 ```
 
-Timing — The Day 44 API revision rollback took 164 seconds to restore the saved revision. Allow additional time for the full Day 42 verification. A healthy rollback should retain API availability. Watch queue age and API health if a task fails to start. An incompatible data migration requires a separate recovery procedure.
+Timing — The API revision rollback rehearsal took 164 seconds to restore the saved revision. Allow additional time for the full deployment verification. A healthy rollback should retain API availability. Watch queue age and API health if a task fails to start. An incompatible data migration requires a separate recovery procedure.
 
 For an API-only rollback with a compatible worker and schema, set `PREVIOUS_API_TASK_ARN` privately to the saved task revision and update the lab service stack. The revision check returns `True` after ECS selects the expected revision.
 
@@ -231,4 +232,4 @@ bash infra/aws/deploy/lab.sh destroy
 bash infra/aws/deploy/budget.sh verify
 ```
 
-Timing reference — The Day 44 teardown rehearsal took **21 minutes 22 seconds**, including 770 seconds for the foundation stack. The lab removes the observability stack before shutting down services. An already queued notification may still arrive during cleanup. [Day 44 teardown evidence](../infra/aws/deploy/runbooks/day44.md#aws-teardown-rehearsal)
+Timing reference — The recorded teardown rehearsal took **21 minutes 22 seconds**, including 770 seconds for the foundation stack. The lab removes the observability stack before shutting down services. An already queued notification may still arrive during cleanup. [teardown evidence](../infra/aws/deploy/runbooks/operations-evidence.md#aws-teardown-rehearsal)

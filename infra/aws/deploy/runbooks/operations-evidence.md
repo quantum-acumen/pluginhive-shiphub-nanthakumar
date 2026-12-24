@@ -1,4 +1,4 @@
-# Day 44 evidence and peer drill
+# ShipHub operations evidence and peer drill
 
 ## Live Sydney evidence
 

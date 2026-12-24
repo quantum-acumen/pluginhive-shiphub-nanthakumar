@@ -130,7 +130,7 @@ if (mode === 'render') {
   const sha = 'a'.repeat(40)
   renderedTasks(valid, sha)
   renderedTasks({ ...valid, OPENSEARCH_URL: '' }, sha)
-  const iam = await read('../Iam/iam-and-logs.cfn.json')
+  const iam = await read('../iam/iam-and-logs.cfn.json')
   for (const name of tasks) {
     const title = name[0].toUpperCase() + name.slice(1)
     const [container] = templates[name].containerDefinitions
@@ -164,7 +164,7 @@ if (mode === 'render') {
     assert.throws(() => databaseAddress({ NODE_ENV: 'production' }, name), /required/)
     assert.equal(databaseAddress({ NODE_ENV: 'development', [name]: address }, name), address)
   }
-  console.log('Day 40 offline check passed for API, tracking worker, carrier mock and migration.')
+  console.log('ShipHub deployment plan check passed for API, tracking worker, carrier mock and migration.')
   console.log('Verified immutable images, distinct IAM roles, SSM references, port/probe wiring and production database guards.')
 } else {
   fail('Usage: node plan.mjs check | render <output-directory>')
