@@ -9,8 +9,8 @@ import { promisify } from 'node:util'
 
 const run = promisify(execFile)
 const dir = fileURLToPath(new URL('.', import.meta.url))
-const lab = 'shiphub-day41'
-const stack = 'shiphup-web-application'
+const lab = 'shiphub-lab'
+const stack = 'shiphub-lab-foundation'
 const services = { api: 'order-service', tracking: 'tracking-service', carrier: 'carrier-mock' }
 const tasks = Object.keys(services)
 const names = Object.values(services)
@@ -119,7 +119,7 @@ async function telemetry(delivery) {
 
   const queries = names.map((name, index) => ({
     Id: 'service' + index,
-    MetricStat: { Metric: { Namespace: 'ShipHub/Day42', MetricName: metricName,
+    MetricStat: { Metric: { Namespace: 'ShipHub/Lab', MetricName: metricName,
       Dimensions: [{ Name: 'service', Value: name }] }, Period: 60, Stat: 'Maximum' },
   }))
   const metrics = await waitFor('4 metrics', async () => {
@@ -139,12 +139,13 @@ async function main() {
   let stage = '1 ECS rollout'
   try {
     const { Account } = await aws('sts', 'get-caller-identity')
-    const state = process.env.DAY41_STATE ?? '/tmp/' + lab + '-' + process.getuid() + '-' + Account + '-' + region
+    const state = process.env.SHIPHUB_DEPLOY_STATE || '/tmp/' + lab + '-' + process.getuid() + '-' + Account + '-' + region
     const { Stacks: [foundation] } = await aws('cloudformation', 'describe-stacks', '--stack-name', stack)
     const generation = foundation.StackId.split('/').at(-1)
     const outputs = Object.fromEntries(foundation.Outputs.map(({ OutputKey, OutputValue }) => [OutputKey, OutputValue]))
-    const binding = process.env.DAY41_TASK_MONGO_PARAMETER
-    const release = join(state, 'releases', generation, 'day42', binding ? 'isolated-' + binding.split('/').at(-1) : 'standard', sha)
+    const binding = process.env.SHIPHUB_TASK_MONGO_PARAMETER
+    const mongoBinding = binding ? 'isolated-' + binding.split('/').at(-1) : 'standard'
+    const release = join(state, 'releases', generation, 'observability', mongoBinding, sha)
     const revisions = await Promise.all(tasks.map(async (task) => {
       const recorded = (await readFile(join(release, task + '.arn'), 'utf8')).trim()
       const drill = process.env['VERIFY_' + task.toUpperCase() + '_REVISION']
@@ -164,13 +165,13 @@ async function main() {
     console.log('PASS 1 ECS rollout · api, tracking, carrier')
 
     stage = '2 readiness and public isolation'
-    // Reuse the Day 41 ALB and dependency checks after verifying the intended revisions.
+    // Reuse the deployment ALB and dependency checks after verifying the intended revisions.
     console.log(await child('bash', '../lab.sh', ['status']))
     console.log(await child('bash', '../lab.sh', ['probe']))
     console.log('PASS 2 readiness and public isolation')
 
     stage = '3 delivered shipment'
-    const correlationId = 'day42-' + randomUUID()
+    const correlationId = 'verification-' + randomUUID()
     const startedAt = Date.now()
     console.log('Run ' + correlationId + ' started ' + new Date(startedAt).toISOString())
     const delivery = JSON.parse(await child('node', 'journey.mjs', ['verify', correlationId], {

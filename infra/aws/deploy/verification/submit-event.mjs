@@ -1,5 +1,5 @@
 const [correlationId, carrierCode, trackingNumber, eventType = 'PICKED_UP'] = process.argv.slice(1)
-const response = await fetch('http://carrier.shiphub-day41.internal:4010/events', {
+const response = await fetch('http://carrier.shiphub-lab.internal:4010/events', {
   method: 'POST',
   headers: {
     'Content-Type': 'application/json',

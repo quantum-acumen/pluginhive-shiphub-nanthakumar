@@ -4,7 +4,7 @@
 
 ShipHub lets Admins manage sellers, carriers, and orders. Sellers create and fulfill their own orders, compare authorized quotes, generate labels and manifests, and follow shipment progress. The Order Service handles authentication, commands, fulfillment, and the seller dashboard read model. The Tracking Service consumes tracking and document jobs, maintains its processing ledger and document index, and stores documents in private S3. Carrier Mock supplies the carrier API implemented in this repository.
 
-This document follows the current checkout. The [module architecture](architecture.md), [operations runbook](operations.md), and [Day 38 projection evidence](iteration-9.md#day-38-order-status-dashboard) provide supporting detail.
+This document follows the current checkout. The [module architecture](architecture.md), [operations runbook](operations.md), and [order projection evidence](iteration-9.md#day-38-order-status-dashboard) provide supporting detail.
 
 ## 2. Technology stack overview
 
@@ -418,7 +418,7 @@ Carrier connection settings are service configuration. `createCarrierClient` use
 
 PostgreSQL records seller permissions in the many-to-many `seller_carriers` table. Active mappings to active carriers appear in the seller's list. Rate comparison, selection, and label generation also require an implemented integration. Seller identity comes from authentication or, for authorized Admin fulfillment, from the persisted order. React filtering aids navigation. The server independently checks scopes and allowed carrier codes for direct API requests. Deactivating or deleting a carrier through REST sets its active flag false. Assignments and historical shipment data remain, and existing documents can still be read through the owned order. New rate and label operations exclude the inactive carrier. A rate selected earlier must be revalidated before a new label.
 
-Sources. [Carrier UI](../client/src/components/ReferenceManager.tsx), [carrier routes](../server/routes/carriers.js), [carrier client](../server/services/carrierClient.js), [carrier codes](../server/constants/carrierCodes.js), [mock profiles](../carrier-mock/rates.js), [constraints and initial data](../server/db/postgres-schema.sql).
+Sources. [Carrier UI](../client/src/components/ReferenceManager.tsx), [carrier routes](../server/routes/carriers.js), [carrier client](../server/services/carrierClient.js), [legacy carrier fixtures](../server/db/migrations/legacy-carrier-rate-cards.json), [mock profiles](../carrier-mock/rates.js), [constraints and initial data](../server/db/postgres-schema.sql).
 
 ## 8. Complete order lifecycle explanation
 
@@ -566,7 +566,6 @@ Sources. [Tracing instrumentation](../observability/tracing.js), [metrics implem
 | Finding | Impact and evidence |
 | --- | --- |
 | Public legacy registration route | A caller can reach `POST /api/v1/auth/register` directly without an Admin JWT. Admin-only seller creation is a UI convention for normal onboarding, not the sole backend path. See [auth router](../server/routes/auth.js) |
-| `abc_post` webhook code mismatch | Carrier Mock and rate integration accept `abc_post`. The queued webhook route uses a carrier-code pattern limited to letters, digits and hyphens, so a correctly signed `abc_post` event can receive `400` before enqueue. The synchronous fallback has a different validation path. See [configured codes](../server/constants/carrierCodes.js), [mock profiles](../carrier-mock/rates.js), and [queued intake](../server/routes/webhooks.js) |
 | Mock lifecycle and document boundaries | Production quotes, provider pickup booking, voiding, carrier address validation and return-to-sender workflows have no current adapters. Manual milestones and local manifests support the demo. Without a queue, automatic S3 document jobs are skipped. See [carrier mock](../carrier-mock/server.js) and [shipment service](../server/services/shipmentService.js) |
 | Cross-store and queue consistency | Seller creation has compensation rather than a distributed transaction. Seller update can commit one store before a second fails. Order and shipment updates or document publication can fail between writes. Completed worker-event deduplication and conditional writes support retries; concurrent processing is not an exactly-once transaction. See [seller router](../server/routes/sellers.js), [shipment service](../server/services/shipmentService.js), and [tracking ledger](../tracking-service/db.js) |
 | Real-time delivery and telemetry gaps | Socket.IO notifications come from the internal carrier callback. Manual updates and synchronous fallback do not emit through that callback; clients use detail updates or polling. Grafana lacks provisioned projection lag/general API latency panels, and CloudWatch lacks notification actions. See [internal events](../server/internalEventsApp.js), [seller dashboard](../client/src/components/SellerDashboard.tsx), and [Grafana dashboard](../observability/grafana/dashboards/shiphub-overview.json) |
@@ -588,7 +587,7 @@ Sources. [Tracing instrumentation](../observability/tracing.js), [metrics implem
 | React screens | `RateConfigurationDialog.tsx`, `ReferencePagination.tsx`, `hooks/useReferencePage.ts` | `App.tsx`, `App.css`, `ReferenceManager.tsx`, `AdminSellersPanel.tsx`, `SellerDashboard.tsx`, `SellerLogin.tsx`, `SetSellerPassword.tsx`, `auth/AuthProvider.tsx` |
 | Frontend API | `rateConfigurations.ts` | `auth.ts`, `orders.ts`, `references.ts` |
 | API and application | | `app.js`, `index.js`, `realtime.js`, `routes/carriers.js`, `routes/sellers.js` |
-| Services | `referenceFilters.js` | `authService.js`, `orderService.js`, `rateService.js`, `referenceService.js`, `userService.js`, `constants/carrierCodes.js`, `utils/validations.js` |
+| Services | `referenceFilters.js` | `authService.js`, `orderService.js`, `rateService.js`, `referenceService.js`, `userService.js`, `utils/validations.js` |
 | Data | `repositories/carrierRateCardRepository.js` | `db/postgres-schema.sql`, `models/Order.js`, `models/Shipment.js`, `models/users.js`, `repositories/orderRepository.js`, `repositories/referenceRepository.js`, `repositories/userRepository.js` |
 | Verification and configuration | | `server/scripts/validate-postgres-schema.js`, `server/test/integration/database.integration.test.js`, `.env.example`, `docker-compose.yml`, `docs/endtoend.md` |
 

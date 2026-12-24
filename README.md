@@ -2,6 +2,22 @@
 
 ShipHub is a React/Vite seller and admin portal backed by a versioned Node.js API. Orders and user accounts are stored in MongoDB; seller and carrier reference data, services, and editable shipping rates are stored in PostgreSQL. Admins and sellers use the same email/password login and receive role-specific JWT access. Sellers can only access assigned orders; admins can manage orders and seller accounts. A mock carrier runs alongside the API in Docker Compose for availability checks, labels, and signed tracking webhooks.
 
+## Start here
+
+- New developer. Set up [the local Compose stack](#run-the-complete-stack-with-docker-compose), try the [browser workflow](#browser-user-flow), and run [the tests](#tests-and-ci).
+- On-call operator. Open the [operations runbook](docs/RUNBOOK.md) for incident response, dashboard signals, and routine jobs.
+- Launch reviewer. Read the [production readiness checklist](docs/PRODUCTION-READINESS.md), the [performance test results](infra/aws/deploy/runbooks/performance-testing.md), and the [alarm, rollback, and teardown evidence](infra/aws/deploy/runbooks/operations-evidence.md).
+
+## AWS lab and observability
+
+The Sydney lab (`ap-southeast-2`) runs on ECS Fargate. New deployments use the `shiphub-lab` names directly. Use the original deployment scripts to clean up any older lab before provisioning a new one. CloudFormation manages the lab, and `infra/aws/deploy/lab.sh` handles provisioning, release, status, and teardown. Use the [AWS routine jobs](docs/RUNBOOK.md#routine-jobs) for operator commands and verify the intended account, region, and Budget before provisioning.
+
+- [Deployment verification](infra/aws/deploy/runbooks/deployment-verification.md#deploy-verify-and-tear-down) checks deployed revisions, readiness, a synthetic shipment through delivery, and the corresponding logs, traces, and metrics.
+- [Performance testing](infra/aws/deploy/runbooks/performance-testing.md) covers isolated local k6 tests and same-region Fargate tests for rates and signed webhooks. Run deployment verification before sending AWS load.
+- [Dashboard and alarm procedures](docs/RUNBOOK.md#dashboard-guide) explain what each widget measures, how to verify an alert, and when to escalate.
+
+See the [cloud deployment plan](docs/cloud-deployment.md) and the [AWS naming and migration guide](infra/aws/deploy/runbooks/resource-naming.md) for resource names and compatibility settings.
+
 ## Order-status dashboard and CQRS
 
 The seller dashboard reads the indexed MongoDB `order_status_view` through `GET /dashboard/orders` (also `GET /api/v1/dashboard/orders`). The endpoint requires a seller access token, supports `page`, `pageSize`, and `customerName`, and scopes results to the signed-in seller. The read model contains the order and shipment statuses, carrier, tracking number, and the fields displayed in the order list.
@@ -45,11 +61,11 @@ For a host-run API, start only `opensearch` with the same Compose files and set 
 
 To observe lag, restart the local API with `SEARCH_INDEX_DELAY_MS=5000` and create orders. Sample `curl -fsS http://localhost:4000/metrics | grep '^shiphub_search_index_lag_seconds '` each second. The gauge measures the age of the oldest pending search change through the OpenSearch refresh. It returns to zero when the backlog clears. The **Order search indexing lag** panel in Grafana charts the same metric. For Grafana sampling at the default 15-second scrape interval, use a delay of at least 20 seconds for the exercise and restore `SEARCH_INDEX_DELAY_MS=0` afterward.
 
-See the [Day 39 ADR](./docs/iteration-9.md#keep-opensearch-local-for-order-search) for the production decision and [Day 39 PR evidence](./docs/iteration-9.md#day-39-order-search) for API output and execution plans.
+See the [order search ADR](./docs/iteration-9.md#keep-opensearch-local-for-order-search) for the production decision and [recorded order search evidence](./docs/iteration-9.md#day-39-order-search) for API output and execution plans.
 
 ## Requirements
 
-- Node.js 20.19 or newer
+- Node.js 22.12 or newer for the full stack, matching the Node.js 22 line used in CI
 - npm
 - Docker and Docker Compose for the complete database-backed setup
 
@@ -60,17 +76,18 @@ Use Bash and OpenSSL 3 to create the local PostgreSQL CA and the certificates fo
 ```sh
 test -f .env || cp .env.example .env
 # Set ADMIN_EMAIL, ADMIN_PASSWORD, USER_ADMIN_API_KEY, JWT_SECRET,
-# CARRIER_MOCK_API_KEY, CARRIER_WEBHOOK_SECRET, INTERNAL_EVENT_SECRET,
-# AWS_REGION, TRACKING_QUEUE_URL, TRACKING_DLQ_URL, TRACKING_DOCUMENTS_BUCKET,
-# and CLIENT_ORIGIN in .env. Deploy the tracking-events template first and
-# copy the queue and bucket names from its outputs. Generate secrets with:
-# node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"
+# CARRIER_MOCK_API_KEY, CARRIER_WEBHOOK_SECRET, and INTERNAL_EVENT_SECRET.
+# Set AWS_REGION, TRACKING_QUEUE_URL, TRACKING_DLQ_URL, and TRACKING_DOCUMENTS_BUCKET
+# for an authorized sandbox. For the Compose UI, set CLIENT_ORIGIN to
+# http://localhost:4000, or to the URL matching your API_PORT.
 chmod 600 .env
 bash infra/local/create-postgres-tls.sh
 docker compose up --build
 ```
 
 Open `http://localhost:4000` and sign in using `ADMIN_EMAIL` and `ADMIN_PASSWORD` from the local `.env`. The API bootstraps that Admin account on startup. Compose starts the Order API, Tracking Service, mock carrier, MongoDB, and separate Order and Tracking PostgreSQL databases. The tracking database and service ports are bound to loopback for local inspection; the services use private Compose networking. Database files use named volumes and remain after containers restart or are recreated. Set `TRACKING_DOCUMENTS_BUCKET` to the private S3 bucket created by the Iteration 7 infrastructure template. `USER_ADMIN_API_KEY` remains available for administrative API clients, while the web app uses the Admin JWT.
+
+For an isolated test with local SQS and S3 emulation, use the [performance testing Compose override](infra/aws/deploy/runbooks/performance-testing.md#local-verification). Keep `.env` and generated credentials out of Git.
 
 ```sh
 docker compose logs -f api
@@ -97,7 +114,7 @@ npm run dev
 
 In a second terminal, run the Tracking Service with `npm run start:tracking`. It consumes the configured SQS queue, uses the isolated tracking database, and needs access to the private bucket named by `TRACKING_DOCUMENTS_BUCKET`. For AWS setup and additional environment values, see [the Iteration 7 documentation](./docs/iteration-7.md#run-and-configure).
 
-The API listens on `http://localhost:4000`; Vite runs on `http://localhost:5173` and proxies `/api/v1` to the API. The API reads `MONGODB_URI`, `DATABASE_URL`, `PORT`, `HOST`, `CLIENT_ORIGIN`, `JWT_SECRET`, `ADMIN_EMAIL`, `ADMIN_PASSWORD`, carrier settings, and `INTERNAL_EVENT_SECRET` from the root `.env`. Generate a 32-byte internal secret even for local API runs because the private callback listener uses it. PostgreSQL tables are created idempotently at API startup.
+The API defaults to `http://localhost:4000`. Vite runs on `http://localhost:5173` and proxies `/api/v1` to the API. Set `CLIENT_ORIGIN=http://localhost:5173` for the default Vite setup. The API reads database URLs, secrets, and carrier settings from the root `.env`. Generate a 32-byte internal secret even for local API runs because the private callback listener uses it. PostgreSQL tables are created idempotently at API startup.
 
 The local override publishes MongoDB and PostgreSQL only on loopback (`27018` and `5433`) so the host-run API can reach them. The normal `docker compose up --build` setup does not publish database ports. Keep the password in `DATABASE_URL` synchronized with `POSTGRES_PASSWORD`. PostgreSQL only applies `POSTGRES_PASSWORD` when its data volume is initialized; changing it later does not change the stored role password. To apply a new password to an existing local Compose database, run:
 
@@ -122,7 +139,7 @@ Then update the password in `DATABASE_URL` in `.env` to the same value and resta
 Use the Docker Compose setup above, or start the API, frontend, databases, and carrier mock locally. With the local setup, open `http://localhost:5173`; with Docker Compose, open `http://localhost:4000`. The Admin credentials come from `ADMIN_EMAIL` and `ADMIN_PASSWORD` in `.env`.
 
 1. Sign in as Admin. The Admin account is created automatically when the API starts.
-2. Open **Sellers**, create a seller account with a name, email, business address, and temporary password, then return to **Orders**. The seller can now sign in with that email and password.
+2. Open **Sellers**, create a seller account with a name, email, business address, and temporary password, and assign an active carrier with configured rates. On first sign-in, the seller must replace the temporary password.
 3. As Admin, choose **Create order**, select the active seller, enter the customer, origin, destination, shipment and delivery dates, package count, and weight, then submit. Or sign out, sign in as the seller, and create an order there; seller-created orders are assigned to that seller automatically.
 4. Open an order to view its details. As the assigned seller, enter package dimensions, choose **Compare rates**, select a carrier service, and generate the shipping label. Create the manifest when the label is ready.
 5. Record fulfilment milestones with **Mark picked up**, **Mark in transit**, and the applicable delivery action, or let the carrier webhook update tracking. Use **Refresh tracking** to reload shipment details. Live order updates appear while connected.
@@ -149,12 +166,18 @@ The project uses Jest for API/service tests, Node's test runner for the carrier 
 
 ```sh
 npm ci
+npm ci --prefix client
 npm run lint
 npm run build
 npm test
 npm run test:tracking-integration
 npm run test:carrier
+bash infra/aws/deploy/tests/test-rollout.sh
+node --test infra/aws/deploy/tests/*.mjs
+node infra/aws/deploy/observability/check-runbook.mjs
 ```
+
+The runbook checker uses the AWS CLI and Docker Compose help commands. It checks alarm-to-runbook links and command names locally.
 
 To run the real database boundary tests locally, start isolated services and set the two test-only URLs. Do not point these variables at development or production databases; the Mongo test drops its selected database.
 
@@ -168,7 +191,7 @@ DATABASE_URL="$TEST_DATABASE_URL" npm run validate:migrations
 npm test
 ```
 
-`npm run test:e2e` runs only the shipping workflow. `npm run test:api` runs only the order API suite. `npm run test:tracking-integration` runs the cross-service callback and retry check. `.github/workflows/ci.yml` runs lint, frontend build, PostgreSQL schema validation, Jest (including the database tests), and carrier simulator tests for pushes and pull requests. CI uses disposable MongoDB and PostgreSQL services and test-only credentials.
+`npm run test:e2e` runs only the shipping workflow. `npm run test:api` runs only the order API suite. `npm run test:tracking-integration` runs the cross-service callback and retry check. [CI](.github/workflows/ci.yml) runs lint, the frontend build, deployment and runbook checks, PostgreSQL schema validation, Jest, and carrier tests. CI uses disposable MongoDB, PostgreSQL, and Redis services and test-only credentials.
 
 PostgreSQL currently uses the idempotent `server/db/postgres-schema.sql` baseline during startup rather than versioned migration files. `npm run validate:migrations` applies it inside a transaction, verifies rollback leaves no tables, then applies it twice and checks the UUID foreign-key type. CI runs this against its disposable PostgreSQL database. For a future versioned migration, add explicit forward and down scripts and test both against a fresh disposable database before deployment; back up persistent data before applying any destructive down migration.
 
@@ -263,19 +286,22 @@ Rate and rate-selection requests take dimensions in centimeters, each greater th
 
 Rate selection includes the returned `rateId` and the same dimensions. Labels are idempotent per order: repeating a label request returns the existing shipment. The mock carrier is reachable locally at `http://localhost:4010`; it requires `X-Api-Key: <CARRIER_MOCK_API_KEY>` for its API. To simulate a tracking event after label creation, POST to `/events` with `carrierCode`, the returned `trackingNumber`, and an `eventType` such as `PICKED_UP`, `IN_TRANSIT`, `OUT_FOR_DELIVERY`, or `DELIVERED`. Delivery is asynchronous and retries temporary failures with backoff. The ShipHub webhook verifies `X-Carrier-Signature` over the exact request body, rejects invalid transitions, and ignores duplicate event IDs.
 
-For the manual seller and carrier check, sign in as Admin in the web app. Read the token from the browser's Session Storage entry `shiphub.accessToken`. After creating the seller, sign in with the temporary password, set a new password, and sign in again to read the seller's access token from the same entry.
+For the manual seller and carrier check, sign in as Admin in the web app. Read the token from the browser's Session Storage entry `shiphub.accessToken`. Use an active mock carrier with configured rates. After creating the seller, sign in with the temporary password, set a new password, and sign in again to read the seller's access token from the same entry. Keep these test credentials out of shared output.
 
 ```sh
 export API=http://localhost:4000
 export CARRIER=http://localhost:4010
 export CARRIER_MOCK_API_KEY='the-value-from-.env'
 export ADMIN_JWT='paste-the-admin-token-here'
+export CARRIER_ID='paste-the-active-carrier-id-here'
+export SHIPMENT_DATE='YYYY-MM-DD'
+export ESTIMATED_DELIVERY='YYYY-MM-DD'
 
 # Create a seller login as Admin; copy its id into SELLER_ID.
 curl -sS "$API/api/v1/sellers" \
   -H "Authorization: Bearer $ADMIN_JWT" \
   -H 'Content-Type: application/json' \
-  -d '{"name":"Test Seller","email":"seller@example.com","password":"replace-with-a-test-password"}'
+  -d "{\"name\":\"Test Seller\",\"email\":\"seller@example.com\",\"password\":\"replace-with-a-test-password\",\"carrierIds\":[\"$CARRIER_ID\"]}"
 export SELLER_ID='paste-the-returned-seller-id-here'
 
 export SELLER_TOKEN='paste-the-seller-token-here'
@@ -285,7 +311,7 @@ curl -sS "$API/api/v1/orders" \
   -H "Authorization: Bearer $ADMIN_JWT" \
   -H 'Content-Type: application/json' \
   -H 'Idempotency-Key: manual-shipping-check-001' \
-  -d "{\"sellerId\":\"$SELLER_ID\",\"customerName\":\"Acme Goods\",\"origin\":\"Austin, TX\",\"destination\":\"Dallas, TX\",\"shipmentDate\":\"2026-12-10\",\"estimatedDelivery\":\"2026-12-12\",\"packageCount\":1,\"weightKg\":2}"
+  -d "{\"sellerId\":\"$SELLER_ID\",\"customerName\":\"Acme Goods\",\"origin\":\"Austin, TX\",\"destination\":\"Dallas, TX\",\"shipmentDate\":\"$SHIPMENT_DATE\",\"estimatedDelivery\":\"$ESTIMATED_DELIVERY\",\"packageCount\":1,\"weightKg\":2}"
 export ORDER_ID='paste-the-returned-order-id-here'
 
 # Compare quotes, then copy one returned rateId into RATE_ID.
@@ -299,7 +325,7 @@ export RATE_ID='paste-a-returned-rate-id-here'
 curl -sS -X POST "$API/api/v1/orders/$ORDER_ID/rate" \
   -H "Authorization: Bearer $SELLER_TOKEN" \
   -H 'Content-Type: application/json' \
-  -d "{\"rateId\":\"$RATE_ID\",\"dimensions\":{\"lengthCm\":30,\"widthCm\":20,\"heightCm\":10}}'
+  -d "{\"rateId\":\"$RATE_ID\",\"dimensions\":{\"lengthCm\":30,\"widthCm\":20,\"heightCm\":10}}"
 curl -sS -X POST "$API/api/v1/orders/$ORDER_ID/shipments/labels" \
   -H "Authorization: Bearer $SELLER_TOKEN" \
   -H 'Content-Type: application/json' -d '{}'
@@ -472,21 +498,12 @@ Run the frontend on its own with `npm ci --prefix client` and `npm run dev --pre
 
 Vite adds the login key when serving the page in development. Point `API_PROXY_TARGET` and any `VITE_API_BASE_URL` at the same API instance. For the production build, the Express app adds the key when it serves the page.
 
-## Quality checks and tests
+## Local API smoke check
+
+With the Compose stack running on the default port, check dependency readiness and retrieve a page of orders with a valid seller token. See [Tests and CI](#tests-and-ci) for automated and database-backed checks.
 
 ```sh
-npm test
-npm run lint
-npm run build
-```
-
-Jest tests cover order API responses, customer search, status updates, validation, pagination, invalid/missing IDs, idempotency/replay conflicts, PostgreSQL resource operations, and unexpected error handling. The tests use fake repositories and do not require running databases. Docker Compose can be used to smoke-test the live database connections and API:
-
-```sh
-curl http://localhost:4000/health
-curl 'http://localhost:4000/api/v1/orders?page=1&pageSize=10' \
-  -H 'Authorization: Bearer SELLER_JWT'
-docker compose restart api
-curl 'http://localhost:4000/api/v1/orders?page=1&pageSize=10' \
-  -H 'Authorization: Bearer SELLER_JWT'
+curl -fsS http://localhost:4000/health/ready
+curl -fsS 'http://localhost:4000/api/v1/orders?page=1&pageSize=10' \
+  -H "Authorization: Bearer $SELLER_TOKEN"
 ```

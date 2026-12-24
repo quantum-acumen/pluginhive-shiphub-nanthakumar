@@ -1,4 +1,4 @@
-# Day 41 ECS on Fargate
+# ShipHub ECS Fargate deployment
 
 ## Recorded evidence
 
@@ -24,7 +24,7 @@
 | AWS journey and metrics | The verification release captured the live service rollout, full journey and CloudWatch metrics below. The USD 5 budget and estimated rate are documented below. |
 | Original AWS lab teardown | Completed in `ap-southeast-2` on 20 December 2026. The first run began at 10:34:43 UTC. After refreshing the AWS session, `lab.sh destroy` finished its exact-resource checks at 10:52:19 UTC with exit code 0. ECS had zero tasks and services. The events, runtime and foundation stacks were deleted, and the lab SSM namespace was empty. |
 
-The Day 41 lab reuses the Day 40 task definitions and tracking resources. It uses private Fargate networking across two availability zones, one NAT gateway and one encrypted RDS PostgreSQL instance with separate order and tracking databases. The default entry point is the AWS-assigned CloudFront HTTPS hostname with an internal ALB as the VPC origin. Viewer TLS terminates at CloudFront. CloudFront forwards HTTP to the private ALB, and the application health checks use `/health/ready`. The alternative `HOSTING_MODE=alb` serves HTTPS directly from a public ALB with a custom hostname, ACM certificate and Route 53 alias. The lab uses the in-process rate cache and skips optional OpenSearch. API and Tracking Service Compose containers run in production mode with a generated local CA and `sslmode=verify-full` for both PostgreSQL instances. Both databases passed the Compose health checks and rejected a hostname mismatch. The API and worker runtime containers each negotiated TLS 1.3 in production mode. AWS API, worker and migration also require `sslmode=verify-full`. The image downloads the AWS RDS CA bundle during the build and the lab URLs select that bundle with `sslrootcert`. [Day 40 plan](../../../../docs/day40.md) · [CloudFront VPC origins](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/private-content-vpc-origins.html) · [RDS PostgreSQL TLS](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/PostgreSQL.Concepts.General.SSL.html)
+The Day 41 lab reuses the Day 40 task definitions and tracking resources. It uses private Fargate networking across two availability zones, one NAT gateway and one encrypted RDS PostgreSQL instance with separate order and tracking databases. The default entry point is the AWS-assigned CloudFront HTTPS hostname with an internal ALB as the VPC origin. Viewer TLS terminates at CloudFront. CloudFront forwards HTTP to the private ALB, and the application health checks use `/health/ready`. The alternative `HOSTING_MODE=alb` serves HTTPS directly from a public ALB with a custom hostname, ACM certificate and Route 53 alias. The lab uses the in-process rate cache and skips optional OpenSearch. API and Tracking Service Compose containers run in production mode with a generated local CA and `sslmode=verify-full` for both PostgreSQL instances. Both databases passed the Compose health checks and rejected a hostname mismatch. The API and worker runtime containers each negotiated TLS 1.3 in production mode. AWS API, worker and migration also require `sslmode=verify-full`. The image downloads the AWS RDS CA bundle during the build and the lab URLs select that bundle with `sslrootcert`. [Day 40 plan](../../../../docs/cloud-deployment.md) · [CloudFront VPC origins](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/private-content-vpc-origins.html) · [RDS PostgreSQL TLS](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/PostgreSQL.Concepts.General.SSL.html)
 
 ## Review follow-up
 
@@ -106,7 +106,7 @@ Day 41 teardown checks finished at 2026-12-20T14:47:53Z in ap-southeast-2.
 
 ## Deployment runbook
 
-In CloudFormation, look for the foundation stack `shiphup-web-application` and the companion stacks with `-events`, `-runtime`, and `-services` suffixes. The Day 41 ECS and CloudWatch resource names still use the `shiphub-day41` prefix.
+The foundation stack is `shiphub-lab-foundation` and companion stacks use `shiphub-lab-` followed by their role. If an older `shiphup-web-application` lab is still running, finish its cleanup with the original scripts and state before provisioning this lab.
 
 You can run `bash infra/aws/deploy/lab.sh bootstrap` after verifying the budget to create the initial foundation stack with two empty image repositories and an ECS cluster. This phase leaves hosting disabled. The `foundation` phase enables hosting on the same stack after the full preflight passes.
 
@@ -114,17 +114,19 @@ Use a dedicated MongoDB `SecureString` with TLS enabled and valid certificate ve
 
 1. Run the CI checks from [the CI workflow](../../../../.github/workflows/ci.yml) locally, including the isolated PostgreSQL and MongoDB integrations. Check out the tested commit and keep the application image inputs clean. The release builds each missing image from `git archive` with `linux/amd64`. ECR rejects tag overwrites.
 
-2. Create and verify the budget before provisioning. The budget applies to account-wide monthly cost.
+2. Verify the existing Budget before provisioning. The budget applies to account-wide monthly cost.
 
    ```bash
    export AWS_PROFILE=shiphub-admin AWS_REGION=ap-southeast-2
    export BUDGET_EMAIL="$(git config user.email)" BUDGET_LIMIT_USD=5
-   time bash infra/aws/deploy/budget.sh create
+   bash infra/aws/deploy/budget.sh verify
    ```
 
 3. Set `MONGO_PARAMETER_NAME` and `ADMIN_EMAIL`. CloudFront assigns the public hostname and supplies the viewer certificate in the default mode. For `HOSTING_MODE=alb`, also set `PUBLIC_HOSTNAME`, `ACM_CERTIFICATE_ARN`, and `HOSTED_ZONE_ID`. The lab generates credentials in Parameter Store. Record the UTC start of the billable window and time each phase. If a phase fails, capture the applicable CloudFormation or ECS event and run teardown the same day.
 
    ```bash
+   # Choose a new state directory only for a fresh deployment.
+   export SHIPHUB_DEPLOY_STATE="$(mktemp -d /tmp/shiphub-lab.XXXXXX)"
    export HOSTING_MODE=cloudfront IMAGE_SHA="$(git rev-parse HEAD)"
    bash infra/aws/deploy/lab.sh preflight
    export START_TIME="$(date -u +%FT%TZ)"
@@ -145,7 +147,7 @@ Use a dedicated MongoDB `SecureString` with TLS enabled and valid certificate ve
 
    ```bash
    export SHIPHUB_ORIGIN="https://$(aws cloudformation describe-stacks \
-     --stack-name shiphup-web-application \
+     --stack-name shiphub-lab-foundation \
      --query 'Stacks[0].Outputs[?OutputKey==`PublicHostname`].OutputValue | [0]' --output text)"
    journey="$(node infra/aws/deploy/verification/journey.mjs order)"
    correlation="$(jq -er .correlationId <<<"$journey")"

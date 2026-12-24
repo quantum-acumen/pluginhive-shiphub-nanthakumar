@@ -48,7 +48,7 @@ export function recordOperationFailure() {
 }
 
 export function recordVerifiedDelivery(correlationId, fields, writeLog) {
-  if (!/^day42-[a-f0-9-]{36}$/.test(correlationId ?? '')) return
+  if (!/^(?:verification|day42)-[a-f0-9-]{36}$/.test(correlationId ?? '')) return
   const metric = 'shiphub_verification_completed_at_milliseconds'
   const previous = gauges.get(metric)?.get('[]')?.value ?? 0
   const observedAt = Math.max(Date.now(), previous + 1)

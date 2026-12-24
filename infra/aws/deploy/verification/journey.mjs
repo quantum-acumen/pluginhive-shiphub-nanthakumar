@@ -38,7 +38,7 @@ async function request(method, path, { token, body, idempotencyKey } = {}) {
   return response
 }
 
-const prefix = '/shiphub-day41/prod/api/'
+const prefix = '/shiphub-lab/runtime/api/'
 function encrypt(publicKey, password, label) {
   return publicEncrypt({
     key: publicKey, format: 'der', type: 'spki', padding: constants.RSA_PKCS1_OAEP_PADDING,
@@ -78,18 +78,18 @@ async function createOrder() {
   const carrier = carriers.data.find(({ code, isActive }) => code === 'parcelpost' && isActive) ??
     await (await request('POST', carrierPath, {
       token,
-      body: { name: 'Day 41 ParcelPost', code: 'parcelpost', trackingUrlTemplate: 'https://example.test/track/{trackingNumber}' },
+      body: { name: 'ParcelPost', code: 'parcelpost', trackingUrlTemplate: 'https://example.test/track/{trackingNumber}' },
     })).json()
-  const email = 'day41-' + randomUUID() + '@example.test'
+  const email = 'verification-' + randomUUID() + '@example.test'
   const password = randomBytes(24).toString('hex')
   const seller = await (await request('POST', '/api/v1/sellers', {
-    token: adminToken, body: { name: 'Day 41 Seller', email, password, address: 'Austin, TX', carrierIds: [carrier.id] },
+    token: adminToken, body: { name: 'Verification Seller', email, password, address: 'Austin, TX', carrierIds: [carrier.id] },
   })).json()
   const sellerToken = await login(email, password, true)
   const date = (days) => new Date(Date.now() + days * 86_400_000).toISOString().slice(0, 10)
   const order = await (await request('POST', orders, {
     token: sellerToken, idempotencyKey: correlationId,
-    body: { customerName: 'Day 41 Customer', origin: 'Austin, TX', destination: 'Dallas, TX', shipmentDate: date(0),
+    body: { customerName: 'Verification Customer', origin: 'Austin, TX', destination: 'Dallas, TX', shipmentDate: date(0),
       estimatedDelivery: date(5), packageCount: 1, weightKg: 2 },
   })).json()
   const path = orders + '/' + order.id

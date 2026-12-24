@@ -37,8 +37,8 @@ export const dimensions = { lengthCm: 30, widthCm: 20, heightCm: 10 }
 
 export function labOrigin(value) {
   // Exact origins keep credentials on the selected lab. Redirects are disabled by both clients.
-  const match = /^(https?):\/\/(localhost|127\.0\.0\.1|api|api\.shiphub-day41\.internal|[a-z0-9][a-z0-9.-]+)(?::([1-9]\d{0,4}))?\/?$/.exec(value ?? '')
-  if (!match || (match[1] === 'http' && !['localhost', '127.0.0.1', 'api', 'api.shiphub-day41.internal'].includes(match[2]))) {
+  const match = /^(https?):\/\/(localhost|127\.0\.0\.1|api|[a-z0-9][a-z0-9.-]+)(?::([1-9]\d{0,4}))?\/?$/.exec(value ?? '')
+  if (!match || (match[1] === 'http' && !['localhost', '127.0.0.1', 'api', 'api.shiphub-lab.internal'].includes(match[2]))) {
     throw new Error('Set SHIPHUB_LOAD_ORIGIN to the isolated ShipHub lab origin.')
   }
   return value.replace(/\/$/, '')

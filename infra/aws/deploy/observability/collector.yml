@@ -29,8 +29,8 @@ exporters:
   awsxray:
     indexed_attributes: [correlationId]
   awsemf:
-    namespace: ShipHub/Day42
-    log_group_name: /ecs/shiphub-day41/APP_TASK-emf
+    namespace: ShipHub/Lab
+    log_group_name: /ecs/shiphub-lab/APP_TASK-emf
     dimension_rollup_option: NoDimensionRollup
     metric_declarations:
       - dimensions: [[service]]

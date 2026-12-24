@@ -1,4 +1,4 @@
-# Day 43 load test and bottleneck investigation
+# ShipHub performance testing and bottleneck investigation
 
 The traffic assumptions fit a small pilot with a single task per service. Rates assume six quote comparisons per second across active sellers at the busiest point. Webhooks assume one tracking event per second from the simulated carrier. Replace these estimates with observed usage when it exists.
 
@@ -7,7 +7,7 @@ The traffic assumptions fit a small pilot with a single task per service. Rates 
 | `POST /api/v1/orders/:id/rates` returns HTTP 200 and at least one quote | 360/min | <300 ms | <600 ms | <1% |
 | `POST /api/v1/webhooks/carriers/parcelpost` returns HTTP 202 with the submitted event ID | 60/min | <200 ms | <400 ms | <1% |
 
-The webhook target covers the enqueue acknowledgment. Use the Day 42 journey and tracking worker logs to check delivery after acknowledgment. The k6 failure rate includes unexpected HTTP responses, invalid response shapes, and transport failures. A run also fails if k6 drops arrivals or does not complete every scheduled request. Ramp investigations compare the per-stage results.
+The webhook target covers the enqueue acknowledgment. Use the deployment verification journey and tracking worker logs to check delivery after acknowledgment. The k6 failure rate includes unexpected HTTP responses, invalid response shapes, and transport failures. A run also fails if k6 drops arrivals or does not complete every scheduled request. Ramp investigations compare the per-stage results.
 
 | Profile | Rates arrivals/min | Webhook arrivals/min | Schedule |
 | --- | --- | --- | --- |
@@ -20,10 +20,10 @@ The tests use k6's open arrival model and cap each stage at ten VUs. Run one wor
 
 ## Local verification
 
-Initialize the local PostgreSQL TLS material as described in the [Day 41 runbook](day41.md) and configure the ignored local `.env`. Use a separate Compose project. The override directs SQS and S3 to a disposable local emulator with dummy credentials.
+Initialize the local PostgreSQL TLS material as described in the [Fargate deployment runbook](deployment.md) and configure the ignored local `.env`. Use a separate Compose project. The override directs SQS and S3 to a disposable local emulator with dummy credentials.
 
 ```bash
-lab=(docker compose -p shiphub-day43 -f docker-compose.yml -f infra/aws/deploy/load/compose.yml)
+lab=(docker compose -p shiphub-performance -f docker-compose.yml -f infra/aws/deploy/load/compose.yml)
 "${lab[@]}" up -d --wait api tracking-service jaeger redis
 "${lab[@]}" build runner
 curl -fsS http://127.0.0.1:4400/health/ready
@@ -43,14 +43,14 @@ Use the workspace's CI workflow commands with disposable databases. A hosted Git
 
 ## Sydney deployment and runner
 
-1. Verify the existing Budget alert, then use the [Day 42 deployment and verification procedure](day42.md) on an isolated lab. Keep the same profile, region and private `DAY41_STATE` throughout. Run the complete Day 42 verifier against the deployed revisions before generating load. Confirm the lab is using Carrier Mock, disposable test orders and a dedicated datastore.
+1. Verify the existing Budget alert, then use the [deployment verification procedure](deployment-verification.md) on an isolated lab. Keep the same profile, region and private `SHIPHUB_DEPLOY_STATE` throughout. Run the complete deployment verifier against the deployed revisions before generating load. Confirm the lab is using Carrier Mock, disposable test orders and a dedicated datastore.
 2. Publish the runner to the lab ECR repository. The runner uses the lab API execution role solely to retrieve the required secrets, pull the image and write CloudWatch logs. It always uses the first private subnet and the existing carrier security group to reach the API over private DNS. Both measured paths use that internal ECS API address. CloudFront and ALB latency are outside this measurement. The runner has no application task role.
 3. Save the two JSON evidence objects printed at the end of each run. One holds k6's percentiles and threshold outcomes. The other holds the UTC window, busiest minute, status breakdown by stage, and correlation IDs for the five slowest successful requests.
 
 ```bash
 umask 077
 export AWS_PROFILE=shiphub-admin AWS_REGION=ap-southeast-2
-export DAY41_STATE=/tmp/shiphub-day43-aws
+export SHIPHUB_DEPLOY_STATE=/tmp/shiphub-performance-aws
 evidence=$(mktemp -d)
 set -o pipefail
 bash infra/aws/deploy/load/fargate.sh publish
@@ -68,9 +68,9 @@ The Fargate wrapper returns the task exit code and deregisters the runner revisi
 2. Pass the runner's `busiestUtcMinute` to `bash infra/aws/deploy/load/saturation.sh <minute>`. The output uses one-minute CloudWatch samples for ECS CPU and memory, RDS CPU, free memory, connections, IOPS and disk queue, and SQS depth, in-flight messages and oldest message age. Retry after CloudWatch publishes the minute. Record missing points as unavailable alongside the queue activity counts. Capture CPU, connections and storage from the isolated MongoDB provider's metrics for the same minute, with its native resolution noted.
 3. Match the slowest successful correlation IDs to traces. In X-Ray use `annotation.correlationId = "<correlation-id>"` within the recorded run window. Save one trace for each side and run `node infra/aws/deploy/load/span-times.mjs trace.json` on the X-Ray batch-get response or a Jaeger trace response. The script subtracts the union of direct child intervals clipped to the parent's lifetime. Async work outside the parent is visible separately. Record the span's elapsed and self times together with the saturation evidence.
 4. Write one hypothesis and make one change. Repeat both workloads at the same arrival rates and place using equivalent fixture data. Retain the change only if the repeated result improves the target without raising failures or reducing accepted throughput. If it does not, restore it and document the result. Compare the stress result to the relevant service quota or configured limit and price only the change you would actually make.
-5. Save the budget, Day 42 result, two pairs of k6 summaries, busiest-minute saturation, both traces, and the stress ceiling and decision before teardown. Strip the AWS account ID, access tokens, connection strings, signatures, presigned URLs and sensitive trace details from any published evidence.
+5. Save the budget, deployment verification result, two pairs of k6 summaries, busiest-minute saturation, both traces, and the stress ceiling and decision before teardown. Strip the AWS account ID, access tokens, connection strings, signatures, presigned URLs and sensitive trace details from any published evidence.
 
-Run `bash infra/aws/deploy/lab.sh destroy` in the same region and state directory on the day of the test. Confirm the ECS cluster has zero services and tasks before removal, then confirm that the ALB and RDS are absent, the NAT gateway is deleted and its public IPv4 has been released. Verify the Budget again after cleanup. Remove the temporary MongoDB IP allowlist entry and any provider resources created for this lab. Preserve the redacted teardown output with the results. [Day 41 resource and pricing details](day41.md)
+Run `bash infra/aws/deploy/lab.sh destroy` in the same region and state directory on the day of the test. Confirm the ECS cluster has zero services and tasks before removal, then confirm that the ALB and RDS are absent, the NAT gateway is deleted and its public IPv4 has been released. Verify the Budget again after cleanup. Remove the temporary MongoDB IP allowlist entry and any provider resources created for this lab. Preserve the redacted teardown output with the results. [Day 41 resource and pricing details](deployment.md)
 
 ## Local evidence from the deployment source snapshot
 

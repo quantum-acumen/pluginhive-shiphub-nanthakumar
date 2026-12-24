@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import { deliveryLogs, deliveryMetrics, deliveryTrace } from '../verification/verify.mjs'
 
 const services = ['order-service', 'tracking-service', 'carrier-mock']
-const delivery = { correlationId: 'day42-123', eventId: 'delivery-123', startedAt: 1_800_000_000_000 }
+const delivery = { correlationId: 'verification-123', eventId: 'delivery-123', startedAt: 1_800_000_000_000 }
 const traceId = '1-deadbeef-0123456789abcdef01234567'
 const logs = services.map((service, i) => ({ events: [{
   timestamp: delivery.startedAt + 2,

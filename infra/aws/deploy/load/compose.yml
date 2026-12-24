@@ -6,8 +6,8 @@ x-local-aws: &local-aws
   AWS_SESSION_TOKEN: ""
   AWS_EC2_METADATA_DISABLED: "true"
   AWS_ENDPOINT_URL_SQS: https://localhost.localstack.cloud:4566
-  TRACKING_QUEUE_URL: https://localhost.localstack.cloud:4566/queue/us-east-1/000000000000/shiphub-day43-events
-  TRACKING_DLQ_URL: https://localhost.localstack.cloud:4566/queue/us-east-1/000000000000/shiphub-day43-dlq
+  TRACKING_QUEUE_URL: https://localhost.localstack.cloud:4566/queue/us-east-1/000000000000/shiphub-local-performance-events
+  TRACKING_DLQ_URL: https://localhost.localstack.cloud:4566/queue/us-east-1/000000000000/shiphub-local-performance-dlq
 
 services:
   api:
@@ -24,7 +24,7 @@ services:
     ports: !override ["127.0.0.1:4408:4008"]
     environment:
       <<: *local-aws
-      TRACKING_DOCUMENTS_BUCKET: shiphub-day43-documents
+      TRACKING_DOCUMENTS_BUCKET: shiphub-local-performance-documents
       S3_ENDPOINT: http://localhost.localstack.cloud:4566
       S3_FORCE_PATH_STYLE: "true"
       RUN_STARTUP_MIGRATIONS: "true"
@@ -50,12 +50,12 @@ services:
       default:
         aliases: [localhost.localstack.cloud]
     healthcheck:
-      test: [CMD-SHELL, 'awslocal sqs get-queue-url --queue-name shiphub-day43-events >/dev/null && awslocal s3api head-bucket --bucket shiphub-day43-documents >/dev/null']
+      test: [CMD-SHELL, 'awslocal sqs get-queue-url --queue-name shiphub-local-performance-events >/dev/null && awslocal s3api head-bucket --bucket shiphub-local-performance-documents >/dev/null']
       interval: 5s
       timeout: 5s
       retries: 12
   runner:
-    profiles: [day43]
+    profiles: [performance]
     build: ./infra/aws/deploy/load
     environment:
       SHIPHUB_LOAD_ORIGIN: http://api:4000

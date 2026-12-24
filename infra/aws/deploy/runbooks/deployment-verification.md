@@ -1,4 +1,4 @@
-# Day 42 verification and recovery
+# ShipHub deployment verification and recovery
 
 | Level | Passing evidence | What it cannot establish |
 | --- | --- | --- |
@@ -10,10 +10,12 @@
 
 ## Deploy, verify and tear down
 
-Use the [Day 41 setup](day41.md) for credentials, the budget alert and the MongoDB allowlist. Run the same CI commands in [the workflow](../../../../.github/workflows/ci.yml). Locally, Compose still sends OTLP to Jaeger and scrapes the three services with Prometheus.
+For an existing `shiphub-lab` deployment, keep its state directory throughout verification and teardown. Use the [Fargate deployment setup](deployment.md) for credentials, the budget alert and the MongoDB allowlist. Run the same CI commands in [the workflow](../../../../.github/workflows/ci.yml). Locally, Compose still sends OTLP to Jaeger and scrapes the three services with Prometheus.
 
 ```bash
 export AWS_REGION=ap-southeast-2
+# For a fresh lab only, choose a state directory.
+export SHIPHUB_DEPLOY_STATE="$(mktemp -d /tmp/shiphub-lab.XXXXXX)"
 # Set the configured AWS profile, ADMIN_EMAIL and MONGO_PARAMETER_NAME.
 bash infra/aws/deploy/budget.sh verify
 export IMAGE_SHA="$(bash infra/aws/deploy/lab.sh snapshot)"
@@ -23,7 +25,7 @@ bash infra/aws/deploy/lab.sh release
 node infra/aws/deploy/verification/verify.mjs
 ```
 
-`snapshot` hashes an archive of application inputs from the working tree. This supports the uncommitted Day 42 changes. A clean commit still works with `IMAGE_SHA="$(git rev-parse HEAD)"`. The verifier checks the three recorded ECS revisions before making requests. Socket.IO uses long polling so the seller keeps a live subscription through either front door. The test submits each carrier milestone through the private carrier endpoint and waits for that status before submitting the next one.
+`snapshot` hashes an archive of application inputs from the working tree. This supports verification of an uncommitted application snapshot. A clean commit still works with `IMAGE_SHA="$(git rev-parse HEAD)"`. The verifier checks the three recorded ECS revisions before making requests. Socket.IO uses long polling so the seller keeps a live subscription through either front door. The test submits each carrier milestone through the private carrier endpoint and waits for that status before submitting the next one.
 
 Save the verifier output, the named dashboard, and the X-Ray trace for the printed run ID before cleanup. Run drills below one at a time. Finish with `bash infra/aws/deploy/lab.sh destroy` and keep the Budget. Retain the teardown lines for zero ECS tasks/services, the deleted NAT gateway, released public IPv4 allocation, and absent ALB and RDS instance. The dashboard and log groups are removed with their stacks. If you created a MongoDB instance specifically for this lab, also verify removal with its provider.
 

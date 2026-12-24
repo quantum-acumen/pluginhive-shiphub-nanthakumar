@@ -1,6 +1,6 @@
 {
   "AWSTemplateFormatVersion": "2010-09-09",
-  "Description": "Day 41 plan only. ShipHub execution roles, GitHub OIDC deploy role and retained CloudWatch log groups.",
+  "Description": "ShipHub execution roles, GitHub OIDC deploy role and retained CloudWatch log groups.",
   "Parameters": {
     "AppRepository": {
       "Type": "String",

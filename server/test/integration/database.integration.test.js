@@ -531,8 +531,8 @@ integration('database integration boundaries (dedicated test databases only)', (
     const trackingNumber = `TRK-${randomUUID()}`
     await shipmentRepository.create({
       orderId: own._id, sellerId, carrierCode: 'swiftship', carrierName: 'SwiftShip',
-      serviceName: 'Ground', rateId: 'RATE-DAY39', price: 8, currency: 'USD',
-      trackingNumber, labelReference: 'LBL-DAY39', status: 'LabelCreated',
+      serviceName: 'Ground', rateId: 'RATE-ORDER-SEARCH', price: 8, currency: 'USD',
+      trackingNumber, labelReference: 'LBL-ORDER-SEARCH', status: 'LabelCreated',
     })
     const indexedScopes = []
     const app = createApp({
@@ -594,7 +594,7 @@ integration('database integration boundaries (dedicated test databases only)', (
     const shipment = (await shipmentRepository.create({
       orderId: order._id, sellerId, carrierCode: 'swiftship', carrierName: 'SwiftShip',
       serviceName: 'Express', rateId: 'RATE-0123456789abcdef', price: 20, currency: 'USD',
-      trackingNumber, labelReference: 'LBL-DAY38-TEST', status: 'LabelCreated',
+      trackingNumber, labelReference: 'LBL-ORDER-PROJECTION', status: 'LabelCreated',
     })).toObject()
     await applyDashboardEvent('shipment', shipment)
     const occurredAt = new Date()

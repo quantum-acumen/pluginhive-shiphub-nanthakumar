@@ -43,7 +43,7 @@ export function loadTest(workload) {
   function post(path, body, headers, validate) {
     const stage = exec.scenario.name
     const index = stageByName[stage].offset + exec.scenario.iterationInTest
-    const correlation = 'day43-' + run + '-' + stage + '-' + index
+    const correlation = 'performance-' + run + '-' + stage + '-' + index
     const response = http.post(origin + path, body, {
       headers: { 'Content-Type': 'application/json', 'X-Correlation-ID': correlation, ...headers },
       redirects: 0, timeout: '4s', tags: { name: workload },

@@ -32,11 +32,11 @@ function SellerLogin() {
   return (
     <main className="auth-page">
       <section className="auth-card" aria-labelledby="auth-heading">
-        {/* <a className="brand auth-brand" href="#/">
+        <a className="brand auth-brand" href="#/">
           <span className="brand-mark" aria-hidden="true">S</span>
-          <span>ShipHub</span>
-        </a> */}
-        <h1 className="eyebrow" id="auth-heading">ShipHub login</h1>
+          <span>ShipHub Login</span>
+        </a>
+        {/* <h1 className="eyebrow" id="auth-heading">ShipHub login</h1> */}
         {notice?.successMessage && <p className="message success" role="status">{notice.successMessage}</p>}
         <form className="auth-form" onSubmit={submit}>
           <label htmlFor="seller-email">
