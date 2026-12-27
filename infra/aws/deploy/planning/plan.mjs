@@ -6,6 +6,9 @@ import { databaseAddress } from '../../../../server/db/databaseAddress.js'
 const tasks = ['api', 'tracking', 'carrier', 'migration']
 const read = async (name) => JSON.parse(await readFile(new URL(name, import.meta.url), 'utf8'))
 const settingNames = Object.keys(await read('./settings.example.json'))
+const bulkSettings = ['BULK_UPLOAD_BUCKET', 'BULK_ORDER_QUEUE_URL', 'BULK_LABEL_QUEUE_URL']
+const secretSettings = ['REDIS_URL_PARAMETER_ARN', 'OUTBOUND_WEBHOOK_KEY_PARAMETER_ARN']
+const optionalSettings = [...bulkSettings, ...secretSettings]
 const templates = Object.fromEntries(await Promise.all(tasks.map(async (name) => [name, await read(`../task-definitions/${name}.json`)])))
 
 function fail(message) {
@@ -18,7 +21,7 @@ function settingsFor(settings, sha) {
     if (typeof settings[key] !== 'string' || !settings[key].trim() || settings[key] === 'OPEN') fail(`Deployment setting ${key} is open.`)
     if (/[\r\n]/.test(settings[key])) fail(`Deployment setting ${key} must be on one line.`)
   }
-  if (Object.keys(settings).some((name) => !settingNames.includes(name))) fail('Deployment settings contain unknown keys.')
+  if (Object.keys(settings).some((name) => ![...settingNames, ...optionalSettings].includes(name))) fail('Deployment settings contain unknown keys.')
   if (!/^[a-f0-9]{40}$/.test(sha ?? '')) fail('A full Git commit SHA is required.')
   if (!/^\d{12}$/.test(settings.AWS_ACCOUNT_ID) || !/^[a-z]{2}-[a-z]+-\d+$/.test(settings.AWS_REGION)) fail('Invalid AWS account or region.')
   if ([settings.APP_REPOSITORY, settings.CARRIER_REPOSITORY].some((name) => !/^[a-z0-9][a-z0-9._/-]+$/.test(name)) ||
@@ -46,6 +49,20 @@ function settingsFor(settings, sha) {
   const queuePrefix = `https://sqs.${settings.AWS_REGION}.amazonaws.com/${settings.AWS_ACCOUNT_ID}/`
   if (settings.TRACKING_QUEUE_URL === settings.TRACKING_DLQ_URL ||
       [settings.TRACKING_QUEUE_URL, settings.TRACKING_DLQ_URL].some((url) => !url.startsWith(queuePrefix))) fail('Set distinct queue URLs in the deployment account and region.')
+  if (bulkSettings.some((key) => Object.hasOwn(settings, key))) {
+    if (!/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(settings.BULK_UPLOAD_BUCKET ?? '') ||
+        bulkSettings.slice(1).some((key) => typeof settings[key] !== 'string' ||
+          !settings[key].startsWith(queuePrefix) || !/^[\w-]+$/.test(settings[key].slice(queuePrefix.length))) ||
+        new Set([settings.BULK_ORDER_QUEUE_URL, settings.BULK_LABEL_QUEUE_URL, settings.TRACKING_QUEUE_URL, settings.TRACKING_DLQ_URL]).size !== 4) {
+      fail('Supply a private upload bucket and two distinct bulk queue URLs in the deployment account and region.')
+    }
+  }
+  for (const key of secretSettings) {
+    const value = settings[key]
+    const prefix = `arn:aws:ssm:${settings.AWS_REGION}:${settings.AWS_ACCOUNT_ID}:parameter/shiphub/prod/`
+    if (value !== undefined && (typeof value !== 'string' || !value.startsWith(prefix) ||
+      !/^[a-z-/]+$/.test(value.slice(prefix.length)))) fail(`Supply an SSM parameter ARN for ${key}.`)
+  }
   const registry = `${settings.AWS_ACCOUNT_ID}.dkr.ecr.${settings.AWS_REGION}.amazonaws.com`
   return { ...settings, IMAGE_SHA: sha, REGISTRY: registry }
 }
@@ -107,6 +124,15 @@ function renderedTasks(settings, sha) {
   return Object.fromEntries(tasks.map((name) => {
     const task = render(templates[name], values)
     checkTask(name, task, values)
+    if (name === 'api') {
+      const [container] = task.containerDefinitions
+      for (const key of bulkSettings.filter((key) => values[key])) {
+        container.environment.push({ name: key, value: values[key] })
+      }
+      for (const key of secretSettings.filter((key) => values[key])) {
+        container.secrets.push({ name: key.replace('_PARAMETER_ARN', ''), valueFrom: values[key] })
+      }
+    }
     return [name, task]
   }))
 }
@@ -130,6 +156,14 @@ if (mode === 'render') {
   const sha = 'a'.repeat(40)
   renderedTasks(valid, sha)
   renderedTasks({ ...valid, OPENSEARCH_URL: '' }, sha)
+  const optional = renderedTasks({ ...valid, BULK_UPLOAD_BUCKET: 'shiphub-test-bulk',
+    BULK_ORDER_QUEUE_URL: `https://sqs.${region}.amazonaws.com/${account}/test-orders`,
+    BULK_LABEL_QUEUE_URL: `https://sqs.${region}.amazonaws.com/${account}/test-labels`,
+    REDIS_URL_PARAMETER_ARN: `arn:aws:ssm:${region}:${account}:parameter/shiphub/prod/api/redis-url`,
+  }, sha).api.containerDefinitions[0]
+  assert.ok(optional.environment.some(({ name }) => name === 'BULK_UPLOAD_BUCKET'))
+  assert.ok(optional.secrets.some(({ name }) => name === 'REDIS_URL'))
+  assert.throws(() => renderedTasks({ ...valid, BULK_UPLOAD_BUCKET: 'test-bulk' }, sha), /distinct bulk queue URLs/)
   const iam = await read('../iam/iam-and-logs.cfn.json')
   for (const name of tasks) {
     const title = name[0].toUpperCase() + name.slice(1)
@@ -144,6 +178,22 @@ if (mode === 'render') {
     assert.equal(group.LogGroupName, container.logConfiguration.options['awslogs-group'])
     assert.equal(group.RetentionInDays, name === 'migration' ? 30 : 14)
   }
+  const { parse } = await import('yaml')
+  const bulk = parse(await readFile(new URL('../cloudformation/bulk-jobs.yml', import.meta.url), 'utf8')).Resources
+  for (const name of ['BulkOrders', 'BulkLabels']) {
+    const queue = bulk[`${name}Queue`].Properties
+    assert.equal(queue.SqsManagedSseEnabled, true)
+    assert.equal(queue.ReceiveMessageWaitTimeSeconds, 20)
+    assert.equal(queue.VisibilityTimeout, 90)
+    assert.deepEqual(queue.RedrivePolicy.deadLetterTargetArn['Fn::GetAtt'], [`${name}DeadLetterQueue`, 'Arn'])
+    assert.equal(bulk[`${name}WorkerCapacity`].Properties.MinCapacity, 1)
+    assert.deepEqual(bulk[`${name}WorkerTask`].Properties.TaskRoleArn['Fn::GetAtt'], [`${name}Role`, 'Arn'])
+    for (const metric of ['Backlog', 'OldestMessage', 'DeadLetters']) {
+      assert.ok(bulk[`${name}${metric}Alarm`].Properties.AlarmActions.length)
+    }
+  }
+  assert.ok(Object.values(bulk.Uploads.Properties.PublicAccessBlockConfiguration).every(Boolean))
+  assert.equal(bulk.Uploads.Properties.LifecycleConfiguration.Rules[0].ExpirationInDays, 30)
   const workflow = await readFile(new URL('../../../../.github/workflows/deploy.yml', import.meta.url), 'utf8')
   const ci = await readFile(new URL('../../../../.github/workflows/ci.yml', import.meta.url), 'utf8')
   assert.match(workflow, /workflow_run:\s+workflows: \[CI\]\s+branches: \[main\]/)

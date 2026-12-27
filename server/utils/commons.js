@@ -38,6 +38,12 @@ export function toOrderResponse(order, { includeShipmentDetails = true } = {}) {
   return {
     id: String(order._id ?? order.id),
     orderNumber: order.orderNumber,
+    source: order.source ?? 'manual',
+    ...(order.integration?.externalOrderId ? {
+      externalOrderId: order.integration.externalOrderId,
+      externalStoreId: order.integration.storeId,
+      platform: order.integration.platform,
+    } : {}),
     customerName: order.customerName,
     ...(order.productName ? { productName: order.productName } : {}),
     ...(order.productCategory ? { productCategory: order.productCategory } : {}),
@@ -153,6 +159,7 @@ export function toResponse(shipment) {
       status: event.status,
       occurredAt: new Date(event.occurredAt).toISOString(),
       message: event.message ?? null,
+      ...(event.historical ? { historical: true } : {}),
     })),
     createdAt: new Date(shipment.createdAt).toISOString(),
     updatedAt: new Date(shipment.updatedAt).toISOString(),

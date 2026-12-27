@@ -62,7 +62,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "max by (queue, state) (shiphub_sqs_queue_messages{job=\"tracking-service\"}) or max by (queue, state) (shiphub_sqs_queue_messages{job=\"order-service\"})",
+          "expr": "max by (queue, state) (shiphub_sqs_queue_messages)",
           "legendFormat": "{{queue}} / {{state}}"
         }
       ]
@@ -82,6 +82,51 @@
           "legendFormat": "Oldest pending order"
         }
       ]
+    },
+    {
+      "id": 6,
+      "title": "Bulk job processing duration (p95)",
+      "type": "timeseries",
+      "datasource": {"type":"prometheus","uid":"shiphub-prometheus"},
+      "gridPos": {"x":12,"y":16,"w":12,"h":8},
+      "fieldConfig": {"defaults":{"unit":"s"},"overrides":[]},
+      "targets": [{"refId":"A","expr":"histogram_quantile(0.95, sum by (le, kind) (rate(shiphub_bulk_job_duration_seconds_bucket[5m])))","legendFormat":"{{kind}}"}]
+    },
+    {
+      "id": 7,
+      "title": "Bulk row outcomes per minute",
+      "type": "timeseries",
+      "datasource": {"type":"prometheus","uid":"shiphub-prometheus"},
+      "gridPos": {"x":0,"y":24,"w":12,"h":8},
+      "fieldConfig": {"defaults":{},"overrides":[]},
+      "targets": [{"refId":"A","expr":"sum by (kind, state) (increase(shiphub_bulk_rows_total[1m]))","legendFormat":"{{kind}} · {{state}}"}]
+    },
+    {
+      "id": 8,
+      "title": "Worker event-loop delay (p95)",
+      "type": "timeseries",
+      "datasource": {"type":"prometheus","uid":"shiphub-prometheus"},
+      "gridPos": {"x":12,"y":24,"w":12,"h":8},
+      "fieldConfig": {"defaults":{"unit":"s"},"overrides":[]},
+      "targets": [{"refId":"A","expr":"shiphub_worker_event_loop_delay_p95_seconds","legendFormat":"{{instance}}"}]
+    },
+    {
+      "id": 9,
+      "title": "Worker memory",
+      "type": "timeseries",
+      "datasource": {"type":"prometheus","uid":"shiphub-prometheus"},
+      "gridPos": {"x":0,"y":32,"w":12,"h":8},
+      "fieldConfig": {"defaults":{"unit":"bytes"},"overrides":[]},
+      "targets": [{"refId":"A","expr":"shiphub_worker_rss_bytes","legendFormat":"{{instance}}"}]
+    },
+    {
+      "id": 10,
+      "title": "API request latency (p95)",
+      "type": "timeseries",
+      "datasource": {"type":"prometheus","uid":"shiphub-prometheus"},
+      "gridPos": {"x":12,"y":32,"w":12,"h":8},
+      "fieldConfig": {"defaults":{"unit":"s"},"overrides":[]},
+      "targets": [{"refId":"A","expr":"histogram_quantile(0.95, sum by (le, service) (rate(shiphub_http_request_duration_seconds_bucket[5m])))","legendFormat":"{{service}}"}]
     }
   ]
 }

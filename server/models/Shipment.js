@@ -1,5 +1,6 @@
 import mongoose from 'mongoose'
 import { randomUUID } from 'node:crypto'
+import { webhookOutboxField } from '../db/webhookOutbox.js'
 import { dashboardEventFields } from '../db/dashboardEvents.js'
 
 const shipmentEventSchema = new mongoose.Schema(
@@ -9,6 +10,7 @@ const shipmentEventSchema = new mongoose.Schema(
     status: { type: String, required: true },
     occurredAt: { type: Date, required: true },
     message: { type: String, maxlength: 240 },
+    historical: Boolean,
   },
   { _id: false },
 )
@@ -16,6 +18,7 @@ const shipmentEventSchema = new mongoose.Schema(
 const shipmentSchema = new mongoose.Schema(
   {
     ...dashboardEventFields,
+    webhookOutbox: webhookOutboxField,
     id: {
       type: String,
       required: true,
@@ -61,5 +64,7 @@ shipmentSchema.index({ status: 1, orderId: 1 })
 shipmentSchema.index({ 'events.eventId': 1 }, { unique: true, sparse: true })
 
 shipmentSchema.index({ dashboardPending: 1, dashboardChangedAt: 1, _id: 1 })
+
+shipmentSchema.index({ 'webhookOutbox.id': 1 }, { sparse: true })
 
 export const Shipment = mongoose.model('Shipment', shipmentSchema)

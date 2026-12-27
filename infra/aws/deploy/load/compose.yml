@@ -9,16 +9,66 @@ x-local-aws: &local-aws
   TRACKING_QUEUE_URL: https://localhost.localstack.cloud:4566/queue/us-east-1/000000000000/shiphub-local-performance-events
   TRACKING_DLQ_URL: https://localhost.localstack.cloud:4566/queue/us-east-1/000000000000/shiphub-local-performance-dlq
 
+x-bulk: &bulk
+  BULK_UPLOAD_BUCKET: shiphub-local-bulk-uploads
+  BULK_ORDER_QUEUE_URL: https://localhost.localstack.cloud:4566/queue/us-east-1/000000000000/shiphub-local-bulk-orders
+  BULK_LABEL_QUEUE_URL: https://localhost.localstack.cloud:4566/queue/us-east-1/000000000000/shiphub-local-bulk-labels
+  AWS_ENDPOINT_URL_S3: http://localhost.localstack.cloud:4566
+  S3_FORCE_PATH_STYLE: "true"
+  OUTBOUND_WEBHOOK_KEY: ${OUTBOUND_WEBHOOK_KEY:-}
+
 services:
   api:
     ports: !override ["127.0.0.1:4400:4000"]
     environment:
-      <<: *local-aws
+      <<: [*bulk, *local-aws]
       PORT: 4000
       CLIENT_ORIGIN: http://127.0.0.1:4400
       RUN_STARTUP_MIGRATIONS: "true"
     depends_on:
       localstack:
+        condition: service_healthy
+  bulk-worker:
+    extends:
+      file: docker-compose.yml
+      service: api
+    command: ["node", "server/index.js", "--bulk-worker"]
+    ports: !reset []
+    healthcheck:
+      test: [CMD, node, -e, "fetch('http://127.0.0.1:4020/health/live').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    environment:
+      <<: [*bulk, *local-aws]
+      OTEL_SERVICE_NAME: bulk-worker
+      WORKER_METRICS_PORT: 4020
+      WORKER_METRICS_HOST: 0.0.0.0
+      RUN_STARTUP_MIGRATIONS: "false"
+    depends_on:
+      api:
+        condition: service_healthy
+      localstack:
+        condition: service_healthy
+  webhook-worker:
+    profiles: [webhooks]
+    extends:
+      file: docker-compose.yml
+      service: api
+    command: ["node", "server/index.js", "--webhook-worker"]
+    ports: !reset []
+    healthcheck:
+      test: [CMD, node, -e, "fetch('http://127.0.0.1:4020/health/live').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    environment:
+      OUTBOUND_WEBHOOK_KEY: ${OUTBOUND_WEBHOOK_KEY:-}
+      WORKER_METRICS_PORT: 4020
+      WORKER_METRICS_HOST: 0.0.0.0
+      OTEL_SERVICE_NAME: webhook-worker
+    depends_on:
+      api:
         condition: service_healthy
   tracking-service:
     ports: !override ["127.0.0.1:4408:4008"]
@@ -50,7 +100,7 @@ services:
       default:
         aliases: [localhost.localstack.cloud]
     healthcheck:
-      test: [CMD-SHELL, 'awslocal sqs get-queue-url --queue-name shiphub-local-performance-events >/dev/null && awslocal s3api head-bucket --bucket shiphub-local-performance-documents >/dev/null']
+      test: [CMD-SHELL, 'awslocal s3api head-bucket --bucket shiphub-local-bulk-uploads >/dev/null']
       interval: 5s
       timeout: 5s
       retries: 12

@@ -4,7 +4,7 @@ import type {
   ShipmentType,
   CarrierRate,
   OrderListRow,
-  OrderStatus,
+  OrderStatus, OrderSource,
   PackageDimensions,
   ShippingShipment,
   ShippingOrder,
@@ -55,12 +55,13 @@ export interface OrderPage<T = ShippingOrder> {
   }
 }
 
-export async function searchOrders(text: string, page: number, pageSize: number, status?: OrderStatus, shipmentType?: ShipmentType): Promise<OrderPage<OrderListRow>> {
+export async function searchOrders(text: string, page: number, pageSize: number, status?: OrderStatus, shipmentType?: ShipmentType, source?: OrderSource): Promise<OrderPage<OrderListRow>> {
   // Order Filter Step 02 -> Send the selected order status and any search term in the REST request.
   const query = new URLSearchParams({ page: String(page), limit: String(pageSize) })
   if (status) query.set('status', status)
   if (shipmentType) query.set('shipmentType', shipmentType)
   if (text) query.set('q', text)
+  if (source) query.set('source', source)
   const { data, pagination } = await read<{
     data: OrderListRow[]
     pagination: Omit<OrderPage['pagination'], 'pageSize'> & { limit: number }

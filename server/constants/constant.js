@@ -11,6 +11,9 @@ export const transitions = {
 }
 
 export const eventStatuses = {
+  MANIFESTED: 'Manifested',
+  DELIVERY_FAILED: 'Exception',
+  RETURNED: 'Exception',
   PICKED_UP: 'PickedUp',
   IN_TRANSIT: 'InTransit',
   OUT_FOR_DELIVERY: 'OutForDelivery',

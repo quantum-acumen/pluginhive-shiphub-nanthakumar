@@ -87,6 +87,7 @@ export interface ShipmentEvent {
   status: ShipmentStatus
   occurredAt: string
   message: string | null
+  historical?: boolean
 }
 
 export interface ShippingShipment {
@@ -109,6 +110,8 @@ export interface ShippingShipment {
   updatedAt: string
 }
 
+export type OrderSource = 'manual' | 'import' | 'external'
+
 export interface ShippingOrder extends StructuredShipment {
   shipmentType?: ShipmentType | null
   productName?: string
@@ -116,6 +119,7 @@ export interface ShippingOrder extends StructuredShipment {
   receiverCountryCode?: string
   id: string
   orderNumber: string
+  source?: OrderSource
   customerName: string
   productCategory?: string
   origin: string
@@ -132,7 +136,7 @@ export interface ShippingOrder extends StructuredShipment {
 }
 
 export type OrderListRow = Pick<ShippingOrder,
-  'id' | 'orderNumber' | 'customerName' | 'origin' | 'destination' | 'status' | 'shipmentDate' | 'estimatedDelivery' | 'shipmentType'
+  'id' | 'orderNumber' | 'customerName' | 'origin' | 'destination' | 'status' | 'shipmentDate' | 'estimatedDelivery' | 'shipmentType' | 'source'
 > & {
   productName?: string
   shipmentStatus?: ShipmentStatus | null

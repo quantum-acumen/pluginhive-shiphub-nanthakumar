@@ -1,3 +1,5 @@
+import { createClient } from 'redis'
+import { logger } from './logger.js'
 import { Server as SocketIOServer } from 'socket.io'
 
 export function attachSocketServer(server, { clientOrigin, authService }) {
@@ -24,4 +26,51 @@ export function emitShipmentStatus(io, payload) {
   // Tracking Step 06B -> During the carrier callback, notify the seller and Admin rooms via Socket.IO.
   io.to(`seller:${payload.sellerId}`).emit('shipment:status', payload)
   io.to('admins').emit('shipment:status', payload)
+}
+
+const roomChannel = 'shiphub:realtime:v1'
+
+export function emitBulkProgress(io, payload) {
+  io.to(`seller:${payload.sellerId}`).to('admins').emit('bulk:progress', { jobId: payload.jobId })
+}
+
+export function connectRealtimeRedis(url, receive) {
+  if (!url) return undefined
+  const options = { url, disableOfflineQueue: true, socket: { connectTimeout: 1000 } }
+  const writer = createClient(options)
+  const reader = receive ? writer.duplicate() : undefined
+  const connections = [writer, reader].filter(Boolean).map((client) => {
+    client.on('error', (error) => logger.warn('Redis realtime connection error', { code: error.code ?? error.name }))
+    return client.connect().then(async () => {
+      if (client !== reader) return
+      await reader.subscribe(roomChannel, (message) => {
+        try {
+          const { type, payload } = JSON.parse(message)
+          if (['shipment', 'bulk'].includes(type) && typeof payload?.sellerId === 'string' && payload.sellerId) receive(type, payload)
+        } catch {
+          logger.warn('Invalid Redis realtime message')
+        }
+      })
+    }).catch((error) => {
+      logger.warn('Redis realtime connection could not start', { code: error.code ?? error.name })
+      return false
+    })
+  })
+  return {
+    ready: Promise.all(connections).then((results) => results.every((result) => result !== false)),
+    async publish(type, payload) {
+      if (!writer.isReady) return false
+      try {
+        await writer.withCommandOptions({ abortSignal: AbortSignal.timeout(500) }).publish(roomChannel, JSON.stringify({ type, payload }))
+        return true
+      } catch {
+        return false
+      }
+    },
+    close() {
+      for (const client of [writer, reader].filter(Boolean)) {
+        if (client.isOpen) client.destroy()
+      }
+    },
+  }
 }

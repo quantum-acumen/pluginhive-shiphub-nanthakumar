@@ -10,21 +10,25 @@ import {
   createOrder as createOrderRequest,
   deleteOrder,
   getDashboardOrders,
+  getCarrierRates,
   getOrder,
   getOrders,
   searchOrders as fetchOrderSearch,
   updateOrderStatus as updateOrderStatusRequest,
 } from '../api/orders'
+import { request } from '../api/request'
 import { getSellers } from '../api/references'
 import type { Seller } from '../api/references'
 import { useAuth } from '../auth/AuthContext'
 import { ORDER_STATUSES } from '../types/order'
-import type { CreateOrderInput, OrderListRow, OrderStatus, ShipmentType, ShippingOrder } from '../types/order'
+import type { CreateOrderInput, OrderListRow, OrderSource, OrderStatus, ShipmentType, ShippingOrder } from '../types/order'
 import internetIcon from '../assets/internet.png'
 import noInternetIcon from '../assets/no-internet.png'
 import settingsIcon from '../assets/setting.png'
 import userIcon from '../assets/user.png'
 import OrderTable from './OrderTable'
+import BulkOrdersDialog from './BulkOrdersDialog'
+import IntegrationSettings from './IntegrationSettings'
 import { PackageDimensionFields, ProductPicker, ProductQuantityField, ShippingAddressFields } from './ShipmentFields'
 import { defaultPackageDimensions, draftShipmentType, shipmentTypeLabel } from '../utils/shipmentDraft'
 import { formatOrderDate } from '../utils/formatOrderDate'
@@ -118,6 +122,31 @@ export default function SellerDashboard() {
   const [detailReload, setDetailReload] = useState(0)
   const [error, setError] = useState<string | null>(null)
   const [detailError, setDetailError] = useState<string | null>(null)
+  const [bulkOpen, setBulkOpen] = useState<'import' | 'labels'>()
+  const [bulkSelection, setBulkSelection] = useState<Set<string>>(new Set())
+  const [bulkLabelOrders, setBulkLabelOrders] = useState<ShippingOrder[]>([])
+  const [bulkQuotes, setBulkQuotes] = useState<Record<string, string>>({})
+  const [bulkChecking, setBulkChecking] = useState(false)
+  const [bulkError, setBulkError] = useState('')
+  const [bulkReviewOnly, setBulkReviewOnly] = useState(false)
+  const [bulkStatus, setBulkStatus] = useState<'checking' | 'available' | 'disabled' | 'unreachable'>('checking')
+  const bulkAvailable = bulkStatus === 'available'
+  const bulkStatusMessage = {
+    checking: 'Checking whether bulk imports are available…',
+    available: undefined,
+    disabled: 'Bulk imports are disabled on this server. For local development, use the ShipHub LocalStack setup in the README.',
+    unreachable: 'Could not check bulk import availability. Refresh the page and try again.',
+  }[bulkStatus]
+  const [webhookEnabled, setWebhookEnabled] = useState(false)
+  const [integrationsOpen, setIntegrationsOpen] = useState(false)
+  useEffect(() => {
+    request<{ bulkJobs: boolean; outboundWebhooks: boolean }>('/api/v1/features').then(({ bulkJobs, outboundWebhooks }) => {
+      setBulkStatus(bulkJobs ? 'available' : 'disabled')
+      setWebhookEnabled(outboundWebhooks)
+    }).catch(() => setBulkStatus('unreachable'))
+  }, [])
+  const selectedRows = orders.filter(({ id }) => bulkSelection.has(id))
+  const refreshBulkOrders = useCallback(() => setOrdersReload((value) => value + 1), [])
   const [createOpen, setCreateOpen] = useState(false)
   const [createLoading, setCreateLoading] = useState(false)
   const [createError, setCreateError] = useState<string | null>(null)
@@ -133,15 +162,19 @@ export default function SellerDashboard() {
   const [orderSearch, setOrderSearch] = useState('')
   const [orderStatusFilter, setOrderStatusFilter] = useState<OrderStatus>()
   const [shipmentTypeFilter, setShipmentTypeFilter] = useState<ShipmentType>()
-  const filtered = Boolean(orderSearch || orderStatusFilter || shipmentTypeFilter)
+  const [orderSource, setOrderSource] = useState<OrderSource>()
+  const filtered = Boolean(orderSearch || orderStatusFilter || shipmentTypeFilter || orderSource)
   const [form, setForm] = useState<CreateOrderInput>(emptyOrderForm)
   const draftType = draftShipmentType(form)
+  const [availability, setAvailability] = useState<{ tone: 'ok' | 'error'; text: string }>()
+  const [checkingAvailability, setCheckingAvailability] = useState(false)
+  const availabilityRequest = useRef(0)
   const pendingCreatedOrders = useRef(new Map<string, ShippingOrder>())
   const submissionKey = useRef<string | null>(null)
   const activeSellers = useMemo(() => sellers.filter((seller) => seller.isActive === true), [sellers])
 
   const refreshLiveOrders = useEffectEvent((changedOrderIds?: ReadonlySet<string>) => {
-    if (!orderSearch) setOrdersReload((value) => value + 1)
+    setOrdersReload((value) => value + 1)
     if (selectedId && (!changedOrderIds || changedOrderIds.has(selectedId))) {
       setDetailReload((value) => value + 1)
     }
@@ -192,7 +225,7 @@ export default function SellerDashboard() {
     if (!orderReadsReady) return
     let active = true
     const resultRequest = filtered
-      ? fetchOrderSearch(orderSearch, page, 10, orderStatusFilter, shipmentTypeFilter)
+      ? fetchOrderSearch(orderSearch, page, 10, orderStatusFilter, shipmentTypeFilter, orderSource)
       : isAdmin ? getOrders(page, 10, '', ordersReload) : getDashboardOrders(page, 10)
     resultRequest
       .then((result) => {
@@ -231,20 +264,20 @@ export default function SellerDashboard() {
     return () => {
       active = false
     }
-  }, [orderSearch, orderStatusFilter, shipmentTypeFilter, filtered, isAdmin, orderReadsReady, ordersReload, page])
+  }, [orderSearch, orderStatusFilter, shipmentTypeFilter, orderSource, filtered, isAdmin, orderReadsReady, ordersReload, page])
 
   useEffect(() => {
-    if (isAdmin || activeSection !== 'orders' || selectedId || orderSearch) return
+    if (activeSection !== 'orders') return
     const refresh = () => {
-      if (document.visibilityState === 'visible') setOrdersReload((value) => value + 1)
+      if (document.visibilityState === 'visible') refreshLiveOrders()
     }
-    const id = window.setInterval(refresh, dashboardPollMs)
+    const id = window.setInterval(refresh, liveStatus === 'connected' ? 15000 : dashboardPollMs)
     document.addEventListener('visibilitychange', refresh)
     return () => {
       window.clearInterval(id)
       document.removeEventListener('visibilitychange', refresh)
     }
-  }, [activeSection, isAdmin, selectedId, orderSearch])
+  }, [activeSection, isAdmin, selectedId, filtered, liveStatus])
 
   useEffect(() => {
     if (!orderReadsReady || !selectedId) return
@@ -281,6 +314,7 @@ export default function SellerDashboard() {
     const socket = io(socketBaseUrl, {
       auth: { token },
       reconnection: true,
+      transports: ['websocket'],
     })
     let needsCatchUp = false
     let shipmentRefreshTimer: number | undefined
@@ -309,6 +343,7 @@ export default function SellerDashboard() {
         refreshLiveOrders()
       }
     })
+    socket.on('bulk:progress', ({ jobId }: { jobId: string }) => window.dispatchEvent(new CustomEvent('shiphub:bulk-progress', { detail: jobId })))
     socket.on('disconnect', handleOffline)
     socket.on('connect_error', handleOffline)
     // Tracking Step 06B.1 -> Refresh the dashboard or selected order when its shipment notification arrives.
@@ -331,6 +366,31 @@ export default function SellerDashboard() {
       socket.disconnect()
     }
   }, [getAccessToken, userId])
+
+  async function checkBulkRates(reviewOnly: boolean) {
+    setBulkChecking(true)
+    setBulkError('')
+    try {
+      const result = await Promise.all(selectedRows.map(({ id }) => getOrder(id)))
+      const review = reviewOnly ? await Promise.all(result.map(async (order) => {
+        if (order.shippingLabelGenerated || order.status !== 'Pending') return [order.id, '']
+        try {
+          const { rates } = await getCarrierRates(order.id, order.dimensions ?? order.selectedRate?.dimensions ?? defaultPackageDimensions)
+          return [order.id, rates.length ? `${rates.length} eligible services` : 'No eligible services']
+        } catch (cause) {
+          return [order.id, errorMessage(cause, 'Could not check rates for this order.')]
+        }
+      })) : []
+      setBulkQuotes(Object.fromEntries(review))
+      setBulkLabelOrders(result)
+      setBulkReviewOnly(reviewOnly)
+      setBulkOpen('labels')
+    } catch (cause) {
+      setBulkError(errorMessage(cause, 'Could not check these orders.'))
+    } finally {
+      setBulkChecking(false)
+    }
+  }
 
   const openOrder = useCallback((id: string) => {
     window.location.hash = `/orders/${encodeURIComponent(id)}`
@@ -429,6 +489,9 @@ export default function SellerDashboard() {
   }
 
   const updateForm = (changes: Partial<CreateOrderInput>) => {
+    availabilityRequest.current++
+    setAvailability(undefined)
+    setCheckingAvailability(false)
     setForm((current) => ({ ...current, ...changes }))
     setFormErrors((current) => {
       const changedFields = Object.keys(changes) as (keyof CreateOrderInput)[]
@@ -450,6 +513,47 @@ export default function SellerDashboard() {
     if (query === orderSearch && page === 1) setOrdersReload((value) => value + 1)
     setOrderSearch(query)
     setPage(1)
+  }
+
+  async function checkDraftAvailability() {
+    if (!draftType || !form.senderAddress || !form.receiverAddress || !form.dimensions) {
+      setAvailability({ tone: 'error', text: 'Enter both addresses and package dimensions first.' })
+      return
+    }
+    const version = ++availabilityRequest.current
+    setCheckingAvailability(true)
+    setAvailability(undefined)
+    try {
+      const { services, unavailableCarriers } = await request<{
+        services: { carrierName: string; serviceName: string }[]
+        unavailableCarriers: { reason: string }[]
+      }>('/api/v1/service-availability', {
+        method: 'POST',
+        body: JSON.stringify({
+          origin: form.senderAddress.city, destination: form.receiverAddress.city,
+          senderCountryCode: form.senderAddress.countryCode, receiverCountryCode: form.receiverAddress.countryCode,
+          originPostalCode: form.senderAddress.postalCode || undefined, destinationPostalCode: form.receiverAddress.postalCode || undefined,
+          ...(isAdmin ? { sellerId: assignedSellerId } : {}),
+          productId: form.productId, productQuantity: form.productQuantity, ...(draftType === 'INTERNATIONAL' ? { customs: form.customs } : {}),
+          dimensions: form.dimensions, weightKg: form.weightKg, packageCount: form.packageCount, shipmentType: draftType,
+        }),
+      })
+      if (version !== availabilityRequest.current) return
+      const reasons: Record<string, string> = {
+        unsupported_origin: 'Unsupported origin.', unsupported_destination: 'Unsupported destination.',
+        unsupported_shipment_type: 'Unsupported shipment type.', unsupported_weight: 'The package exceeds the maximum weight.',
+        unsupported_dimensions: 'The package exceeds the maximum dimensions.', unavailable: 'A carrier is temporarily unavailable.',
+        customs_details_required: 'The carrier requires customs details.',
+      }
+      const explanations = [...new Set(unavailableCarriers.flatMap(({ reason }) => reasons[reason] ? [reasons[reason]] : []))]
+      setAvailability(services.length
+        ? { tone: 'ok', text: [...new Set(services.map(({ carrierName, serviceName }) => `${carrierName} · ${serviceName}`))].join('; ') }
+        : { tone: 'error', text: explanations.join(' ') || 'No eligible carrier services.' })
+    } catch (cause) {
+      if (version === availabilityRequest.current) setAvailability({ tone: 'error', text: errorMessage(cause, 'Could not check service availability.') })
+    } finally {
+      if (version === availabilityRequest.current) setCheckingAvailability(false)
+    }
   }
 
   // Order Step 01 -> Submitting the create form runs this handler. The submit button is disabled while createLoading is true.
@@ -574,6 +678,7 @@ export default function SellerDashboard() {
             />
             <span className="account-label">{user?.name}</span>
           </span>
+          {!isAdmin && <button className="secondary-button" type="button" onClick={() => setIntegrationsOpen(true)}>Integrations</button>}
           <button className="secondary-button" type="button" onClick={logout}>
             Sign out
           </button>
@@ -754,6 +859,7 @@ export default function SellerDashboard() {
                     <FulfilmentPanel
                       key={selectedOrder.id}
                       order={selectedOrder}
+                      trackingRevision={detailReload}
                       onOrderUpdated={applyOrderUpdate}
                       onLabelGenerated={markLabelGenerated}
                     />
@@ -832,6 +938,15 @@ export default function SellerDashboard() {
                   <option value="INTERNATIONAL">International</option>
                 </select>
               </div>
+              <div className="order-status-filter">
+                <select aria-label="Order source" value={orderSource ?? ''} onChange={(event) => {
+                  setOrderSource((event.target.value || undefined) as OrderSource | undefined)
+                  setPage(1)
+                }}>
+                  <option value="">All sources</option><option value="manual">Manual</option>
+                  <option value="import">File import</option><option value="external">External API</option>
+                </select>
+              </div>
               <div className="create-order-container">
                 <button
                   className="create-button"
@@ -847,6 +962,7 @@ export default function SellerDashboard() {
                 >
                   {createOpen ? 'Cancel' : 'Create order'}
                 </button>
+                <button className="secondary-button" type="button" onClick={() => setBulkOpen('import')}>Import orders</button>
               </div>
             </div>
 
@@ -980,11 +1096,15 @@ export default function SellerDashboard() {
                 </section>
 
                 <ErrorMessage message={createError} />
+                {availability?.tone === 'error' && <ErrorMessage message={availability.text} />}
+                {availability?.tone === 'ok' && <p role="status">{availability.text}</p>}
                 <div className="form-actions">
                   <button className="secondary-button" type="button" disabled={createLoading} onClick={() => {
                     setCreateOpen(false)
                     setCreateError(null)
                   }}>Cancel</button>
+                  <button className="secondary-button" type="button" disabled={checkingAvailability || createLoading}
+                    onClick={() => void checkDraftAvailability()}>{checkingAvailability ? 'Checking…' : 'Check service availability'}</button>
                   <button className="create-button" type="submit" disabled={createLoading}>
                     {createLoading ? 'Creating…' : 'Create order'}
                   </button>
@@ -1018,8 +1138,32 @@ export default function SellerDashboard() {
                 )}
               </div>
             )}
+            {bulkError && <ErrorMessage message={bulkError} />}
+            {bulkAvailable && !isAdmin && selectedRows.length > 0 && <div className="orders-toolbar">
+              <span>{selectedRows.length} selected on this page</span>
+              {(['Generate labels', 'Check rates'] as const).map((action) => <button key={action} type="button" className="secondary-button"
+                disabled={bulkChecking} onClick={() => checkBulkRates(action === 'Check rates')}>{action}</button>)}
+            </div>}
             {!loading && !error && orders.length > 0 && (
-              <OrderTable orders={orders} showShipment={!isAdmin} showProduct={Boolean(orderSearch)} onOpen={openOrder} />
+              <OrderTable orders={orders} showShipment={!isAdmin} showProduct={Boolean(orderSearch)} onOpen={openOrder}
+                selection={bulkAvailable && !isAdmin ? {
+                  selected: bulkSelection,
+                  toggle: (id) => setBulkSelection((previous) => {
+                    const next = new Set(previous)
+                    if (next.has(id)) next.delete(id)
+                    else next.add(id)
+                    return next
+                  }),
+                  togglePage: () => setBulkSelection((previous) => {
+                    const next = new Set(previous)
+                    const all = orders.every(({ id }) => next.has(id))
+                    for (const { id } of orders) {
+                      if (all) next.delete(id)
+                      else next.add(id)
+                    }
+                    return next
+                  }),
+                } : undefined} />
             )}
             {!loading && pagination.totalPages > 1 && (
               <div className="pagination">
@@ -1049,7 +1193,12 @@ export default function SellerDashboard() {
           </section>
         )}
       </main>
-      <ToastContainer />
+      <BulkOrdersDialog kind="import" open={bulkOpen === 'import'} orders={[]} sellers={isAdmin ? activeSellers : undefined}
+        unavailableMessage={bulkStatusMessage} onClose={() => setBulkOpen(undefined)} onChanged={refreshBulkOrders} />
+      {bulkAvailable && <BulkOrdersDialog kind="labels" open={bulkOpen === 'labels'} orders={bulkLabelOrders} reviewOnly={bulkReviewOnly}
+        rateResults={bulkQuotes} onClose={() => setBulkOpen(undefined)} onChanged={refreshBulkOrders} />}
+        {integrationsOpen && <IntegrationSettings webhookEnabled={webhookEnabled} onClose={() => setIntegrationsOpen(false)} />}
+        <ToastContainer />
     </div>
   )
 }

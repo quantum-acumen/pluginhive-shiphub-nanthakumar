@@ -17,10 +17,12 @@ import { createWebhookRouter } from './routes/webhooks.js'
 import { createSellerAuth } from './middleware/sellerAuth.js'
 import { createAdminAuth } from './middleware/adminAuth.js'
 import { createCarrierWebhookAuth } from './middleware/carrierWebhookAuth.js'
-import { loopbackAddresses, renderMetrics, recordHttpError, recordHttpRequest } from '../observability/metrics.js'
+import { loopbackAddresses, renderMetrics, recordHttpError, recordHttpRequest, observeHttpDuration } from '../observability/metrics.js'
 import { randomUUID } from 'node:crypto'
 import { httpTracingMiddleware } from '../observability/tracing.js'
 import { logger } from './logger.js'
+import { createIntegrationRouter, createPublicRouter } from './routes/integrations.js'
+import { createAvailabilityHandler } from './controllers/availabilityController.js'
 import { createLoginCredentials } from './services/loginCredentials.js'
 
 const projectDirectory = path.resolve(
@@ -36,6 +38,9 @@ export function createApp({
   rateService,
   baseRates,
   quoteCache,
+  bulkJobs,
+  integrationKeys,
+  outboundWebhooks,
   shipmentService,
   trackingClient,
   searchIndex,
@@ -54,13 +59,15 @@ export function createApp({
     response.setHeader('X-Correlation-ID', request.correlationId)
     const started = process.hrtime.bigint()
     response.once('finish', () => {
+      const duration = Number(process.hrtime.bigint() - started) / 1e9
+      observeHttpDuration('order-service', duration)
       logger.info('HTTP request completed', {
         correlationId: request.correlationId,
         ...(request.traceContext ?? {}),
         method: request.method,
         route: request.route?.path ?? request.path,
         statusCode: response.statusCode,
-        durationMs: Number(process.hrtime.bigint() - started) / 1e6,
+        durationMs: duration * 1000,
       })
     })
     next()
@@ -138,6 +145,15 @@ export function createApp({
     response.set('Cache-Control', 'private, no-store').json(await listDashboardOrders(request.query, sellerId))
   })
   const jwtAdminAuth = createAdminAuth(authService, null)
+  if (rateService?.availability) {
+    const availability = createAvailabilityHandler({ rateService, referenceService, userService })
+    app.post('/api/v1/service-availability', authenticate, availability)
+    if (integrationKeys) {
+      app.use('/api/v1/integrations', createIntegrationRouter(integrationKeys, authenticate, outboundWebhooks))
+      app.use('/public/v1', createPublicRouter({ keys: integrationKeys, orderService, shipmentService, availability, bulkJobs }))
+    }
+  }
+  app.get('/api/v1/features', (_request, response) => response.json({ bulkJobs: Boolean(bulkJobs), outboundWebhooks: Boolean(outboundWebhooks) }))
   app.use('/api/v1/auth', createAuthRouter(authService, loginCredentials))
   app.use(
     '/api/v1/orders',
@@ -151,6 +167,7 @@ export function createApp({
       authenticate,
       searchIndex,
       quoteCache,
+      bulkJobs,
     }),
   )
   app.use('/api/v1/webhooks', createWebhookRouter(shipmentService, webhookAuth, enqueueCarrierEvent ?? enqueueTrackingEvent))

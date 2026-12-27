@@ -106,7 +106,7 @@ export async function cancelOrder(id, auth, repository = orderRepository) {
   }
   const cancellation = { cancelledAt: new Date(), cancelledBy: auth.userId, previousStatus: current.status }
   // Cancellation Step 04 -> Conditionally persist Cancelled status and actor together with the dashboard event.
-  const cancelled = await repository.cancelBeforeLabel(id, cancellation)
+  const cancelled = await repository.cancelBeforeLabel(id, cancellation, ...(process.env.OUTBOUND_WEBHOOK_KEY ? [current.sellerId] : []))
   if (!cancelled) {
     const latest = await repository.findById(id, undefined, { includeLabel: true })
     if (!latest) throw notFound('Order')
@@ -193,14 +193,18 @@ export async function createOrder(
   idempotencyKey,
   repository = orderRepository,
   sellerId,
+  metadata,
 ) {
   // Order Step 09 -> Validate and normalize the create fields, then validate the optional key.
   const data = validateOrderInput(input, { allowMissingCustoms: true })
   // Order Creation Step 03 -> Snapshot the authorized catalog product before computing the idempotency fingerprint.
   Object.assign(data, await sellerProductSnapshot(data.productId, sellerId))
   validateIdempotencyKey(idempotencyKey)
+  if (!metadata && /^(bulk|integration)\./i.test(idempotencyKey ?? '')) {
+    throw new HttpError(400, 'INVALID_IDEMPOTENCY_KEY', 'This idempotency key has a reserved prefix.')
+  }
   // Order Step 10 -> Fingerprint the normalized draft and effective seller so changed intent is detectable on retry.
-  const hash = requestHash({ ...data, sellerId: sellerId ?? null })
+  const hash = requestHash({ ...data, ...metadata, sellerId: sellerId ?? null })
   if (idempotencyKey) {
     // Order Step 11 -> Look for a live order by key before inserting. The repository lookup is global.
     const existing = await repository.findByIdempotencyKey(idempotencyKey)
@@ -211,6 +215,7 @@ export async function createOrder(
     // Order Step 13 -> On a miss, insert the order, hash and key together. Omitting the key opts out of duplicate protection.
     const order = await repository.create({
       ...data,
+      ...metadata,
       ...(sellerId ? { sellerId } : {}),
       ...(idempotencyKey
         ? { idempotencyKey, requestHash: hash }
@@ -224,6 +229,9 @@ export async function createOrder(
     if (error?.code === 11000 && idempotencyKey) {
       const existing = await repository.findByIdempotencyKey(idempotencyKey, sellerId)
       if (existing) return replayResult(existing, hash, sellerId)
+    }
+    if (error?.code === 11000 && metadata?.integration && error.keyPattern?.['integration.externalOrderId']) {
+      throw new HttpError(409, 'EXTERNAL_ORDER_EXISTS', 'This external order already exists for this seller, platform, and store.')
     }
     // Order Failure -> Propagate an unresolved write error. A same-key retry can discover a write that already committed.
     throw error
@@ -272,6 +280,9 @@ export async function assignOrder(id, sellerId, repository = orderRepository, pr
   }
   const current = await repository.findById(id)
   if (!current) throw notFound('Order')
+  if (current.integration?.externalOrderId && current.sellerId !== sellerId) {
+    throw new HttpError(409, 'EXTERNAL_ORDER_NOT_ASSIGNABLE', 'An external order belongs to its original seller.')
+  }
   if (current.status !== 'Pending' || current.selectedRate) {
     throw new HttpError(
       409,

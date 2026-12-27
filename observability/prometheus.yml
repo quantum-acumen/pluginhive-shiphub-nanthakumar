@@ -21,3 +21,7 @@ scrape_configs:
     metrics_path: /metrics
     static_configs:
       - targets: [carrier-mock:4010]
+  - job_name: bulk-worker
+    metrics_path: /metrics
+    static_configs:
+      - targets: [bulk-worker:4020]

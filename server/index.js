@@ -1,4 +1,6 @@
 import { createServer } from 'node:http'
+import { S3Client } from '@aws-sdk/client-s3'
+import { SQSClient } from '@aws-sdk/client-sqs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createApp } from './app.js'
@@ -21,18 +23,63 @@ import { createShipmentService } from './services/shipmentService.js'
 import * as orderService from './services/orderService.js'
 import { loadConfig } from './config.js'
 import { configureLogger, logger } from './logger.js'
+import { createOutboundWebhooks } from './services/outboundWebhooks.js'
+import { createIntegrationKeys } from './services/integrationKeys.js'
+import { startWorkerMetrics } from './workerMetrics.js'
+import { createBulkJobs } from './services/bulkJobs.js'
+import { startBulkQueues } from './queue/bulkQueue.js'
 import { createTrackingQueue } from './queue/trackingQueue.js'
 import { createTrackingClient } from './services/trackingClient.js'
-import { attachSocketServer, emitShipmentStatus } from './realtime.js'
+import { attachSocketServer, connectRealtimeRedis, emitBulkProgress, emitShipmentStatus } from './realtime.js'
 import { startTracing, stopTracing } from '../observability/tracing.js'
-import { startDashboardProjection } from './services/dashboardProjection.js'
+import { projectShipmentUpdate, startDashboardProjection } from './services/dashboardProjection.js'
 import { createOrderSearchIndex } from './services/orderSearchIndex.js'
 import { startOrderSearchProjection } from './services/orderSearchProjection.js'
 import mongoose from 'mongoose'
 
 export async function startServer() {
-  const config = loadConfig()
-  await startTracing('order-service')
+  const bulkArg = process.argv.find((arg) => arg === '--bulk-worker' || arg.startsWith('--bulk-worker='))
+  const bulkWorker = Boolean(bulkArg)
+  const queueKind = bulkArg?.split('=')[1]
+  if (queueKind !== undefined && !['import', 'labels'].includes(queueKind)) throw new Error('Unknown bulk worker queue.')
+  const webhookWorker = process.argv.includes('--webhook-worker')
+  const workerOnly = bulkWorker || webhookWorker
+  const config = loadConfig(process.env, { worker: workerOnly, bulkWorker })
+  const outboundWebhooks = process.env.OUTBOUND_WEBHOOK_KEY ? createOutboundWebhooks(process.env.OUTBOUND_WEBHOOK_KEY) : undefined
+  if (webhookWorker && !outboundWebhooks) throw new Error('OUTBOUND_WEBHOOK_KEY is required for the webhook worker.')
+  const localEndpoint = process.env.BULK_LOCALSTACK_URL?.trim()
+  let localBulk
+  if (localEndpoint) {
+    const endpoint = new URL(localEndpoint)
+    if (config.nodeEnv !== 'development' || endpoint.protocol !== 'http:' ||
+        endpoint.hostname !== '127.0.0.1' || endpoint.href !== endpoint.origin + '/') {
+      throw new Error('BULK_LOCALSTACK_URL requires an HTTP loopback origin in development.')
+    }
+    // Restrict LocalStack credentials and the endpoint to the bulk clients.
+    localBulk = { endpoint: endpoint.origin, region: 'us-east-1',
+      credentials: { accessKeyId: 'test', secretAccessKey: 'test' } }
+  }
+  const queuePrefix = localBulk && localBulk.endpoint + '/queue/us-east-1/000000000000/shiphub-local-bulk-'
+  const urls = {
+    import: process.env.BULK_ORDER_QUEUE_URL?.trim() || (queuePrefix ? queuePrefix + 'orders' : undefined),
+    labels: process.env.BULK_LABEL_QUEUE_URL?.trim() || (queuePrefix ? queuePrefix + 'labels' : undefined),
+  }
+  const bulkBucket = process.env.BULK_UPLOAD_BUCKET?.trim() || (localBulk ? 'shiphub-local-bulk-uploads' : undefined)
+  const bulkRegion = localBulk?.region ?? config.awsRegion
+  const bulkEnabled = Boolean(bulkBucket && urls.import && urls.labels && bulkRegion)
+  if ((bulkWorker || bulkBucket || urls.import || urls.labels) && !bulkEnabled) {
+    throw new Error('Configure BULK_UPLOAD_BUCKET, both bulk queue URLs and AWS_REGION together.')
+  }
+  if (bulkEnabled && (urls.import === urls.labels || Object.values(urls).some((value) => {
+    if (!URL.canParse(value) || value === config.trackingQueueUrl || value === config.trackingDlqUrl) return true
+    const url = new URL(value)
+    return localBulk ? url.origin !== localBulk.endpoint : url.protocol !== 'https:'
+  }))) {
+    throw new Error(localBulk
+      ? 'Use two distinct bulk SQS URLs on the configured LocalStack endpoint.'
+      : 'Use two distinct HTTPS bulk SQS URLs separate from tracking.')
+  }
+  await startTracing(bulkWorker ? 'bulk-worker' : webhookWorker ? 'webhook-worker' : 'order-service')
   configureLogger(config.logLevel, [
     config.jwtSecret,
     config.adminPassword,
@@ -40,6 +87,7 @@ export async function startServer() {
     config.carrierMockApiKey,
     config.carrierWebhookSecret,
     config.redisUrl,
+    process.env.OUTBOUND_WEBHOOK_KEY,
   ])
   const pool = createPostgresPool(
     config.databaseUrl,
@@ -77,7 +125,7 @@ export async function startServer() {
       }),
     ])
     if (config.runStartupMigrations) await migrateCarrierRateCatalog(pool, loadLegacyCarrierRateCards)
-    if (config.adminEmail && config.adminPassword) {
+    if (!workerOnly && config.adminEmail && config.adminPassword) {
       await userService.ensureAdminAccount({
         name: config.adminName,
         email: config.adminEmail,
@@ -98,22 +146,62 @@ export async function startServer() {
     apiKey: config.carrierMockApiKey,
     timeoutMs: config.carrierTimeoutMs,
   })
-  const authService = createAuthService({
+  const authService = workerOnly ? undefined : createAuthService({
     userService,
     referenceService,
     users: userRepository,
     secret: config.jwtSecret,
   })
-  const internalEventPublisher = (payload) => emitShipmentStatus(io, payload)
+  const internalEventPublisher = async (payload) => {
+    if (!await realtime?.publish('shipment', payload)) emitShipmentStatus(io, payload)
+  }
   const trackingQueue = config.trackingQueueUrl
     ? createTrackingQueue({ queueUrl: config.trackingQueueUrl, region: config.awsRegion })
     : undefined
+  const rateService = createRateService({
+    orderService, carrierClient, baseRates, quoteCache, listPermittedCarriers: referenceService.listPermittedCarriers,
+  })
   const shipmentService = createShipmentService({
     orderService,
     carrierClient,
     publishTrackingEvent: trackingQueue?.enqueueEvent,
+    validateSelectedRate: rateService.validateForLabel,
     listPermittedCarriers: referenceService.listPermittedCarriers,
   })
+  const workerRealtime = workerOnly ? connectRealtimeRedis(config.redisUrl) : undefined
+  const bulkJobs = bulkEnabled ? createBulkJobs({
+    bucket: bulkBucket, region: bulkRegion, orderService, shipmentService, rateService, referenceService, userService,
+    ...(localBulk ? { s3: new S3Client({ ...localBulk, forcePathStyle: true }) } : {}),
+    notify: (payload) => localBulk && !workerOnly ? emitBulkProgress(io, payload) : workerRealtime?.publish('bulk', payload),
+  }) : undefined
+  const startBulkWorker = (workerUrls) => startBulkQueues({
+    urls: workerUrls, region: bulkRegion, processJob: bulkJobs.process,
+    ...(localBulk ? { client: new SQSClient(localBulk) } : {}),
+  })
+  if (workerOnly) {
+    let metrics
+    try {
+      metrics = await startWorkerMetrics({ service: bulkWorker ? 'bulk-worker' : 'webhook-worker' })
+    } catch (error) {
+      workerRealtime?.close()
+      quoteCache?.close()
+      await Promise.all([pool.end(), disconnectMongo()])
+      await stopTracing()
+      throw error
+    }
+    const stopBulk = bulkWorker ? startBulkWorker(queueKind ? { [queueKind]: urls[queueKind] } : urls) : undefined
+    const stopWebhooks = webhookWorker ? outboundWebhooks.start() : undefined
+    const shutdown = async () => {
+      await Promise.all([stopBulk?.(), stopWebhooks?.(), metrics?.()])
+      workerRealtime?.close()
+      quoteCache?.close()
+      await Promise.all([pool.end(), disconnectMongo()])
+      await stopTracing()
+    }
+    process.once('SIGINT', shutdown)
+    process.once('SIGTERM', shutdown)
+    return
+  }
   const trackingClient = createTrackingClient({
     baseUrl: config.trackingServiceInternalUrl,
     internalSecret: config.internalEventSecret,
@@ -127,9 +215,10 @@ export async function startServer() {
     authService,
     baseRates,
     quoteCache,
-    rateService: createRateService({
-      orderService, carrierClient, baseRates, quoteCache, listPermittedCarriers: referenceService.listPermittedCarriers,
-    }),
+    rateService,
+    bulkJobs,
+    integrationKeys: createIntegrationKeys({ referenceService, userService }),
+    outboundWebhooks,
     shipmentService,
     trackingClient,
     clientOrigin: config.clientOrigin,
@@ -147,10 +236,18 @@ export async function startServer() {
   })
   const server = createServer(app)
   const io = attachSocketServer(server, { clientOrigin: config.clientOrigin, authService })
+  const realtime = connectRealtimeRedis(config.redisUrl, (type, payload) => {
+    if (type === 'shipment') emitShipmentStatus(io, payload)
+    else emitBulkProgress(io, payload)
+  })
   const internalServer = createServer(createInternalEventsApp({
     internalEventSecret: config.internalEventSecret,
     publishShipmentUpdate: internalEventPublisher,
-    processCarrierEvent: (event, carrierCode) => shipmentService.processCarrierEvent(event, carrierCode),
+    processCarrierEvent: async (event, carrierCode) => {
+      const result = await shipmentService.processCarrierEvent(event, carrierCode)
+      await projectShipmentUpdate(result.shipment.orderId)
+      return result
+    },
   }))
   const listen = (target, host, port) => new Promise((resolve, reject) => {
     const onError = (error) => reject(error)
@@ -168,6 +265,7 @@ export async function startServer() {
     if (internalServer.listening) {
       await new Promise((resolve) => internalServer.close(resolve))
     }
+    realtime?.close()
     quoteCache?.close()
     await Promise.all([pool.end(), disconnectMongo()])
     await stopTracing()
@@ -180,12 +278,13 @@ export async function startServer() {
     `ShipHub internal event listener bound to ${config.internalApiHost}:${config.internalApiPort}.`,
   )
 
+  const stopLocalBulk = localBulk ? startBulkWorker(urls) : undefined
   const stopDashboardProjection = startDashboardProjection({ delayMs: config.projectionDelayMs })
   const stopSearchProjection = searchIndex
     ? startOrderSearchProjection(searchIndex, { delayMs: config.searchIndexDelayMs })
     : undefined
   const shutdown = async () => {
-    await Promise.all([stopDashboardProjection(), stopSearchProjection?.()])
+    await Promise.all([stopDashboardProjection(), stopSearchProjection?.(), stopLocalBulk?.()])
     await Promise.all([
       new Promise((resolve) => io.close((error) => {
         if (error) logger.error('Failed to close the public API server cleanly:', error)
@@ -196,6 +295,7 @@ export async function startServer() {
         resolve()
       })),
     ])
+    realtime?.close()
     quoteCache?.close()
     await Promise.all([pool.end(), disconnectMongo()])
     await stopTracing()

@@ -321,6 +321,10 @@ export function parseOrderSearchQuery(query) {
   if (shipmentStatus && !['LabelCreated', 'Manifested', 'PickedUp', 'InTransit', 'OutForDelivery', 'Delivered', 'Exception', 'Cancelled'].includes(shipmentStatus)) {
     throw new HttpError(400, 'INVALID_SEARCH', 'Select a valid shipment status.')
   }
+  const source = optionalText('source', 20)
+  if (source && !['manual', 'import', 'external'].includes(source)) {
+    throw new HttpError(400, 'INVALID_SEARCH', 'Select a valid order source.')
+  }
   const sort = optionalText('sort', 20)
   if (sort && !['shipmentNewest', 'shipmentOldest', 'createdNewest', 'createdOldest'].includes(sort)) {
     throw new HttpError(400, 'INVALID_SEARCH', 'Select a valid order sort.')
@@ -330,6 +334,7 @@ export function parseOrderSearchQuery(query) {
     limit,
     status,
     shipmentStatus,
+    ...(source ? { source } : {}),
     ...(query.shipmentType !== undefined ? { shipmentType: normalizeShipmentType(query.shipmentType) } : {}),
     sort,
     orderId: optionalText('orderId', 120),

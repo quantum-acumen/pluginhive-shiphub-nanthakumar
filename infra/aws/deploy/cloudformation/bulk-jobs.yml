@@ -1,0 +1,1330 @@
+AWSTemplateFormatVersion: 2010-09-09
+Description: ShipHub bulk order and label queues, encrypted uploads, and task permissions.
+Parameters:
+  ResourcePrefix:
+    Type: String
+    Default: shiphub
+    AllowedPattern: "[a-z][a-z0-9-]{0,40}"
+  ApiTaskRoleName:
+    Type: String
+  TrackingQueueArn:
+    Type: String
+  AlarmTopicArn:
+    Type: String
+  WorkerImage:
+    Type: String
+    Default: ""
+  WorkerExecutionRoleArn:
+    Type: String
+    Default: ""
+  ClusterName:
+    Type: String
+    Default: ""
+  PrivateSubnetIds:
+    Type: String
+    Default: ""
+  WorkerSecurityGroupId:
+    Type: String
+    Default: ""
+  CarrierApiUrl:
+    Type: String
+    Default: ""
+  DatabaseUrlParameterArn:
+    Type: String
+    Default: ""
+  MongoUriParameterArn:
+    Type: String
+    Default: ""
+  CarrierKeyParameterArn:
+    Type: String
+    Default: ""
+  RedisUrlParameterArn:
+    Type: String
+    Default: ""
+  WebhookKeyParameterArn:
+    Type: String
+    Default: ""
+  TrackingQueueName:
+    Type: String
+    Default: ""
+  ApiExecutionRoleName:
+    Type: String
+    Default: ""
+  CollectorImage:
+    Type: String
+    Default: public.ecr.aws/aws-observability/aws-otel-collector:v0.45.1@sha256:4eabdc3213c7897d12df8daa4b8f1bf2fd3ebffc72ccdb8279102169a932342e
+Resources:
+  BulkOrdersDeadLetterQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName:
+        Fn::Sub: ${ResourcePrefix}-bulk-orders-dlq
+      SqsManagedSseEnabled: true
+      MessageRetentionPeriod: 1209600
+  BulkOrdersQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName:
+        Fn::Sub: ${ResourcePrefix}-bulk-orders
+      SqsManagedSseEnabled: true
+      MessageRetentionPeriod: 345600
+      VisibilityTimeout: 90
+      ReceiveMessageWaitTimeSeconds: 20
+      RedrivePolicy:
+        deadLetterTargetArn:
+          Fn::GetAtt:
+            - BulkOrdersDeadLetterQueue
+            - Arn
+        maxReceiveCount: 5
+  BulkOrdersBacklogAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions:
+        - Name: QueueName
+          Value:
+            Fn::GetAtt:
+              - BulkOrdersQueue
+              - QueueName
+      Statistic: Maximum
+      Period: 60
+      Threshold: 100
+      EvaluationPeriods: 5
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - Ref: AlarmTopicArn
+      OKActions:
+        - Ref: AlarmTopicArn
+  BulkOrdersOldestMessageAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      Namespace: AWS/SQS
+      MetricName: ApproximateAgeOfOldestMessage
+      Dimensions:
+        - Name: QueueName
+          Value:
+            Fn::GetAtt:
+              - BulkOrdersQueue
+              - QueueName
+      Statistic: Maximum
+      Period: 60
+      Threshold: 300
+      EvaluationPeriods: 3
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - Ref: AlarmTopicArn
+      OKActions:
+        - Ref: AlarmTopicArn
+  BulkOrdersDeadLettersAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions:
+        - Name: QueueName
+          Value:
+            Fn::GetAtt:
+              - BulkOrdersDeadLetterQueue
+              - QueueName
+      Statistic: Maximum
+      Period: 60
+      Threshold: 1
+      EvaluationPeriods: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - Ref: AlarmTopicArn
+      OKActions:
+        - Ref: AlarmTopicArn
+  BulkLabelsDeadLetterQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName:
+        Fn::Sub: ${ResourcePrefix}-bulk-labels-dlq
+      SqsManagedSseEnabled: true
+      MessageRetentionPeriod: 1209600
+  BulkLabelsQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName:
+        Fn::Sub: ${ResourcePrefix}-bulk-labels
+      SqsManagedSseEnabled: true
+      MessageRetentionPeriod: 345600
+      VisibilityTimeout: 90
+      ReceiveMessageWaitTimeSeconds: 20
+      RedrivePolicy:
+        deadLetterTargetArn:
+          Fn::GetAtt:
+            - BulkLabelsDeadLetterQueue
+            - Arn
+        maxReceiveCount: 5
+  BulkLabelsBacklogAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions:
+        - Name: QueueName
+          Value:
+            Fn::GetAtt:
+              - BulkLabelsQueue
+              - QueueName
+      Statistic: Maximum
+      Period: 60
+      Threshold: 100
+      EvaluationPeriods: 5
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - Ref: AlarmTopicArn
+      OKActions:
+        - Ref: AlarmTopicArn
+  BulkLabelsOldestMessageAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      Namespace: AWS/SQS
+      MetricName: ApproximateAgeOfOldestMessage
+      Dimensions:
+        - Name: QueueName
+          Value:
+            Fn::GetAtt:
+              - BulkLabelsQueue
+              - QueueName
+      Statistic: Maximum
+      Period: 60
+      Threshold: 300
+      EvaluationPeriods: 3
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - Ref: AlarmTopicArn
+      OKActions:
+        - Ref: AlarmTopicArn
+  BulkLabelsDeadLettersAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions:
+        - Name: QueueName
+          Value:
+            Fn::GetAtt:
+              - BulkLabelsDeadLetterQueue
+              - QueueName
+      Statistic: Maximum
+      Period: 60
+      Threshold: 1
+      EvaluationPeriods: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - Ref: AlarmTopicArn
+      OKActions:
+        - Ref: AlarmTopicArn
+  Uploads:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      LifecycleConfiguration:
+        Rules:
+          - Id: ExpireImports
+            Prefix: imports/
+            Status: Enabled
+            ExpirationInDays: 30
+  ApiUploadPolicy:
+    Type: AWS::IAM::Policy
+    Properties:
+      PolicyName: ShipHubBulkUpload
+      Roles:
+        - Ref: ApiTaskRoleName
+      PolicyDocument:
+        Version: 2012-10-17
+        Statement:
+          - Effect: Allow
+            Action: s3:PutObject
+            Resource:
+              Fn::Sub: ${Uploads.Arn}/imports/*
+  WorkerTaskRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: 2012-10-17
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ecs-tasks.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: ShipHubBulkWorker
+          PolicyDocument:
+            Version: 2012-10-17
+            Statement:
+              - Effect: Allow
+                Action: s3:GetObject
+                Resource:
+                  Fn::Sub: ${Uploads.Arn}/imports/*
+              - Effect: Allow
+                Action:
+                  - sqs:SendMessage
+                  - sqs:ReceiveMessage
+                  - sqs:DeleteMessage
+                  - sqs:ChangeMessageVisibility
+                  - sqs:GetQueueAttributes
+                Resource:
+                  - Fn::GetAtt:
+                      - BulkOrdersQueue
+                      - Arn
+                  - Fn::GetAtt:
+                      - BulkLabelsQueue
+                      - Arn
+              - Effect: Allow
+                Action: sqs:SendMessage
+                Resource:
+                  Ref: TrackingQueueArn
+  WorkerLogs:
+    Type: AWS::Logs::LogGroup
+    Condition: RunWorkers
+    Properties:
+      LogGroupName:
+        Fn::Sub: /ecs/${ResourcePrefix}/bulk-workers
+      RetentionInDays: 14
+  BulkOrdersWorkerTask:
+    Type: AWS::ECS::TaskDefinition
+    Condition: RunWorkers
+    Properties:
+      Family:
+        Fn::Sub: ${ResourcePrefix}-bulk-orders
+      RequiresCompatibilities:
+        - FARGATE
+      NetworkMode: awsvpc
+      Cpu: "512"
+      Memory: "1024"
+      ExecutionRoleArn:
+        Ref: WorkerExecutionRoleArn
+      TaskRoleArn:
+        Fn::GetAtt:
+          - BulkOrdersRole
+          - Arn
+      ContainerDefinitions:
+        - Name: bulk-orders
+          Image:
+            Ref: WorkerImage
+          Essential: true
+          Command:
+            - node
+            - server/index.js
+            - --bulk-worker=import
+          StopTimeout: 120
+          Environment:
+            - Name: NODE_ENV
+              Value: production
+            - Name: LOG_LEVEL
+              Value: info
+            - Name: WORKER_METRICS_PORT
+              Value: "4020"
+            - Name: POSTGRES_POOL_MAX
+              Value: "3"
+            - Name: AWS_REGION
+              Value:
+                Ref: AWS::Region
+            - Name: BULK_UPLOAD_BUCKET
+              Value:
+                Ref: Uploads
+            - Name: BULK_ORDER_QUEUE_URL
+              Value:
+                Ref: BulkOrdersQueue
+            - Name: BULK_LABEL_QUEUE_URL
+              Value:
+                Ref: BulkLabelsQueue
+            - Name: TRACKING_QUEUE_URL
+              Value:
+                Fn::Sub: https://sqs.${AWS::Region}.${AWS::URLSuffix}/${AWS::AccountId}/${TrackingQueueName}
+            - Name: CARRIER_API_URL
+              Value:
+                Ref: CarrierApiUrl
+            - Name: OTEL_EXPORTER_OTLP_ENDPOINT
+              Value: http://127.0.0.1:4318
+          Secrets:
+            - Name: DATABASE_URL
+              ValueFrom:
+                Ref: DatabaseUrlParameterArn
+            - Name: MONGODB_URI
+              ValueFrom:
+                Ref: MongoUriParameterArn
+            - Name: CARRIER_MOCK_API_KEY
+              ValueFrom:
+                Ref: CarrierKeyParameterArn
+            - Fn::If:
+                - HasRedis
+                - Name: REDIS_URL
+                  ValueFrom:
+                    Ref: RedisUrlParameterArn
+                - Ref: AWS::NoValue
+            - Fn::If:
+                - HasWebhooks
+                - Name: OUTBOUND_WEBHOOK_KEY
+                  ValueFrom:
+                    Ref: WebhookKeyParameterArn
+                - Ref: AWS::NoValue
+          HealthCheck:
+            Command:
+              - CMD-SHELL
+              - node -e "fetch('http://127.0.0.1:4020/health/live').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+            Interval: 30
+            Timeout: 5
+            Retries: 3
+            StartPeriod: 45
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group:
+                Ref: WorkerLogs
+              awslogs-region:
+                Ref: AWS::Region
+              awslogs-stream-prefix: bulk-orders
+        - Name: collector
+          Image:
+            Ref: CollectorImage
+          Essential: false
+          MemoryReservation: 128
+          Environment:
+            - Name: AOT_CONFIG_CONTENT
+              Value:
+                Fn::Sub: |
+                  receivers:
+                    otlp:
+                      protocols:
+                        http:
+                          endpoint: 127.0.0.1:4318
+                    prometheus:
+                      config:
+                        scrape_configs:
+                          - job_name: shiphub
+                            scrape_interval: 15s
+                            static_configs:
+                              - targets: ['127.0.0.1:4020']
+                                labels:
+                                  service: bulk-orders
+                            metric_relabel_configs:
+                              - source_labels: [__name__]
+                                regex: 'shiphub_(order_creations_total|labels_total|operation_failures_total|ready_tasks|bulk_rows_total|bulk_job_duration_seconds.*|worker_.*|http_request_duration_seconds.*|projection_lag_seconds|search_index_lag_seconds|carrier_availability_failures_total|outbound_webhook_attempts_total|verification_completed_at_milliseconds)'
+                                action: keep
+                  processors:
+                    memory_limiter:
+                      check_interval: 1s
+                      limit_mib: 96
+                      spike_limit_mib: 24
+                    batch:
+                      timeout: 5s
+                      send_batch_size: 128
+                      send_batch_max_size: 256
+                  exporters:
+                    awsxray:
+                      indexed_attributes: [correlationId]
+                    awsemf:
+                      namespace: ShipHub/Bulk
+                      log_group_name: /ecs/${ResourcePrefix}/worker-emf
+                      dimension_rollup_option: NoDimensionRollup
+                      metric_declarations:
+                        - dimensions: [[service]]
+                          metric_name_selectors: ['^shiphub_(order_creations_total|labels_total|operation_failures_total|ready_tasks|bulk_rows_total|bulk_job_duration_seconds.*|worker_.*|http_request_duration_seconds.*|projection_lag_seconds|search_index_lag_seconds|carrier_availability_failures_total|outbound_webhook_attempts_total|verification_completed_at_milliseconds)$', '^up$']
+                  service:
+                    pipelines:
+                      traces:
+                        receivers: [otlp]
+                        processors: [memory_limiter, batch]
+                        exporters: [awsxray]
+                      metrics:
+                        receivers: [prometheus]
+                        processors: [memory_limiter, batch]
+                        exporters: [awsemf]
+            - Name: GOMEMLIMIT
+              Value: 100MiB
+            - Name: AWS_REGION
+              Value:
+                Ref: AWS::Region
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group:
+                Ref: WorkerLogs
+              awslogs-region:
+                Ref: AWS::Region
+              awslogs-stream-prefix: bulk-orders-collector
+  BulkOrdersWorker:
+    Type: AWS::ECS::Service
+    Condition: RunWorkers
+    Properties:
+      Cluster:
+        Ref: ClusterName
+      ServiceName:
+        Fn::Sub: ${ResourcePrefix}-bulk-orders
+      DesiredCount: 1
+      LaunchType: FARGATE
+      TaskDefinition:
+        Ref: BulkOrdersWorkerTask
+      DeploymentConfiguration:
+        DeploymentCircuitBreaker:
+          Enable: true
+          Rollback: true
+      NetworkConfiguration:
+        AwsvpcConfiguration:
+          AssignPublicIp: DISABLED
+          Subnets:
+            Fn::Split:
+              - ","
+              - Ref: PrivateSubnetIds
+          SecurityGroups:
+            - Ref: WorkerSecurityGroupId
+  BulkOrdersWorkerCapacity:
+    Type: AWS::ApplicationAutoScaling::ScalableTarget
+    Condition: RunWorkers
+    DependsOn: BulkOrdersWorker
+    Properties:
+      MinCapacity: 1
+      MaxCapacity: 4
+      ScalableDimension: ecs:service:DesiredCount
+      ServiceNamespace: ecs
+      ResourceId:
+        Fn::Sub: service/${ClusterName}/${ResourcePrefix}-bulk-orders
+  BulkOrdersWorkerScaleOut:
+    Type: AWS::ApplicationAutoScaling::ScalingPolicy
+    Condition: RunWorkers
+    Properties:
+      PolicyName:
+        Fn::Sub: ${ResourcePrefix}-bulk-orders-out
+      PolicyType: StepScaling
+      ScalingTargetId:
+        Ref: BulkOrdersWorkerCapacity
+      StepScalingPolicyConfiguration:
+        AdjustmentType: ChangeInCapacity
+        Cooldown: 120
+        MetricAggregationType: Maximum
+        StepAdjustments:
+          - MetricIntervalLowerBound: 0
+            ScalingAdjustment: 1
+  BulkOrdersWorkerScaleOutAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Condition: RunWorkers
+    Properties:
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions:
+        - Name: QueueName
+          Value:
+            Fn::GetAtt:
+              - BulkOrdersQueue
+              - QueueName
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      Threshold: 10
+      EvaluationPeriods: 2
+      Period: 60
+      Statistic: Maximum
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - Ref: BulkOrdersWorkerScaleOut
+  BulkOrdersWorkerScaleIn:
+    Type: AWS::ApplicationAutoScaling::ScalingPolicy
+    Condition: RunWorkers
+    Properties:
+      PolicyName:
+        Fn::Sub: ${ResourcePrefix}-bulk-orders-in
+      PolicyType: StepScaling
+      ScalingTargetId:
+        Ref: BulkOrdersWorkerCapacity
+      StepScalingPolicyConfiguration:
+        AdjustmentType: ChangeInCapacity
+        Cooldown: 300
+        MetricAggregationType: Maximum
+        StepAdjustments:
+          - MetricIntervalUpperBound: 0
+            ScalingAdjustment: -1
+  BulkOrdersWorkerScaleInAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Condition: RunWorkers
+    Properties:
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions:
+        - Name: QueueName
+          Value:
+            Fn::GetAtt:
+              - BulkOrdersQueue
+              - QueueName
+      ComparisonOperator: LessThanOrEqualToThreshold
+      Threshold: 0
+      EvaluationPeriods: 5
+      Period: 60
+      Statistic: Maximum
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - Ref: BulkOrdersWorkerScaleIn
+  BulkOrdersWorkerScaleAge:
+    Type: AWS::ApplicationAutoScaling::ScalingPolicy
+    Condition: RunWorkers
+    Properties:
+      PolicyName:
+        Fn::Sub: ${ResourcePrefix}-bulk-orders-age
+      PolicyType: StepScaling
+      ScalingTargetId:
+        Ref: BulkOrdersWorkerCapacity
+      StepScalingPolicyConfiguration:
+        AdjustmentType: ChangeInCapacity
+        Cooldown: 120
+        MetricAggregationType: Maximum
+        StepAdjustments:
+          - MetricIntervalLowerBound: 0
+            ScalingAdjustment: 1
+  BulkOrdersWorkerScaleAgeAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Condition: RunWorkers
+    Properties:
+      Namespace: AWS/SQS
+      MetricName: ApproximateAgeOfOldestMessage
+      Dimensions:
+        - Name: QueueName
+          Value:
+            Fn::GetAtt:
+              - BulkOrdersQueue
+              - QueueName
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      Threshold: 120
+      EvaluationPeriods: 2
+      Period: 60
+      Statistic: Maximum
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - Ref: BulkOrdersWorkerScaleAge
+  BulkLabelsWorkerTask:
+    Type: AWS::ECS::TaskDefinition
+    Condition: RunWorkers
+    Properties:
+      Family:
+        Fn::Sub: ${ResourcePrefix}-bulk-labels
+      RequiresCompatibilities:
+        - FARGATE
+      NetworkMode: awsvpc
+      Cpu: "512"
+      Memory: "1024"
+      ExecutionRoleArn:
+        Ref: WorkerExecutionRoleArn
+      TaskRoleArn:
+        Fn::GetAtt:
+          - BulkLabelsRole
+          - Arn
+      ContainerDefinitions:
+        - Name: bulk-labels
+          Image:
+            Ref: WorkerImage
+          Essential: true
+          Command:
+            - node
+            - server/index.js
+            - --bulk-worker=labels
+          StopTimeout: 120
+          Environment:
+            - Name: NODE_ENV
+              Value: production
+            - Name: LOG_LEVEL
+              Value: info
+            - Name: WORKER_METRICS_PORT
+              Value: "4020"
+            - Name: POSTGRES_POOL_MAX
+              Value: "3"
+            - Name: AWS_REGION
+              Value:
+                Ref: AWS::Region
+            - Name: BULK_UPLOAD_BUCKET
+              Value:
+                Ref: Uploads
+            - Name: BULK_ORDER_QUEUE_URL
+              Value:
+                Ref: BulkOrdersQueue
+            - Name: BULK_LABEL_QUEUE_URL
+              Value:
+                Ref: BulkLabelsQueue
+            - Name: TRACKING_QUEUE_URL
+              Value:
+                Fn::Sub: https://sqs.${AWS::Region}.${AWS::URLSuffix}/${AWS::AccountId}/${TrackingQueueName}
+            - Name: CARRIER_API_URL
+              Value:
+                Ref: CarrierApiUrl
+            - Name: OTEL_EXPORTER_OTLP_ENDPOINT
+              Value: http://127.0.0.1:4318
+          Secrets:
+            - Name: DATABASE_URL
+              ValueFrom:
+                Ref: DatabaseUrlParameterArn
+            - Name: MONGODB_URI
+              ValueFrom:
+                Ref: MongoUriParameterArn
+            - Name: CARRIER_MOCK_API_KEY
+              ValueFrom:
+                Ref: CarrierKeyParameterArn
+            - Fn::If:
+                - HasRedis
+                - Name: REDIS_URL
+                  ValueFrom:
+                    Ref: RedisUrlParameterArn
+                - Ref: AWS::NoValue
+            - Fn::If:
+                - HasWebhooks
+                - Name: OUTBOUND_WEBHOOK_KEY
+                  ValueFrom:
+                    Ref: WebhookKeyParameterArn
+                - Ref: AWS::NoValue
+          HealthCheck:
+            Command:
+              - CMD-SHELL
+              - node -e "fetch('http://127.0.0.1:4020/health/live').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+            Interval: 30
+            Timeout: 5
+            Retries: 3
+            StartPeriod: 45
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group:
+                Ref: WorkerLogs
+              awslogs-region:
+                Ref: AWS::Region
+              awslogs-stream-prefix: bulk-labels
+        - Name: collector
+          Image:
+            Ref: CollectorImage
+          Essential: false
+          MemoryReservation: 128
+          Environment:
+            - Name: AOT_CONFIG_CONTENT
+              Value:
+                Fn::Sub: |
+                  receivers:
+                    otlp:
+                      protocols:
+                        http:
+                          endpoint: 127.0.0.1:4318
+                    prometheus:
+                      config:
+                        scrape_configs:
+                          - job_name: shiphub
+                            scrape_interval: 15s
+                            static_configs:
+                              - targets: ['127.0.0.1:4020']
+                                labels:
+                                  service: bulk-labels
+                            metric_relabel_configs:
+                              - source_labels: [__name__]
+                                regex: 'shiphub_(order_creations_total|labels_total|operation_failures_total|ready_tasks|bulk_rows_total|bulk_job_duration_seconds.*|worker_.*|http_request_duration_seconds.*|projection_lag_seconds|search_index_lag_seconds|carrier_availability_failures_total|outbound_webhook_attempts_total|verification_completed_at_milliseconds)'
+                                action: keep
+                  processors:
+                    memory_limiter:
+                      check_interval: 1s
+                      limit_mib: 96
+                      spike_limit_mib: 24
+                    batch:
+                      timeout: 5s
+                      send_batch_size: 128
+                      send_batch_max_size: 256
+                  exporters:
+                    awsxray:
+                      indexed_attributes: [correlationId]
+                    awsemf:
+                      namespace: ShipHub/Bulk
+                      log_group_name: /ecs/${ResourcePrefix}/worker-emf
+                      dimension_rollup_option: NoDimensionRollup
+                      metric_declarations:
+                        - dimensions: [[service]]
+                          metric_name_selectors: ['^shiphub_(order_creations_total|labels_total|operation_failures_total|ready_tasks|bulk_rows_total|bulk_job_duration_seconds.*|worker_.*|http_request_duration_seconds.*|projection_lag_seconds|search_index_lag_seconds|carrier_availability_failures_total|outbound_webhook_attempts_total|verification_completed_at_milliseconds)$', '^up$']
+                  service:
+                    pipelines:
+                      traces:
+                        receivers: [otlp]
+                        processors: [memory_limiter, batch]
+                        exporters: [awsxray]
+                      metrics:
+                        receivers: [prometheus]
+                        processors: [memory_limiter, batch]
+                        exporters: [awsemf]
+            - Name: GOMEMLIMIT
+              Value: 100MiB
+            - Name: AWS_REGION
+              Value:
+                Ref: AWS::Region
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group:
+                Ref: WorkerLogs
+              awslogs-region:
+                Ref: AWS::Region
+              awslogs-stream-prefix: bulk-labels-collector
+  BulkLabelsWorker:
+    Type: AWS::ECS::Service
+    Condition: RunWorkers
+    Properties:
+      Cluster:
+        Ref: ClusterName
+      ServiceName:
+        Fn::Sub: ${ResourcePrefix}-bulk-labels
+      DesiredCount: 1
+      LaunchType: FARGATE
+      TaskDefinition:
+        Ref: BulkLabelsWorkerTask
+      DeploymentConfiguration:
+        DeploymentCircuitBreaker:
+          Enable: true
+          Rollback: true
+      NetworkConfiguration:
+        AwsvpcConfiguration:
+          AssignPublicIp: DISABLED
+          Subnets:
+            Fn::Split:
+              - ","
+              - Ref: PrivateSubnetIds
+          SecurityGroups:
+            - Ref: WorkerSecurityGroupId
+  BulkLabelsWorkerCapacity:
+    Type: AWS::ApplicationAutoScaling::ScalableTarget
+    Condition: RunWorkers
+    DependsOn: BulkLabelsWorker
+    Properties:
+      MinCapacity: 1
+      MaxCapacity: 4
+      ScalableDimension: ecs:service:DesiredCount
+      ServiceNamespace: ecs
+      ResourceId:
+        Fn::Sub: service/${ClusterName}/${ResourcePrefix}-bulk-labels
+  BulkLabelsWorkerScaleOut:
+    Type: AWS::ApplicationAutoScaling::ScalingPolicy
+    Condition: RunWorkers
+    Properties:
+      PolicyName:
+        Fn::Sub: ${ResourcePrefix}-bulk-labels-out
+      PolicyType: StepScaling
+      ScalingTargetId:
+        Ref: BulkLabelsWorkerCapacity
+      StepScalingPolicyConfiguration:
+        AdjustmentType: ChangeInCapacity
+        Cooldown: 120
+        MetricAggregationType: Maximum
+        StepAdjustments:
+          - MetricIntervalLowerBound: 0
+            ScalingAdjustment: 1
+  BulkLabelsWorkerScaleOutAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Condition: RunWorkers
+    Properties:
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions:
+        - Name: QueueName
+          Value:
+            Fn::GetAtt:
+              - BulkLabelsQueue
+              - QueueName
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      Threshold: 10
+      EvaluationPeriods: 2
+      Period: 60
+      Statistic: Maximum
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - Ref: BulkLabelsWorkerScaleOut
+  BulkLabelsWorkerScaleIn:
+    Type: AWS::ApplicationAutoScaling::ScalingPolicy
+    Condition: RunWorkers
+    Properties:
+      PolicyName:
+        Fn::Sub: ${ResourcePrefix}-bulk-labels-in
+      PolicyType: StepScaling
+      ScalingTargetId:
+        Ref: BulkLabelsWorkerCapacity
+      StepScalingPolicyConfiguration:
+        AdjustmentType: ChangeInCapacity
+        Cooldown: 300
+        MetricAggregationType: Maximum
+        StepAdjustments:
+          - MetricIntervalUpperBound: 0
+            ScalingAdjustment: -1
+  BulkLabelsWorkerScaleInAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Condition: RunWorkers
+    Properties:
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions:
+        - Name: QueueName
+          Value:
+            Fn::GetAtt:
+              - BulkLabelsQueue
+              - QueueName
+      ComparisonOperator: LessThanOrEqualToThreshold
+      Threshold: 0
+      EvaluationPeriods: 5
+      Period: 60
+      Statistic: Maximum
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - Ref: BulkLabelsWorkerScaleIn
+  BulkLabelsWorkerScaleAge:
+    Type: AWS::ApplicationAutoScaling::ScalingPolicy
+    Condition: RunWorkers
+    Properties:
+      PolicyName:
+        Fn::Sub: ${ResourcePrefix}-bulk-labels-age
+      PolicyType: StepScaling
+      ScalingTargetId:
+        Ref: BulkLabelsWorkerCapacity
+      StepScalingPolicyConfiguration:
+        AdjustmentType: ChangeInCapacity
+        Cooldown: 120
+        MetricAggregationType: Maximum
+        StepAdjustments:
+          - MetricIntervalLowerBound: 0
+            ScalingAdjustment: 1
+  BulkLabelsWorkerScaleAgeAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Condition: RunWorkers
+    Properties:
+      Namespace: AWS/SQS
+      MetricName: ApproximateAgeOfOldestMessage
+      Dimensions:
+        - Name: QueueName
+          Value:
+            Fn::GetAtt:
+              - BulkLabelsQueue
+              - QueueName
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      Threshold: 120
+      EvaluationPeriods: 2
+      Period: 60
+      Statistic: Maximum
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - Ref: BulkLabelsWorkerScaleAge
+  WebhookWorkerTask:
+    Type: AWS::ECS::TaskDefinition
+    Condition: RunWebhookWorker
+    Properties:
+      Family:
+        Fn::Sub: ${ResourcePrefix}-outbound-webhooks
+      RequiresCompatibilities:
+        - FARGATE
+      NetworkMode: awsvpc
+      Cpu: "512"
+      Memory: "1024"
+      ExecutionRoleArn:
+        Ref: WorkerExecutionRoleArn
+      TaskRoleArn:
+        Fn::GetAtt:
+          - WebhookRole
+          - Arn
+      ContainerDefinitions:
+        - Name: outbound-webhooks
+          Image:
+            Ref: WorkerImage
+          Essential: true
+          Command:
+            - node
+            - server/index.js
+            - --webhook-worker
+          StopTimeout: 120
+          Environment:
+            - Name: NODE_ENV
+              Value: production
+            - Name: LOG_LEVEL
+              Value: info
+            - Name: WORKER_METRICS_PORT
+              Value: "4020"
+            - Name: POSTGRES_POOL_MAX
+              Value: "3"
+            - Name: AWS_REGION
+              Value:
+                Ref: AWS::Region
+            - Name: OTEL_EXPORTER_OTLP_ENDPOINT
+              Value: http://127.0.0.1:4318
+          Secrets:
+            - Name: DATABASE_URL
+              ValueFrom:
+                Ref: DatabaseUrlParameterArn
+            - Name: MONGODB_URI
+              ValueFrom:
+                Ref: MongoUriParameterArn
+            - Fn::If:
+                - HasWebhooks
+                - Name: OUTBOUND_WEBHOOK_KEY
+                  ValueFrom:
+                    Ref: WebhookKeyParameterArn
+                - Ref: AWS::NoValue
+          HealthCheck:
+            Command:
+              - CMD-SHELL
+              - node -e "fetch('http://127.0.0.1:4020/health/live').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+            Interval: 30
+            Timeout: 5
+            Retries: 3
+            StartPeriod: 45
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group:
+                Ref: WorkerLogs
+              awslogs-region:
+                Ref: AWS::Region
+              awslogs-stream-prefix: outbound-webhooks
+        - Name: collector
+          Image:
+            Ref: CollectorImage
+          Essential: false
+          MemoryReservation: 128
+          Environment:
+            - Name: AOT_CONFIG_CONTENT
+              Value:
+                Fn::Sub: |
+                  receivers:
+                    otlp:
+                      protocols:
+                        http:
+                          endpoint: 127.0.0.1:4318
+                    prometheus:
+                      config:
+                        scrape_configs:
+                          - job_name: shiphub
+                            scrape_interval: 15s
+                            static_configs:
+                              - targets: ['127.0.0.1:4020']
+                                labels:
+                                  service: webhook-worker
+                            metric_relabel_configs:
+                              - source_labels: [__name__]
+                                regex: 'shiphub_(order_creations_total|labels_total|operation_failures_total|ready_tasks|bulk_rows_total|bulk_job_duration_seconds.*|worker_.*|http_request_duration_seconds.*|projection_lag_seconds|search_index_lag_seconds|carrier_availability_failures_total|outbound_webhook_attempts_total|verification_completed_at_milliseconds)'
+                                action: keep
+                  processors:
+                    memory_limiter:
+                      check_interval: 1s
+                      limit_mib: 96
+                      spike_limit_mib: 24
+                    batch:
+                      timeout: 5s
+                      send_batch_size: 128
+                      send_batch_max_size: 256
+                  exporters:
+                    awsxray:
+                      indexed_attributes: [correlationId]
+                    awsemf:
+                      namespace: ShipHub/Bulk
+                      log_group_name: /ecs/${ResourcePrefix}/worker-emf
+                      dimension_rollup_option: NoDimensionRollup
+                      metric_declarations:
+                        - dimensions: [[service]]
+                          metric_name_selectors: ['^shiphub_(order_creations_total|labels_total|operation_failures_total|ready_tasks|bulk_rows_total|bulk_job_duration_seconds.*|worker_.*|http_request_duration_seconds.*|projection_lag_seconds|search_index_lag_seconds|carrier_availability_failures_total|outbound_webhook_attempts_total|verification_completed_at_milliseconds)$', '^up$']
+                  service:
+                    pipelines:
+                      traces:
+                        receivers: [otlp]
+                        processors: [memory_limiter, batch]
+                        exporters: [awsxray]
+                      metrics:
+                        receivers: [prometheus]
+                        processors: [memory_limiter, batch]
+                        exporters: [awsemf]
+            - Name: GOMEMLIMIT
+              Value: 100MiB
+            - Name: AWS_REGION
+              Value:
+                Ref: AWS::Region
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group:
+                Ref: WorkerLogs
+              awslogs-region:
+                Ref: AWS::Region
+              awslogs-stream-prefix: webhook-worker-collector
+  WebhookWorker:
+    Type: AWS::ECS::Service
+    Condition: RunWebhookWorker
+    Properties:
+      Cluster:
+        Ref: ClusterName
+      ServiceName:
+        Fn::Sub: ${ResourcePrefix}-outbound-webhooks
+      DesiredCount: 1
+      LaunchType: FARGATE
+      TaskDefinition:
+        Ref: WebhookWorkerTask
+      DeploymentConfiguration:
+        DeploymentCircuitBreaker:
+          Enable: true
+          Rollback: true
+      NetworkConfiguration:
+        AwsvpcConfiguration:
+          AssignPublicIp: DISABLED
+          Subnets:
+            Fn::Split:
+              - ","
+              - Ref: PrivateSubnetIds
+          SecurityGroups:
+            - Ref: WorkerSecurityGroupId
+  BulkOrdersRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: 2012-10-17
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ecs-tasks.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: ShipHubBulkWorker
+          PolicyDocument:
+            Version: 2012-10-17
+            Statement:
+              - Effect: Allow
+                Action:
+                  - sqs:SendMessage
+                  - sqs:ReceiveMessage
+                  - sqs:DeleteMessage
+                  - sqs:ChangeMessageVisibility
+                  - sqs:GetQueueAttributes
+                Resource:
+                  Fn::GetAtt:
+                    - BulkOrdersQueue
+                    - Arn
+              - Effect: Allow
+                Action: s3:GetObject
+                Resource:
+                  Fn::Sub: ${Uploads.Arn}/imports/*
+  BulkLabelsRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: 2012-10-17
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ecs-tasks.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: ShipHubBulkWorker
+          PolicyDocument:
+            Version: 2012-10-17
+            Statement:
+              - Effect: Allow
+                Action:
+                  - sqs:SendMessage
+                  - sqs:ReceiveMessage
+                  - sqs:DeleteMessage
+                  - sqs:ChangeMessageVisibility
+                  - sqs:GetQueueAttributes
+                Resource:
+                  Fn::GetAtt:
+                    - BulkLabelsQueue
+                    - Arn
+              - Effect: Allow
+                Action: sqs:SendMessage
+                Resource:
+                  Ref: TrackingQueueArn
+  WebhookRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: 2012-10-17
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ecs-tasks.amazonaws.com
+            Action: sts:AssumeRole
+  ApiIntegrationSecrets:
+    Type: AWS::IAM::Policy
+    Condition: ApiCanReadOptionalSecrets
+    Properties:
+      PolicyName: ShipHubIntegrationSecrets
+      Roles:
+        - Ref: ApiExecutionRoleName
+      PolicyDocument:
+        Version: 2012-10-17
+        Statement:
+          - Fn::If:
+              - HasRedis
+              - Effect: Allow
+                Action: ssm:GetParameters
+                Resource:
+                  Ref: RedisUrlParameterArn
+              - Ref: AWS::NoValue
+          - Fn::If:
+              - HasWebhooks
+              - Effect: Allow
+                Action: ssm:GetParameters
+                Resource:
+                  Ref: WebhookKeyParameterArn
+              - Ref: AWS::NoValue
+  UploadPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket:
+        Ref: Uploads
+      PolicyDocument:
+        Version: 2012-10-17
+        Statement:
+          - Effect: Deny
+            Principal: "*"
+            Action: s3:*
+            Resource:
+              - Fn::Sub: ${Uploads.Arn}
+              - Fn::Sub: ${Uploads.Arn}/*
+            Condition:
+              Bool:
+                aws:SecureTransport: "false"
+  WorkerMetricsLog:
+    Type: AWS::Logs::LogGroup
+    Condition: RunWorkers
+    Properties:
+      LogGroupName:
+        Fn::Sub: /ecs/${ResourcePrefix}/worker-emf
+      RetentionInDays: 14
+  WorkerTelemetry:
+    Type: AWS::IAM::Policy
+    Condition: RunWorkers
+    Properties:
+      PolicyName: ShipHubWorkerTelemetry
+      Roles:
+        - Ref: BulkOrdersRole
+        - Ref: BulkLabelsRole
+        - Ref: WebhookRole
+      PolicyDocument:
+        Version: 2012-10-17
+        Statement:
+          - Effect: Allow
+            Action:
+              - xray:PutTraceSegments
+              - xray:PutTelemetryRecords
+            Resource: "*"
+          - Effect: Allow
+            Action:
+              - logs:CreateLogStream
+              - logs:PutLogEvents
+            Resource:
+              Fn::GetAtt:
+                - WorkerMetricsLog
+                - Arn
+Outputs:
+  BulkOrdersQueueUrl:
+    Value:
+      Ref: BulkOrdersQueue
+  BulkLabelsQueueUrl:
+    Value:
+      Ref: BulkLabelsQueue
+  UploadBucket:
+    Value:
+      Ref: Uploads
+  WorkerTaskRoleArn:
+    Value:
+      Fn::GetAtt:
+        - WorkerTaskRole
+        - Arn
+Conditions:
+  RunWorkers:
+    Fn::Not:
+      - Fn::Equals:
+          - Ref: WorkerImage
+          - ""
+  HasRedis:
+    Fn::Not:
+      - Fn::Equals:
+          - Ref: RedisUrlParameterArn
+          - ""
+  HasWebhooks:
+    Fn::Not:
+      - Fn::Equals:
+          - Ref: WebhookKeyParameterArn
+          - ""
+  RunWebhookWorker:
+    Fn::And:
+      - Condition: RunWorkers
+      - Condition: HasWebhooks
+  HasApiExecutionRole:
+    Fn::Not:
+      - Fn::Equals:
+          - Ref: ApiExecutionRoleName
+          - ""
+  ApiCanReadOptionalSecrets:
+    Fn::And:
+      - Condition: HasApiExecutionRole
+      - Fn::Or:
+          - Condition: HasRedis
+          - Condition: HasWebhooks
+Rules:
+  WorkerInputs:
+    RuleCondition:
+      Fn::Not:
+        - Fn::Equals:
+            - Ref: WorkerImage
+            - ""
+    Assertions:
+      - Assert:
+          Fn::Not:
+            - Fn::Equals:
+                - Ref: WorkerExecutionRoleArn
+                - ""
+        AssertDescription: WorkerExecutionRoleArn is required when workers are enabled.
+      - Assert:
+          Fn::Not:
+            - Fn::Equals:
+                - Ref: ClusterName
+                - ""
+        AssertDescription: ClusterName is required when workers are enabled.
+      - Assert:
+          Fn::Not:
+            - Fn::Equals:
+                - Ref: PrivateSubnetIds
+                - ""
+        AssertDescription: PrivateSubnetIds is required when workers are enabled.
+      - Assert:
+          Fn::Not:
+            - Fn::Equals:
+                - Ref: WorkerSecurityGroupId
+                - ""
+        AssertDescription: WorkerSecurityGroupId is required when workers are enabled.
+      - Assert:
+          Fn::Not:
+            - Fn::Equals:
+                - Ref: CarrierApiUrl
+                - ""
+        AssertDescription: CarrierApiUrl is required when workers are enabled.
+      - Assert:
+          Fn::Not:
+            - Fn::Equals:
+                - Ref: DatabaseUrlParameterArn
+                - ""
+        AssertDescription: DatabaseUrlParameterArn is required when workers are enabled.
+      - Assert:
+          Fn::Not:
+            - Fn::Equals:
+                - Ref: MongoUriParameterArn
+                - ""
+        AssertDescription: MongoUriParameterArn is required when workers are enabled.
+      - Assert:
+          Fn::Not:
+            - Fn::Equals:
+                - Ref: CarrierKeyParameterArn
+                - ""
+        AssertDescription: CarrierKeyParameterArn is required when workers are enabled.
+      - Assert:
+          Fn::Not:
+            - Fn::Equals:
+                - Ref: TrackingQueueName
+                - ""
+        AssertDescription: TrackingQueueName is required when workers are enabled.

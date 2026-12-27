@@ -30,6 +30,7 @@ import type {
 
 interface FulfilmentPanelProps {
   order: ShippingOrder
+  trackingRevision: number
   onOrderUpdated: (order: ShippingOrder) => void
   onLabelGenerated: (orderId: string) => void
 }
@@ -59,7 +60,7 @@ const trackingTimeFormatter = new Intl.DateTimeFormat('en', {
 })
 const trackingPollIntervalMs = 8000
 
-function FulfilmentPanel({ order, onOrderUpdated, onLabelGenerated }: FulfilmentPanelProps) {
+function FulfilmentPanel({ order, trackingRevision, onOrderUpdated, onLabelGenerated }: FulfilmentPanelProps) {
   const [draftDimensions, setDimensions] = useState<PackageDimensions>(defaultPackageDimensions)
   const dimensions = order.dimensions ?? draftDimensions
   const [changingRate, setChangingRate] = useState(false)
@@ -80,7 +81,7 @@ function FulfilmentPanel({ order, onOrderUpdated, onLabelGenerated }: Fulfilment
   const [error, setError] = useState<string | null>(null)
   const events = shipment?.events
   const trackingActivity = useMemo(() => (
-    events?.toReversed().map((event) => ({
+    events?.toSorted((left, right) => right.occurredAt.localeCompare(left.occurredAt)).map((event) => ({
       ...event,
       statusLabel: event.status.replace(/([a-z])([A-Z])/g, '$1 $2'),
       timeLabel: trackingTimeFormatter.format(new Date(event.occurredAt)),
@@ -145,7 +146,7 @@ function FulfilmentPanel({ order, onOrderUpdated, onLabelGenerated }: Fulfilment
     return () => {
       active = false
     }
-  }, [order.id])
+  }, [order.id, trackingRevision])
 
   useEffect(() => {
     if (!shouldPoll) return
@@ -359,6 +360,7 @@ function FulfilmentPanel({ order, onOrderUpdated, onLabelGenerated }: Fulfilment
           </div>
           <dl className="detail-grid shipment-details">
             <div><dt>Carrier</dt><dd>{shipment.carrierName} · {shipment.serviceName}</dd></div>
+            <div><dt>Last updated</dt><dd>{trackingTimeFormatter.format(new Date(shipment.updatedAt))}</dd></div>
             <div><dt>Label reference</dt><dd>{shipment.labelReference}</dd></div>
             {shipment.customsDocuments?.map(({ type, title }) => (
               <button key={type} className="secondary-button" type="button"
@@ -383,7 +385,7 @@ function FulfilmentPanel({ order, onOrderUpdated, onLabelGenerated }: Fulfilment
             <ol className="tracking-events">
               {trackingActivity.map((event) => (
                 <li key={event.eventId}>
-                  <strong>{event.statusLabel}</strong>
+                  <strong>{event.statusLabel}{event.historical ? ' (received late)' : ''}</strong>
                   {event.message && <span>{event.message}</span>}
                   <time dateTime={event.occurredAt}>
                     {event.timeLabel}

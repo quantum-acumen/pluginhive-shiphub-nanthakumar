@@ -1,11 +1,19 @@
 import mongoose from 'mongoose'
 import { randomUUID } from 'node:crypto'
+import { webhookOutboxField } from '../db/webhookOutbox.js'
 import { dashboardEventFields } from '../db/dashboardEvents.js'
 
 const orderSchema = new mongoose.Schema(
   {
     ...dashboardEventFields,
+    webhookOutbox: webhookOutboxField,
     dashboardDeleted: Boolean,
+    source: { type: String, enum: ['manual', 'import', 'external'] },
+    integration: {
+      platform: String,
+      storeId: String,
+      externalOrderId: String,
+    },
     orderNumber: {
       type: String,
       required: true,
@@ -86,6 +94,10 @@ orderSchema.index(
   // Idempotency Check -> MongoDB enforces one order per supplied key across sellers. Unkeyed orders may coexist.
   { unique: true, sparse: true, name: 'unique_idempotency_key' },
 )
+orderSchema.index(
+  { sellerId: 1, 'integration.platform': 1, 'integration.storeId': 1, 'integration.externalOrderId': 1 },
+  { unique: true, partialFilterExpression: { 'integration.externalOrderId': { $type: 'string' } }, name: 'unique_external_order' },
+)
 orderSchema.index({ createdAt: -1, _id: -1 })
 orderSchema.index({ sellerId: 1, createdAt: -1, _id: -1 })
 orderSchema.index({ status: 1, shipmentDate: 1 })
@@ -94,5 +106,7 @@ orderSchema.index({ sellerId: 1, shipmentDate: -1, _id: -1 })
 orderSchema.index({ sellerId: 1, status: 1, shipmentDate: -1, _id: -1 })
 
 orderSchema.index({ dashboardPending: 1, dashboardChangedAt: 1, _id: 1 })
+
+orderSchema.index({ 'webhookOutbox.id': 1 }, { sparse: true })
 
 export const Order = mongoose.model('Order', orderSchema)

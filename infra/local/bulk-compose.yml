@@ -1,0 +1,15 @@
+services:
+  localstack:
+    image: localstack/localstack:3.8
+    ports:
+      - "127.0.0.1:4566:4566"
+    environment:
+      SERVICES: sqs,s3
+      SQS_ENDPOINT_STRATEGY: path
+    volumes:
+      - ../aws/deploy/load/init-localstack.sh:/etc/localstack/init/ready.d/shiphub.sh:ro
+    healthcheck:
+      test: [CMD-SHELL, 'awslocal s3api head-bucket --bucket shiphub-local-bulk-uploads >/dev/null']
+      interval: 5s
+      timeout: 5s
+      retries: 12

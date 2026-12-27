@@ -39,8 +39,10 @@ integration('database integration boundaries (dedicated test databases only)', (
   let redis
 
   beforeAll(async () => {
-    await mongoose.connect(process.env.TEST_MONGODB_URI)
+    await mongoose.connect(process.env.TEST_MONGODB_URI, { autoIndex: false, autoCreate: false })
     await mongoose.connection.dropDatabase()
+    // A fresh database must have production indexes before testing concurrent order creation.
+    await Promise.all(Object.values(mongoose.models).map((model) => model.createIndexes()))
     // Seed this suite in a fresh schema so previous test runs and carrier policies cannot affect quotes.
     setupPool = createPostgresPool(process.env.TEST_DATABASE_URL)
     await setupPool.query(`CREATE SCHEMA ${schema}`)

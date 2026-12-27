@@ -66,6 +66,13 @@ test('requires an admin API key and explicit client origin in production', () =>
   ).toThrow('CLIENT_ORIGIN is required.')
 })
 
+test('allows the development admin override only on a loopback listener', () => {
+  const development = { ...requiredEnvironment, NODE_ENV: 'development', DEV_ADMIN_PASSWORD: 'dev-only' }
+  expect(loadConfig({ ...development, HOST: '127.0.0.1' }).adminPassword).toBe('dev-only')
+  expect(() => loadConfig(development)).toThrow('DEV_ADMIN_PASSWORD requires HOST to be a loopback address.')
+  expect(loadConfig({ ...development, NODE_ENV: 'test' }).adminPassword).toBe(requiredEnvironment.ADMIN_PASSWORD)
+})
+
 test('requires a valid bootstrap admin email and password in production', () => {
   const production = {
     ...requiredEnvironment,

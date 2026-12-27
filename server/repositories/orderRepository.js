@@ -3,6 +3,7 @@ import { Types } from 'mongoose'
 import { Order } from '../models/Order.js'
 import { OrderStatusView } from '../models/OrderStatusView.js'
 import { Shipment } from '../models/Shipment.js'
+import { webhookEvent } from '../db/webhookOutbox.js'
 import { escapeRegex } from '../utils/regex.js'
 import { dashboardEvent, withDashboardEvent } from '../db/dashboardEvents.js'
 
@@ -14,13 +15,14 @@ const searchSorts = {
   createdOldest: { createdAt: 1, _id: 1 },
 }
 
-export function orderSearchFilter({ customerName, sellerId, status, shipmentDate, orderId, createdAt, productName, shipmentType }) {
+export function orderSearchFilter({ customerName, sellerId, status, shipmentDate, orderId, createdAt, productName, shipmentType, source }) {
   return {
     ...liveOrder,
     ...(customerName ? { customerName: { $regex: escapeRegex(customerName), $options: 'i' } } : {}),
     ...(sellerId ? { sellerId } : {}),
     ...(status ? { status } : {}),
     ...(shipmentType ? { shipmentType } : {}),
+    ...(source ? { source: source === 'manual' ? { $in: ['manual', null] } : source } : {}),
     ...(shipmentDate ? { shipmentDate } : {}),
     ...(createdAt ? { createdAt } : {}),
     ...(productName ? { productName: { $regex: escapeRegex(productName), $options: 'i' } } : {}),
@@ -108,10 +110,15 @@ export const orderRepository = {
       withDashboardEvent('OrderStatusChanged', { $set: { status } }),
       { new: true, runValidators: true },
     ).lean(),
-  cancelBeforeLabel: (id, cancellation) =>
+  cancelBeforeLabel: (id, cancellation, sellerId) =>
     Order.findOneAndUpdate(
       { _id: id, ...liveOrder, status: 'Pending', generatedLabel: { $exists: false }, 'labelRequest.token': { $exists: false } },
-      withDashboardEvent('OrderStatusChanged', { $set: { status: 'Cancelled', cancellation } }),
+      withDashboardEvent('OrderStatusChanged', {
+        $set: { status: 'Cancelled', cancellation },
+        ...(process.env.OUTBOUND_WEBHOOK_KEY && sellerId ? {
+          $push: { webhookOutbox: webhookEvent('shipment.cancelled', sellerId, 'Cancelled') },
+        } : {}),
+      }),
       { returnDocument: 'after', runValidators: true },
     ).lean(),
   reserveLabel: (order, token, startedAt, staleBefore) =>
@@ -151,7 +158,10 @@ export const orderRepository = {
       .select('+requestHash +idempotencyKey')
       .lean(),
   // Order Step 14 -> One MongoDB insert stores the order and its pending OrderCreated projection revision. Creation uses no SQS publish.
-  create: (order) => Order.create({ ...order, ...dashboardEvent('OrderCreated'), dashboardRevision: 1 }),
+  create: (order) => Order.create({
+    ...order, ...dashboardEvent('OrderCreated'), dashboardRevision: 1,
+    ...(process.env.OUTBOUND_WEBHOOK_KEY ? { webhookOutbox: [webhookEvent('order.created', order.sellerId, 'Pending')] } : {}),
+  }),
   updateDetails: (id, changes, sellerId, expectedOrder) =>
     Order.findOneAndUpdate(
       {

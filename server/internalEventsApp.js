@@ -29,7 +29,7 @@ export function createInternalEventsApp({ internalEventSecret, publishShipmentUp
     }
     return true
   }
-  app.post(eventPath, (request, response) => {
+  app.post(eventPath, async (request, response) => {
     if (!authorized(request, response)) return
 
     const { sellerId, orderId, orderStatus, shipmentStatus, eventId, occurredAt } = request.body ?? {}
@@ -41,7 +41,7 @@ export function createInternalEventsApp({ internalEventSecret, publishShipmentUp
       })
     }
 
-    publishShipmentUpdate({ sellerId, orderId, orderStatus, shipmentStatus, eventId, occurredAt })
+    await publishShipmentUpdate({ sellerId, orderId, orderStatus, shipmentStatus, eventId, occurredAt })
     return response.status(202).end()
   })
   if (typeof processCarrierEvent === 'function') {
@@ -58,13 +58,13 @@ export function createInternalEventsApp({ internalEventSecret, publishShipmentUp
         const result = await processCarrierEvent(event, carrierCode)
         const correlationId = request.get('X-Correlation-ID') ?? null
         const shipment = result.shipment
-        if (shipment) {
+        if (shipment && !result.historical) {
           const orderStatus = shipment.status === 'Delivered'
             ? 'Delivered'
             : shipment.status === 'Cancelled'
               ? 'Cancelled'
               : 'In Transit'
-          publishShipmentUpdate({
+          await publishShipmentUpdate({
             sellerId: shipment.sellerId,
             orderId: shipment.orderId,
             orderStatus,

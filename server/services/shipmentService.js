@@ -14,6 +14,7 @@ export function createShipmentService({
   repository = shipmentRepository,
   publishTrackingEvent,
   listPermittedCarriers,
+  validateSelectedRate,
 }) {
   function requireOpenOrder(order) {
     if (order.status === 'Cancelled') {
@@ -118,6 +119,7 @@ export function createShipmentService({
           }
           const reason = carrierRejection(carrier, { ...order, dimensions: order.selectedRate.dimensions }, order.selectedRate.serviceName)
           if (reason) requireAvailableServices([{ reason }])
+          await validateSelectedRate?.(order)
           // International Shipment Step 02 -> Generate required documents before requesting a label in createLabel.
           const customsDocuments = createCustomsDocuments(order, carrier)
           // Label Generation Step 05 -> Request the carrier label using the selected rate and stored shipping details.
@@ -340,14 +342,16 @@ export function createShipmentService({
     },
     // Tracking Step 06 -> Match the carrier and tracking number, deduplicate events and synchronize the order status.
     async processCarrierEvent(input, carrierCode) {
+      const eventType = typeof input?.eventType === 'string' ? input.eventType.trim().toUpperCase() : ''
+      if (typeof carrierCode === 'string') carrierCode = carrierCode.toLowerCase()
       if (
         !input ||
         typeof input !== 'object' ||
         typeof input.eventId !== 'string' ||
-        input.eventId.length > 128 ||
+        !input.eventId.trim() || input.eventId.length > 128 ||
         typeof input.trackingNumber !== 'string' ||
-        typeof input.eventType !== 'string' ||
-        !Object.hasOwn(eventStatuses, input.eventType)
+        !input.trackingNumber.trim() || input.trackingNumber.length > 80 ||
+        typeof input.occurredAt !== 'string' || !Object.hasOwn(eventStatuses, eventType)
       ) {
         throw new HttpError(400, 'INVALID_CARRIER_EVENT', 'Carrier tracking event is invalid.')
       }
@@ -358,13 +362,13 @@ export function createShipmentService({
       ) {
         throw new HttpError(400, 'INVALID_CARRIER_EVENT', 'occurredAt must be a valid timestamp.')
       }
-      const nextStatus = eventStatuses[input.eventType]
+      const nextStatus = eventStatuses[eventType]
       const allowedStatuses = Object.entries(transitions)
         .filter(([, nextStatuses]) => nextStatuses.includes(nextStatus))
         .map(([status]) => status)
       const event = {
         eventId: input.eventId,
-        eventType: input.eventType,
+        eventType,
         status: nextStatus,
         occurredAt,
         ...(typeof input.message === 'string'
@@ -382,14 +386,17 @@ export function createShipmentService({
         )
       }
 
+      if (result.historical) return { shipment: toResponse(result.shipment), historical: true, duplicate: result.duplicate }
       const orderStatus = orderStatusForShipment(result.shipment.status)
       if (orderStatus) {
-        await orderService.updateOrderStatus(
-          String(result.shipment.orderId),
-          { status: orderStatus },
-          undefined,
-          result.shipment.sellerId,
-        )
+        const orderId = String(result.shipment.orderId)
+        try {
+          await orderService.updateOrderStatus(orderId, { status: orderStatus }, undefined, result.shipment.sellerId)
+        } catch (error) {
+          if (error.code !== 'INVALID_ORDER_TRANSITION') throw error
+          const current = await orderService.getOrder(orderId, undefined, result.shipment.sellerId)
+          if (orderStatus !== 'In Transit' || !['Delivered', 'Cancelled'].includes(current.status)) throw error
+        }
       }
       return { shipment: toResponse(result.shipment), duplicate: result.duplicate }
     },

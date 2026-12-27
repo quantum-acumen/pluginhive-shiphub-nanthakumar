@@ -831,6 +831,108 @@ Permission checks read PostgreSQL on every operation. Redis keys use the seller 
 
 The carrier may already have accepted a request when a label response is lost. The mock's label generation is idempotent for fixed inputs. If a carrier response arrives and local persistence fails, the order retains its label reservation and can retry after two minutes. Admin cancellation rejects outstanding reservations. Carrier webhooks continue to follow the shipment transition table for existing shipments.
 
+## Bulk jobs and public integrations
+
+MongoDB owns the bulk job, its generation, row outcomes, and SQS publication schedule. It also owns external order identities, API key hashes, webhook subscriptions, and delivery history. PostgreSQL remains the authority for sellers, carrier assignments, and rate configurations. Redis distributes live notifications between API processes and stores scoped rate quotes. S3 holds private uploads and the existing tracking documents. OpenSearch receives the existing order projection for free-text retrieval. The source filter applies to authorized MongoDB orders, including OpenSearch results.
+
+```mermaid
+sequenceDiagram
+    actor Seller
+    participant UI as ShipHub dashboard
+    participant API as Order API
+    participant S3 as Private S3
+    participant DB as MongoDB
+    participant Queue as Bulk SQS
+    participant Worker as Bulk worker
+    Seller->>UI: Upload file and choose validation
+    UI->>API: POST /api/v1/orders/bulk
+    API->>S3: Store bounded file
+    API->>DB: Save job and publication schedule
+    API-->>UI: 202 with job ID
+    Worker->>DB: Claim due publication
+    Worker->>Queue: Send job ID and generation
+    Queue->>Worker: Deliver message
+    Worker->>DB: Lease job and persist row outcomes
+    Worker-->>UI: Redis through API Socket.IO rooms
+    UI->>API: Read progress and errors
+    Seller->>UI: Confirm valid rows
+    UI->>API: POST job confirmation
+    API->>DB: Advance generation and queue valid rows
+    Worker->>DB: Create idempotent orders and save progress
+    Worker->>Queue: Acknowledge after durable processing
+```
+
+An import accepts up to 250 rows and 256 KiB. CSV supports quoted fields and JSON-encoded `senderAddress`, `receiverAddress`, `dimensions`, and `customs` columns. JSON uploads are arrays of the normal order input. Structured imports reuse seller product checks and carrier availability. A seller sees their own jobs. An administrator can specify an active seller for an import or a label API request.
+
+The label worker consumes a separate queue. It uses the existing selected rates by default. The `cheapest` policy is an explicit instruction to select the lowest priced eligible rate for an order with no saved selection. Mixed-currency quotes require manual selection. Label creation rechecks quote eligibility and uses the existing reservation, carrier idempotency, shipment write, and tracking-document flow.
+
+Carrier webhook processing validates the signature, stores events in shipment history, updates the order and dashboard view, and then notifies authorized rooms. Late milestones are preserved in the timeline without regressing the current status. Delivery failures and returns map to the existing `Exception` status where the domain transition permits it. The dashboard refreshes after reconnection and polls at a controlled interval when live events are unavailable.
+
+### API and credentials
+
+| Area | Endpoints |
+| --- | --- |
+| File imports | `POST /api/v1/orders/bulk`, `GET /api/v1/orders/bulk/:jobId`, `GET /api/v1/orders/bulk/:jobId/errors`, `POST /api/v1/orders/bulk/:jobId/confirm`, `POST /api/v1/orders/bulk/:jobId/retry` |
+| Bulk labels | `POST /api/v1/orders/labels/bulk`, `GET /api/v1/orders/labels/bulk/:jobId`, `POST /api/v1/orders/labels/bulk/:jobId/retry` |
+| Availability | `POST /api/v1/service-availability` and `POST /public/v1/service-availability` |
+| Public orders | `POST` and `GET /public/v1/orders`, `POST /public/v1/orders/bulk`, `GET /public/v1/orders/bulk/:jobId`, `GET /public/v1/orders/:orderId`, `GET /public/v1/orders/:orderId/tracking` |
+| Seller integration settings | `/api/v1/integrations/keys` and `/api/v1/integrations/webhooks` |
+
+Bulk submissions require an `Idempotency-Key`. Retain it when retrying the same request. Bulk progress and row errors are private JSON responses. The public API accepts seller credentials in `Authorization: Bearer <key>`. The key is shown when created or rotated. MongoDB stores only its hash and applies a shared limit of 90 requests per key in a clock minute. External orders preserve their identity per seller, platform, and store, including when an order is deleted. The public API accepts generic order data. Platform-specific adapters require their own authorization and payload mapping. See the [OpenAPI specification](../client/public/openapi.yml).
+
+Outgoing webhooks send the event ID, event type, timestamp, order ID, and applicable status. ShipHub signs the exact UTF-8 request bytes prefixed with `<X-ShipHub-Timestamp>.` using HMAC-SHA256. Compare the resulting `sha256=<hex>` value with `X-ShipHub-Signature` and deduplicate `X-ShipHub-Event-Id` after verification. The worker resolves public IPv4 addresses for HTTPS endpoints, checks them again for every delivery, and uses the checked address for the connection. The [IANA special-purpose IPv4 registry](https://www.iana.org/assignments/iana-ipv4-special-registry) lists ranges used to inform these restrictions. Network failures, HTTP 429, and server errors use bounded delivery retries. Delivery history shows the last outcome and attempt count.
+
+### Local execution, AWS settings, and scaling
+
+| Setting | Use |
+| --- | --- |
+| `AWS_REGION`, `BULK_UPLOAD_BUCKET`, `BULK_ORDER_QUEUE_URL`, `BULK_LABEL_QUEUE_URL` | Enable the API and both bulk job queues. The worker also needs the configured tracking queue for labels. |
+| `REDIS_URL` | Connects API replicas and workers to shared real-time delivery. The frontend uses WebSocket transport and polls if events cannot reach it. |
+| `OUTBOUND_WEBHOOK_KEY` | A stable 32-byte base64url key used to encrypt signing secrets. Set it on every process that writes order or shipment events and on the webhook worker. Keep it in Parameter Store or an equivalent secret store. |
+| `WORKER_METRICS_PORT`, `WORKER_METRICS_HOST` | Enable the worker liveness and metrics listener. The host defaults to loopback. The LocalStack overlay exposes metrics only on the Compose network. |
+| `POSTGRES_POOL_MAX` | Limits connections per process. Budget PostgreSQL connections across API replicas, workers, and migrations. The bulk ECS task uses a pool limit of three. |
+
+Run `node --env-file-if-exists=.env server/index.js --bulk-worker` to run both local queues. Use `--bulk-worker=import` or `--bulk-worker=labels` to run one queue. Run `node --env-file-if-exists=.env server/index.js --webhook-worker` for outbound delivery. The existing database migration initializes new collections and indexes before AWS tasks start.
+
+The [bulk CloudFormation template](../infra/aws/deploy/cloudformation/bulk-jobs.yml) defines private encrypted S3 storage with 30-day expiry, Standard queues and DLQs, least-privilege task roles, and backlog, age, and dead-letter alarms. Providing the immutable `WorkerImage` and the associated network, execution role, and SSM inputs enables independent Fargate services. Bulk consumers scale from one to four tasks per queue. Use the stack outputs for the optional API settings in `SHIPHUB_DEPLOY_SETTINGS`. When configuring Redis or webhooks, set `REDIS_URL_PARAMETER_ARN` or `OUTBOUND_WEBHOOK_KEY_PARAMETER_ARN` and authorize the API execution role to read those exact parameters. Existing tracking deployment and Budget controls remain in place.
+
+Node.js Cluster is disabled. A single API process per ECS task keeps deployment and database connection limits predictable. The load balancer distributes requests across API tasks, and WebSocket transport with Redis pub/sub distributes room events without a polling-session affinity requirement. Import processing uses bounded sequential rows per queue consumer. Upload parsing stays in JavaScript with bounded input and slice-based CSV processing. In the local parser comparison, a persistent Worker Thread reduced event-loop delay during continuous parsing but added transfer overhead after the parser optimization. The worker spends much of a normal run waiting for MongoDB, SQS, S3, or carrier I/O.
+
+### Local performance measurements
+
+The existing k6 rates load profile used the same eight fixture orders and two sellers on baseline and candidate APIs, at six requests per second for 180 seconds. Each run completed 1,080 requests with zero endpoint failures or dropped iterations.
+
+| Revision | Median | p95 | p99 |
+| --- | ---: | ---: | ---: |
+| Baseline | 24.57 ms | 32.98 ms | 40.76 ms |
+| Candidate | 24.25 ms | 32.41 ms | 47.51 ms |
+
+The candidate was slightly faster at p95 and slower at p99 in this local run. The workload measures the existing rate comparison API. Bulk throughput and ECS scaling require their own measurements.
+
+For CSV and JSON parsing, three local runs each processed 500 alternating files of 250 rows and about 200–215 KiB. The table shows median measurements across the runs.
+
+| Parser | Wall time | CPU time | Peak RSS | Event-loop p95 |
+| --- | ---: | ---: | ---: | ---: |
+| Initial direct parser | 1,846 ms | 2,419 ms | 200 MiB | 32.15 ms |
+| Slice-based direct parser | 934 ms | 992 ms | 87 MiB | 12.84 ms |
+| Slice-based parser with one persistent Worker Thread | 1,985 ms | 2,134 ms | 90 MiB | 2.20 ms |
+
+These parser measurements deliberately batch several files per event-loop turn. A normal bulk consumer processes one file at a time and yields during database and network calls.
+
+### Verification and recovery
+
+```bash
+npm run lint
+npm run build
+npm test
+node infra/aws/deploy/planning/plan.mjs check
+docker compose -p shiphub-local -f docker-compose.yml -f infra/aws/deploy/load/compose.yml ps
+```
+
+For a manual import check, upload the sample CSV after adjusting its shipment dates. Validate, download any errors, then confirm the valid rows. Keep the same job ID when rechecking progress. Select a created order, choose a rate through its fulfilment details, and use the table to generate and print its label. Run the existing [k6 performance workloads](../infra/aws/deploy/runbooks/performance-testing.md) against a dedicated stack.
+
+A queued job remains discoverable in MongoDB during SQS failure. The worker republishes it after a failed attempt or an expired publication claim. If a worker stops, its lease and SQS visibility expire and another consumer resumes unfinished rows. The same row key prevents a repeated order insert. Permanent validation failures go into the error report, while transient failures receive bounded automatic retries and can be retried from the job. An expired upload requires a new file submission. Inspect SQS queue age and DLQ alarms, worker logs, and job status together before redriving messages. Completed jobs and stale generations are safe to receive again.
+
 ## Implementation references
 
 - Authentication and seller password setup use [the browser auth client](../client/src/api/auth.ts), [the Set New Password screen](../client/src/components/SetSellerPassword.tsx), [the auth routes](../server/routes/auth.js), and [the auth service](../server/services/authService.js).

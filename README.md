@@ -8,6 +8,28 @@ ShipHub is a React/Vite seller and admin portal backed by a versioned Node.js AP
 - On-call operator. Open the [operations runbook](docs/RUNBOOK.md) for incident response, dashboard signals, and routine jobs.
 - Launch reviewer. Read the [production readiness checklist](docs/PRODUCTION-READINESS.md), the [performance test results](infra/aws/deploy/runbooks/performance-testing.md), and the [alarm, rollback, and teardown evidence](infra/aws/deploy/runbooks/operations-evidence.md).
 
+## Bulk orders, labels, and integrations
+
+Use **Import orders** beside **Create order** to upload a CSV or JSON file. Validation shows valid and invalid rows before confirmation and offers a downloadable error report. Use the order-table checkboxes to select orders on the current page, check rates, and confirm label generation. Orders with a missing rate can use a rate you choose in the order details. You can also explicitly authorize the cheapest eligible rate in the bulk confirmation dialog.
+
+The seller **Integrations** settings manage scoped API keys and, when configured, outbound webhooks. The [public OpenAPI specification](client/public/openapi.yml) describes the generic seller API. Use **Order source** to filter manual, file import, and external API orders.
+
+To enable uploads in the existing Vite dashboard on `localhost:5173`, start the local queue and storage services.
+
+```bash
+docker compose -p shiphub-dev-bulk -f infra/local/bulk-compose.yml up -d --wait localstack
+```
+
+Add `BULK_LOCALSTACK_URL=http://127.0.0.1:4566` to the workspace `.env` and restart the development API. This development setting runs the bulk consumer in the API process and uses your current databases. The existing tracking queue keeps its own AWS configuration.
+
+To run bulk jobs against LocalStack, use the performance Compose overlay with a separate project. Complete the PostgreSQL TLS setup in the local instructions first.
+
+```bash
+docker compose -p shiphub-local -f docker-compose.yml -f infra/aws/deploy/load/compose.yml up -d --build api bulk-worker tracking-service redis
+```
+
+Open `http://127.0.0.1:4400`. No AWS account is required for this compose project. See the [bulk and integration flow, configuration, and recovery instructions](docs/architecture.md#bulk-jobs-and-public-integrations).
+
 ## AWS lab and observability
 
 The Sydney lab (`ap-southeast-2`) runs on ECS Fargate. New deployments use the `shiphub-lab` names directly. Use the original deployment scripts to clean up any older lab before provisioning a new one. CloudFormation manages the lab, and `infra/aws/deploy/lab.sh` handles provisioning, release, status, and teardown. Use the [AWS routine jobs](docs/RUNBOOK.md#routine-jobs) for operator commands and verify the intended account, region, and Budget before provisioning.

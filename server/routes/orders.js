@@ -1,3 +1,4 @@
+import { createBulkJobRouter } from './bulkJobs.js'
 import { Router } from 'express'
 import { createOrderController } from '../controllers/orderController.js'
 import { createShippingController } from '../controllers/shippingController.js'
@@ -12,6 +13,7 @@ export function createOrdersRouter({
   trackingClient,
   searchIndex,
   quoteCache,
+  bulkJobs,
 }) {
   const router = Router()
   const controller = createOrderController(
@@ -24,6 +26,10 @@ export function createOrdersRouter({
   const shippingController = createShippingController(rateService, shipmentService, trackingClient)
   // Order Step 05B -> Authenticate the alternative REST create route and all order and fulfilment routes below.
   router.use(authenticate)
+  if (bulkJobs) {
+    router.use('/bulk', createBulkJobRouter(bulkJobs, 'import'))
+    router.use('/labels/bulk', createBulkJobRouter(bulkJobs, 'labels'))
+  }
   router.get('/', controller.list)
   router.post('/', controller.create)
   router.patch('/:id/status', controller.updateStatus)

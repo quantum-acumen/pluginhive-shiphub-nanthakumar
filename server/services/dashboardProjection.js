@@ -13,7 +13,7 @@ const eventFields = 'dashboardRevision dashboardChangedAt dashboardEvent dashboa
 const batchSize = 50
 const abandonedHoldMs = 30_000
 const sources = {
-  order: { model: Order, fields: 'sellerId orderNumber customerName productName shipmentType origin destination shipmentDate estimatedDelivery status dashboardDeleted' },
+  order: { model: Order, fields: 'sellerId orderNumber customerName productName source shipmentType origin destination shipmentDate estimatedDelivery status dashboardDeleted' },
   shipment: { model: Shipment, fields: 'orderId status carrierCode carrierName trackingNumber' },
 }
 
@@ -28,7 +28,7 @@ function orderFields(record) {
   return {
     ...searchChange,
     sellerId, deleted: false, orderNumber, customerName, productName: record.productName ?? null,
-    shipmentType: record.shipmentType ?? null, origin, destination, shipmentDate, estimatedDelivery, orderStatus: status, createdAt,
+    source: record.source ?? 'manual', shipmentType: record.shipmentType ?? null, origin, destination, shipmentDate, estimatedDelivery, orderStatus: status, createdAt,
   }
 }
 
@@ -79,10 +79,21 @@ export async function applyDashboardEvent(source, record) {
   // Order Step 16B.2 -> Acknowledge only the projected source revision so changes during processing remain pending.
   const filter = { _id: record._id, ...pending, dashboardRevision: record.dashboardRevision ?? { $exists: false } }
   if (isOrder && record.dashboardDeleted) {
-    await model.deleteOne(filter)
+    const deleted = await model.deleteOne({ ...filter, source: { $ne: 'external' }, 'webhookOutbox.0': { $exists: false } })
+    if (!deleted.deletedCount) await model.updateOne(filter, { $set: { dashboardPending: false } }, { timestamps: false })
   } else {
     // If a newer change arrived during projection, leave it pending for the next pass.
     await model.updateOne(filter, { $set: { dashboardPending: false } }, { timestamps: false })
+  }
+}
+
+export async function projectShipmentUpdate(orderId) {
+  const records = await Promise.all(Object.entries(sources).map(async ([source, { model, fields }]) => [
+    source,
+    await model.findOne(source === 'order' ? { _id: orderId } : { orderId }).select(`${eventFields} ${fields}`).lean(),
+  ]))
+  for (const [source, record] of records) {
+    if (record) await applyDashboardEvent(source, record)
   }
 }
 

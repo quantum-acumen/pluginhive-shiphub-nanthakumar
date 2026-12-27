@@ -2,6 +2,7 @@ import mongoose from 'mongoose'
 import { HttpError } from '../errors.js'
 import { createCircuitBreaker } from './circuitBreaker.js'
 import { logger } from '../logger.js'
+import { recordCarrierAvailability } from '../../observability/metrics.js'
 import { sortRates } from './rateMoney.js'
 
 import { validateCustoms, validateDimensions } from './shipmentDetails.js'
@@ -56,6 +57,8 @@ export function createRateService({ orderService, carrierClient, listPermittedCa
       order,
       shipment: {
         origin: order.origin,
+        ...(order.senderAddress?.postalCode ? { originPostalCode: order.senderAddress.postalCode } : {}),
+        ...(order.receiverAddress?.postalCode ? { destinationPostalCode: order.receiverAddress.postalCode } : {}),
         destination: order.destination,
         packageCount: order.packageCount,
         weightKg: order.weightKg,
@@ -104,8 +107,9 @@ export function createRateService({ orderService, carrierClient, listPermittedCa
         await checkAvailability(carrierRequest, carrier.code)
         return result
       } catch (error) {
-        return { rates: [], unavailableCarriers: [...result.unavailableCarriers,
-          { carrierCode: carrier.code, reason: error.code === 'CARRIER_CIRCUIT_OPEN' ? 'circuit_open' : 'unavailable' }] }
+        const reason = error.code === 'CARRIER_CIRCUIT_OPEN' ? 'circuit_open' : 'unavailable'
+        recordCarrierAvailability(reason)
+        return { rates: [], unavailableCarriers: [...result.unavailableCarriers, { carrierCode: carrier.code, reason }] }
       }
     }))
     // Service Availability Step 02 -> Check the current assignment and service policy again before returning quotes.
@@ -133,7 +137,29 @@ export function createRateService({ orderService, carrierClient, listPermittedCa
     return { rates: rates.sort(sortRates), unavailableCarriers }
   }
 
+  async function availability(shipment, sellerId) {
+    // Reuse the live carrier, catalog, and seller eligibility checks used for quotes.
+    const { rates, unavailableCarriers } = await authorizedRates({ sellerId }, shipment)
+    return { services: rates.map(({ carrierCode, carrierName, serviceName }) => ({ carrierCode, carrierName, serviceName })), unavailableCarriers }
+  }
+
   return {
+    availability,
+    async requireAvailability(shipment, sellerId) {
+      const result = await availability({
+        ...shipment,
+        originPostalCode: shipment.senderAddress?.postalCode,
+        destinationPostalCode: shipment.receiverAddress?.postalCode,
+      }, sellerId)
+      if (!result.services.length) requireAvailableServices(result.unavailableCarriers)
+    },
+    async validateForLabel(order) {
+      const { shipment } = await getOrderShipment(order.id, order.selectedRate.dimensions, order.sellerId)
+      const { rates } = await authorizedRates(order, shipment)
+      if (!rates.some(({ rateId }) => rateId === order.selectedRate.rateId)) {
+        throw new HttpError(409, 'RATE_UNAVAILABLE', 'The selected rate changed. Compare rates again before generating a label.')
+      }
+    },
     async getRates(orderId, dimensions, sellerId) {
       // Rate Comparison Step 03 -> Validate dimensions and load the Pending order under the request's seller scope.
       const { order, shipment } = await getOrderShipment(orderId, dimensions, sellerId)
