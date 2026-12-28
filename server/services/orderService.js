@@ -8,7 +8,6 @@ import { orderRepository } from '../repositories/orderRepository.js'
 import { parseOrderListQuery, parseOrderSearchQuery, validateIdempotencyKey, validateOrderInput, validateOrderStatusInput } from '../utils/validations.js'
 import { legacyNumericSellerIdPattern, sellerIdPattern } from '../utils/regex.js';
 import { replayResult, requestHash, toOrderResponse } from '../utils/commons.js';
-import { findOrderSearchIds } from './orderSearchIndex.js'
 
 function labelEditConflict() {
   return new HttpError(
@@ -19,16 +18,15 @@ function labelEditConflict() {
 }
 
 
-export async function listOrders(query, repository = orderRepository, sellerId, { searchIndex } = {}) {
+export async function listOrders(query, repository = orderRepository, sellerId) {
   const { page, pageSize, customerName, shipmentType } = parseOrderListQuery(query)
-  const matchingIds = customerName ? await findOrderSearchIds(searchIndex, { customerName, sellerId }) : undefined
 
   const { orders, totalRecords } = await repository.listPage(
     (page - 1) * pageSize,
     pageSize,
+    customerName,
     sellerId,
-    shipmentType,
-    matchingIds,
+    ...(shipmentType ? [shipmentType] : []),
   )
   return {
     data: orders.map((order) => toOrderResponse(order, { includeShipmentDetails: false })),
@@ -345,9 +343,17 @@ export async function searchOrders(query, auth, { repository = orderRepository, 
   const filters = parseOrderSearchQuery(query)
   // Order Filter Step 03 -> Replace any seller filter with the authenticated seller scope.
   if (auth.role === 'seller') filters.sellerId = auth.sellerId
-  const matches = filters.text || filters.customerName ? await findOrderSearchIds(searchIndex, filters) : undefined
-  const { data, pagination } = await repository.searchOrders(filters, filters.page, filters.limit,
-    filters.text ? { rankedIds: matches } : { matchingIds: matches })
+  let rankedIds
+  if (filters.text) {
+    if (!searchIndex) throw new HttpError(503, 'ORDER_SEARCH_UNAVAILABLE', 'Free-text order search is unavailable.')
+    try {
+      rankedIds = await searchIndex.search(filters.text, filters.sellerId)
+    } catch (error) {
+      logger.warn('OpenSearch query failed', { code: error.status ?? error.name })
+      throw new HttpError(503, 'ORDER_SEARCH_UNAVAILABLE', 'Free-text order search is unavailable.')
+    }
+  }
+  const { data, pagination } = await repository.searchOrders(filters, filters.page, filters.limit, rankedIds)
   return {
     data: data.map((order) => ({
       ...toOrderResponse(order, { includeShipmentDetails: false }),

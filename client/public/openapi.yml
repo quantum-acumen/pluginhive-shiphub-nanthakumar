@@ -40,11 +40,11 @@ paths:
         '429': { $ref: '#/components/responses/Error' }
     get:
       summary: List the seller's orders
-      description: Requires orders:read. Customer name filtering uses OpenSearch and may lag recent changes.
+      description: Requires orders:read.
       parameters:
         - { name: page, in: query, schema: { type: integer, minimum: 1, default: 1 } }
         - { name: pageSize, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 10 } }
-        - { name: customerName, in: query, schema: { type: string, maxLength: 120 }, description: "Typo-tolerant customer name filter. Returns HTTP 503 if OpenSearch is unavailable." }
+        - { name: customerName, in: query, schema: { type: string, maxLength: 120 }, description: Case-insensitive partial customer name. }
       responses:
         '200':
           description: Orders and pagination totals.
@@ -60,7 +60,6 @@ paths:
         '401': { $ref: '#/components/responses/Error' }
         '403': { $ref: '#/components/responses/Error' }
         '429': { $ref: '#/components/responses/Error' }
-        '503': { $ref: '#/components/responses/Error' }
   /orders/bulk:
     post:
       summary: Queue external orders

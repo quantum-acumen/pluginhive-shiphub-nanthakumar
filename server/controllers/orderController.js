@@ -17,7 +17,6 @@ export function createOrderController(service, referenceService, userService, se
           request.query,
           undefined,
           request.auth.sellerId,
-          { searchIndex },
         ),
       )
     }),

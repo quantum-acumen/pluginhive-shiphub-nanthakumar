@@ -614,7 +614,7 @@ integration('database integration boundaries (dedicated test databases only)', (
     const sellerId = randomUUID()
     const otherSellerId = randomUUID()
     const create = (owner) => orderRepository.create({
-      sellerId: owner, customerName: 'Rina Chen', productName: 'Compass', origin: 'Austin',
+      sellerId: owner, customerName: 'Christopher Chen', productName: 'Compass', origin: 'Austin',
       destination: 'Dallas', packageCount: 1, weightKg: 1,
       shipmentDate: new Date('2026-12-10'), estimatedDelivery: new Date('2026-12-12'),
     })
@@ -631,18 +631,16 @@ integration('database integration boundaries (dedicated test databases only)', (
       trackingNumber, labelReference: 'LBL-ORDER-SEARCH', status: 'LabelCreated',
     })
     const indexedScopes = []
-    const nameScopes = []
-    const app = createApp({
+    const services = {
       orderService, referenceService: {}, userService: {}, rateService: { availability() {} }, shipmentService: {},
       authService: { authenticate: async () => ({ role: 'seller', sellerId }) },
       integrationKeys: { authenticate: async () => ({ sellerId }) },
+    }
+    const app = createApp({
+      ...services,
       searchIndex: {
-        async search(text, owner, customerName) {
-          indexedScopes.push([text, owner, customerName])
-          return [foreign.id, transferred.id, deleted.id, own.id]
-        },
-        async searchCustomerName(name, owner) {
-          nameScopes.push([name, owner])
+        async search(text, owner) {
+          indexedScopes.push([text, owner])
           return [foreign.id, transferred.id, deleted.id, own.id]
         },
       },
@@ -662,36 +660,37 @@ integration('database integration boundaries (dedicated test databases only)', (
         pagination: { totalRecords: 1 },
       })
     }
-    expect(indexedScopes).toEqual(Array.from({ length: 4 }, () => ['compas', sellerId, undefined]))
+    const withText = await request(app).get('/search/orders?q=compas&customerName=Chris').expect(200)
+    expect(withText.body.data).toEqual([expect.objectContaining({ id: own.id })])
+    const mismatchedName = await request(app).get('/search/orders?q=compas&customerName=Jane').expect(200)
+    expect(mismatchedName.body.data).toEqual([])
+    expect(indexedScopes).toEqual(Array.from({ length: 6 }, () => ['compas', sellerId]))
 
-    const nameOnly = await request(app)
-      .get(`/search/orders?customerName=Rnia&sellerId=${otherSellerId}&${filters}`).expect(200)
-    const withText = await request(app).get('/search/orders?q=compas&customerName=Rnia').expect(200)
-    const restList = await request(app).get('/api/v1/orders?customerName=Rnia').expect(200)
-    const publicList = await request(app).get('/public/v1/orders?customerName=Rnia').expect(200)
-    const graph = await request(app).post('/graphql').send({
-      query: '{ orders(customerName: "Rnia") { data { id customerName } pagination { totalRecords } } }',
+    const withoutSearch = request(createApp(services))
+    await applyDashboardEvent('order', own.toObject())
+    await applyDashboardEvent('order', foreign.toObject())
+    const nameOnly = await withoutSearch
+      .get(`/search/orders?customerName=Chris&sellerId=${otherSellerId}&${filters}`).expect(200)
+    const restList = await withoutSearch.get('/api/v1/orders?customerName=Chris').expect(200)
+    const publicList = await withoutSearch.get('/public/v1/orders?customerName=Chris').expect(200)
+    const dashboard = await withoutSearch.get('/dashboard/orders?customerName=Chris').expect(200)
+    const graph = await withoutSearch.post('/graphql').send({
+      query: '{ orders(customerName: "Chris") { data { id customerName } pagination { totalRecords } } }',
     }).expect(200)
-    for (const result of [nameOnly.body, withText.body, restList.body, publicList.body, graph.body.data.orders]) {
-      expect(result.data).toEqual([expect.objectContaining({ id: own.id, customerName: 'Rina Chen' })])
+    for (const result of [nameOnly.body, restList.body, publicList.body, dashboard.body, graph.body.data.orders]) {
+      expect(result.data).toEqual([expect.objectContaining({ id: own.id, customerName: 'Christopher Chen' })])
       expect(result.pagination.totalRecords).toBe(1)
     }
-    expect(indexedScopes.at(-1)).toEqual(['compas', sellerId, 'Rnia'])
-    expect(nameScopes).toEqual(Array.from({ length: 4 }, () => ['Rnia', sellerId]))
+    const literal = await withoutSearch.get('/api/v1/orders').query({ customerName: 'Chris.*' }).expect(200)
+    expect(literal.body.data).toEqual([])
+    await withoutSearch.get('/search/orders?q=compas').expect(503)
   })
 
   test('serves seller-scoped dashboard rows from the view and applies only newer events', async () => {
     const sellerId = randomUUID()
     const otherSellerId = randomUUID()
-    const nameHits = new Map()
     const app = createApp({
       orderService, referenceService: {}, userService: {}, rateService: {}, shipmentService: {},
-      searchIndex: {
-        async searchCustomerName(name, owner) {
-          expect(owner).toBe(sellerId)
-          return nameHits.get(name) ?? []
-        },
-      },
       authService: {
         async authenticate(header) {
           if (!header) throw new HttpError(401, 'UNAUTHORIZED', 'A valid bearer token is required.')
@@ -707,7 +706,6 @@ integration('database integration boundaries (dedicated test databases only)', (
       shipmentDate: new Date('2026-12-10'), estimatedDelivery: new Date('2026-12-12'),
     })
     const order = await create('Projected customer')
-    nameHits.set('projcted', [order.id])
     const initial = order.toObject()
     expect(initial.dashboardEvent).toBe('OrderCreated')
     expect((await list().expect(200)).body.data).toEqual([])
@@ -738,7 +736,7 @@ integration('database integration boundaries (dedicated test databases only)', (
     await applyDashboardEvent('order', initial)
     await applyDashboardEvent('shipment', shipment)
     await applyDashboardEvent('shipment', updated)
-    const response = await list('owner', '/api/v1/dashboard/orders?customerName=projcted&pageSize=1').expect(200)
+    const response = await list('owner', '/api/v1/dashboard/orders?customerName=ject&pageSize=1').expect(200)
     expect(response.body).toMatchObject({
       data: [{ id: order.id, orderStatus: 'In Transit', shipmentStatus: 'InTransit', carrierName: 'SwiftShip', trackingNumber }],
       pagination: { totalRecords: 1 },
@@ -746,7 +744,6 @@ integration('database integration boundaries (dedicated test databases only)', (
     expect((await list('other', `/dashboard/orders?sellerId=${sellerId}`).expect(200)).body.data).toEqual([])
 
     const transferred = await create('Transferred customer')
-    nameHits.set('transferred', [transferred.id])
     await applyDashboardEvent('order', transferred.toObject())
     const reassigned = await orderRepository.assignSeller(transferred.id, otherSellerId)
     expect((await list('owner', '/dashboard/orders?customerName=transferred').expect(200)).body.data).toEqual([])
