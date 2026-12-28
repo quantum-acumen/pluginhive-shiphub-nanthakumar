@@ -3,6 +3,7 @@ import { jest } from '@jest/globals'
 import bcrypt from 'bcryptjs'
 import request from 'supertest'
 import { createApp } from '../../app.js'
+import { HttpError } from '../../errors.js'
 import { createAuthService } from '../../services/authService.js'
 import { createUserService } from '../../services/userService.js'
 import { verifyAccessToken, verifyPasswordChangeToken, verifySellerToken } from '../../utils/jwt.js'
@@ -361,13 +362,26 @@ test('HTTP login accepts encrypted credentials once and rejects invalid submissi
   }
 })
 
-test('registration and password changes each have their own attempt limits', async () => {
-  const authService = { registerSeller: async () => ({ user: { role: 'seller' } }) }
-  const api = request(createApp({ authService }))
-  const register = () => api.post('/api/v1/auth/register').send({ email: 'candidate@example.test' })
+test('only admins can create sellers, with an independent limit for seller creation', async () => {
+  const authService = {
+    authenticate: async (authorization) => {
+      if (!authorization) throw new HttpError(401, 'UNAUTHORIZED', 'Sign in required.')
+      return authorization === 'Bearer admin' ? { role: 'admin', userId } : { role: 'seller', sellerId }
+    },
+    registerSeller: jest.fn(async () => ({ user: { sellerId } })),
+  }
+  const body = { name: 'Candidate', email: 'candidate@example.test', password: 'temporary-password' }
+  const api = request(createApp({ authService, referenceService: { getSeller: async () => ({ id: sellerId }) } }))
+  await api.post('/api/v1/auth/register').send(body).expect(404)
+  await api.post('/api/v1/sellers').send(body).expect(401)
+  await api.post('/api/v1/sellers').set('Authorization', 'Bearer seller').send(body).expect(403)
+  expect(authService.registerSeller).not.toHaveBeenCalled()
+
+  const register = () => api.post('/api/v1/sellers').set('Authorization', 'Bearer admin').send(body)
   const change = () => api.post('/api/v1/auth/password/change').set('Authorization', 'Bearer fixture-token')
   for (let attempt = 0; attempt < 5; attempt += 1) await register().expect(201)
   await register().expect(429)
+  expect(authService.registerSeller).toHaveBeenCalledTimes(5)
   for (let attempt = 0; attempt < 10; attempt += 1) await change().expect(400)
   await change().expect(429)
   await api.post('/api/v1/auth/login').send({ email: 'candidate@example.test' }).expect(401)

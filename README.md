@@ -274,7 +274,7 @@ Valid order statuses are `Pending`, `In Transit`, `Delivered`, and `Cancelled`; 
 
 | Method | Path | Description |
 | --- | --- | --- |
-| `POST` | `/api/v1/auth/register` | Create a seller and linked login account |
+| `POST` | `/api/v1/sellers` | Create a seller and linked login account with admin authorization |
 | `POST` | `/api/v1/auth/login` | Exchange encrypted credentials for an access token or seller password-change token |
 | `POST` | `/api/v1/auth/password/change` | Replace a temporary seller password |
 | `GET` | `/api/v1/auth/me` | Return the authenticated account and role |
@@ -286,9 +286,9 @@ Valid order statuses are `Pending`, `In Transit`, `Delivered`, and `Cancelled`; 
 | `PATCH` | `/api/v1/orders/:id/shipment/status` | Manually record pickup and delivery milestones |
 | `POST` | `/api/v1/webhooks/carriers/:carrierCode` | Receive an HMAC-signed carrier tracking event |
 
-The Admin account is bootstrapped from `ADMIN_EMAIL` and `ADMIN_PASSWORD`. Admins create linked seller accounts with a temporary password from the Admin dashboard. The legacy registration endpoint accepts `name`, `email`, `password` (8–128 characters), and optional `address`. It creates both a PostgreSQL seller and a linked MongoDB seller user. New sellers must replace the temporary password on first sign-in. Admins can issue a replacement temporary password through the seller update API, which requires the seller to set a new password again. Existing sellers can continue using their current passwords until an Admin issues a temporary one.
+The Admin account is bootstrapped from `ADMIN_EMAIL` and `ADMIN_PASSWORD`. An admin creates a PostgreSQL seller and a linked MongoDB login from the Admin dashboard or through `POST /api/v1/sellers` with `name`, `email`, and a temporary `password` of 8–128 characters. The request can also include an `address`. New sellers must replace the temporary password on first sign-in. Admins can issue a replacement temporary password through the seller update API.
 
-An Admin or a seller who has completed setup receives `{ "user": ..., "token": ... }` on login. The UI stores that access token in session storage and opens the role dashboard. A seller with a temporary password receives `{ "user": ..., "passwordChangeToken": ... }` on login or registration. The 15-minute token only authorizes password setup. Sellers enter and confirm a new passphrase of at least 15 characters and sign in again after saving. Sellers can create orders for their own accounts. Orders without seller ownership remain inaccessible through seller-scoped APIs until assigned by an administrator.
+An Admin or a seller who has completed setup receives `{ "user": ..., "token": ... }` on login. The UI stores that access token in session storage and opens the role dashboard. A seller with a temporary password receives `{ "user": ..., "passwordChangeToken": ... }` on login. The 15-minute token only authorizes password setup. Sellers enter and confirm a new passphrase of at least 15 characters and sign in again after saving. Sellers can create orders for their own accounts. Orders without seller ownership remain inaccessible through seller-scoped APIs until assigned by an administrator.
 
 The web page includes the login public key, so submitting the form makes a single request to `POST /api/v1/auth/login`. API clients can obtain the Base64-encoded SPKI public key from the `X-ShipHub-Login-Key` header on `HEAD /` and reuse it until the API instance restarts. Generate `sentAt` as the current Unix timestamp in milliseconds and encrypt the UTF-16LE password with RSA-OAEP using SHA-256 and the UTF-8 encoding of `JSON.stringify([sentAt, email])` as the label. Send `{ "email": "...", "sentAt": 0, "encryptedPassword": "..." }` with the actual timestamp and the ciphertext in standard Base64. Encrypt again on each attempt. The API rejects timestamps more than two minutes old or more than 30 seconds ahead and rejects reused ciphertext. Serve the UI and API over HTTPS outside localhost. Reload the page after an API restart to pick up its new key.
 
@@ -296,7 +296,7 @@ For password setup, send the password-change token as the bearer token to `POST 
 
 Set `TRUST_PROXY_HOPS` to the number of forwarding proxies on the API path. Use `0` for a direct local API, `1` for an ALB, and `2` for CloudFront plus an ALB. Use the same ingress path for all callers of the public API when trusting forwarded IPs. The lab sets this value from the foundation outputs.
 
-Login allows 10 attempts per normalized email and 100 per IP in 15 minutes. Registration and password changes have independent limits. Authentication counters use `REDIS_URL` when Redis is available and fall back to per-process counters during an outage.
+Login allows 10 attempts per normalized email and 100 per IP in 15 minutes. Admin seller creation and password changes have independent limits. Authentication counters use `REDIS_URL` when Redis is available and fall back to per-process counters during an outage.
 
 Rate and rate-selection requests take dimensions in centimeters, each greater than `0` and at most `300`:
 

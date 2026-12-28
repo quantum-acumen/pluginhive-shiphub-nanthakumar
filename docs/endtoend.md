@@ -23,11 +23,11 @@ This document follows the current checkout. The [module architecture](architectu
 | Existing | Shared Admin/Seller login, temporary-password setup, role controls, order management, carrier administration, seller carrier assignments, and scoped rate shopping |
 | Existing | Carrier Mock quotes, label creation, and simulated tracking events. MongoDB-backed manifest generation, manual pickup confirmation, and manual shipment milestones |
 | Existing | Optional SQS processing, Tracking PostgreSQL ledger, private S3 documents, seller-scoped Socket.IO, and the CQRS seller order list |
-| Partially implemented | Admin provisioning is the browser flow. The public registration API also provisions sellers. See sections 5 and 15 |
+| Implemented | Admin authorization is required to provision sellers. See section 5 |
 | Partially implemented | `hasRateIntegration` identifies a supported code. Carrier CRUD validates metadata and does not test a connection to a carrier |
 | Partially implemented | Projection lag is exported and traced. The provisioned Grafana dashboard has no projection-lag panel |
 | Not implemented | Live third-party carrier adapters, carrier pickup booking, carrier label voiding, a returned-shipment workflow, React Router, and GraphQL subscriptions |
-| Proposed | Close public self-registration if Admin-only onboarding is required, add production carrier adapters, and extend operational monitoring. Dashed purple boxes in the master diagram identify proposed work |
+| Proposed | Add production carrier adapters, and extend operational monitoring. Dashed purple boxes in the master diagram identify proposed work |
 
 ## 4. Single master end-to-end architecture and flowchart
 
@@ -351,10 +351,8 @@ flowchart TD
     ReferenceRows --> Users
 
     subgraph FUTURE["Proposed extensions"]
-        Enforce["Enforce Admin-only seller provisioning"]
         RealCarrier["Production carrier adapter<br/>Pickup booking and carrier void support"]
     end
-    Role -.-> Enforce
     CarrierAPI -.-> RealCarrier
 
     class Start,Credentials,Encrypt,Temp,Session,Admin,AdminOrders,Seller,SellerList,SellerOrders,SellerForm,CarrierForm,Client,Refresh browser
@@ -362,7 +360,7 @@ flowchart TD
     class Main,Bucket,DLQ aws
     class Observation,Watch monitor
     class Denied,APIError,Fix,Rollback,RecoverRate,RecoverLabel,Retry,Operator,RetryProducer,RateError danger
-    class Enforce,RealCarrier proposed
+    class RealCarrier proposed
     classDef browser fill:#dbeafe,stroke:#2563eb,color:#172554
     classDef data fill:#ede9fe,stroke:#7c3aed,color:#2e1065
     classDef aws fill:#fef3c7,stroke:#b45309,color:#451a03
@@ -384,10 +382,10 @@ flowchart TD
 
 1. `SellerLogin` handles both roles. `useAuth()` reads `AuthContext` through React's `useContext`. `main.tsx` mounts `AuthProvider`, whose memoized value exposes login, logout, role, session state, and password change. `App.tsx` renders the login, password-setup, or authenticated dashboard screen. The dashboard uses the role to show Admin navigation. Order detail navigation uses the URL hash and a `hashchange` listener.
 2. `loginSeller` reads the RSA public key from the served HTML and sends `POST /api/v1/auth/login` with `{email,sentAt,encryptedPassword}`. Express serves the key in the login page, and the development Vite plugin forwards it from the API's `HEAD /` response. Client Web Crypto uses RSA-OAEP/SHA-256 with the timestamp and email as a label. `createAuthController.login` calls `loginCredentials.decrypt`, which checks input shape, timestamp freshness, decryption, and an in-memory replay window, then calls `authService.login`.
-3. The service normalizes the email, looks up credentials in MongoDB, verifies the password and active role, and checks the linked seller reference in PostgreSQL for seller logins. Password writes use bcrypt with cost 12 over a SHA-256-derived input. The verifier accommodates older hashes. An invalid credential or envelope returns `401`. The auth router shares an in-memory limit of ten requests per IP per 15 minutes across login, registration, and password change. Once exhausted, it returns `429` with `Retry-After`.
+3. The service normalizes the email, looks up credentials in MongoDB, verifies the password and active role, and checks the linked seller reference in PostgreSQL for seller logins. Password writes use bcrypt with cost 12 over a SHA-256-derived input. The verifier accommodates older hashes. An invalid credential or envelope returns `401`. Login allows ten attempts per normalized email and one hundred per client IP in fifteen minutes. Password changes and admin seller creation have independent limits. Redis shares counters across instances when available. A request that exceeds a limit returns `429` with `Retry-After`.
 4. Successful normal login returns `{user,token}`. `createAccessToken` signs an HS256 JWT valid for one hour. REST and GraphQL clients attach it as a Bearer token, and Socket.IO supplies it in the handshake. The server checks signature, issuer, audience, expiry, account identity and role, and seller linkage and password version where applicable. `AuthProvider` stores the token in `sessionStorage`, restores through `GET /api/v1/auth/me`, and clears the session on expiry, a matching unauthorized response, or logout.
 5. An Admin-provisioned seller with `mustChangePassword` receives `{user,passwordChangeToken}`. This 15-minute token has a separate audience and only authorizes setup. `SetSellerPassword` calls `changeSellerPassword`, which sends two separately encrypted fields, `encryptedPassword` and `encryptedConfirmation`, plus the Bearer setup token to `POST /api/v1/auth/password/change`. The API validates the token, matching passwords, a minimum of 15 trimmed characters and a maximum length of 128, predictable-password checks, and that the password differs from the temporary password. A conditional MongoDB update saves the hash, clears the setup flag, and rotates `passwordVersion`. On `204` the browser clears the session and returns to login. Validation errors allow correction, invalid or expired setup sessions require sign-in again, and a database failure keeps the change from being reported as successful.
-6. **Implementation gap.** The supported Admin UI uses authenticated `POST /api/v1/sellers`, but the legacy `POST /api/v1/auth/register` route has a rate limiter and no Admin guard. It accepts the registration payload including `password` and reaches `authService.registerSeller`. The legacy API makes seller self-registration possible. Admin-only onboarding is therefore only partially implemented.
+6. **Seller provisioning.** The Admin UI uses authenticated `POST /api/v1/sellers`. The API requires admin authorization before provisioning a seller and a linked login.
 
 Sources. [Browser auth API](../client/src/api/auth.ts), [AuthProvider](../client/src/auth/AuthProvider.tsx), [session storage](../client/src/auth/session.ts), [auth routes](../server/routes/auth.js), [auth controller](../server/controllers/authController.js), [credential envelope](../server/services/loginCredentials.js), [auth service](../server/services/authService.js), [JWT implementation](../server/utils/jwt.js), [user service](../server/services/userService.js).
 
@@ -565,7 +563,6 @@ Sources. [Tracing instrumentation](../observability/tracing.js), [metrics implem
 
 | Finding | Impact and evidence |
 | --- | --- |
-| Public legacy registration route | A caller can reach `POST /api/v1/auth/register` directly without an Admin JWT. Admin-only seller creation is a UI convention for normal onboarding, not the sole backend path. See [auth router](../server/routes/auth.js) |
 | Mock lifecycle and document boundaries | Production quotes, provider pickup booking, voiding, carrier address validation and return-to-sender workflows have no current adapters. Manual milestones and local manifests support the demo. Without a queue, automatic S3 document jobs are skipped. See [carrier mock](../carrier-mock/server.js) and [shipment service](../server/services/shipmentService.js) |
 | Cross-store and queue consistency | Seller creation has compensation rather than a distributed transaction. Seller update can commit one store before a second fails. Order and shipment updates or document publication can fail between writes. Completed worker-event deduplication and conditional writes support retries; concurrent processing is not an exactly-once transaction. See [seller router](../server/routes/sellers.js), [shipment service](../server/services/shipmentService.js), and [tracking ledger](../tracking-service/db.js) |
 | Real-time delivery and telemetry gaps | Socket.IO notifications come from the internal carrier callback. Manual updates and synchronous fallback do not emit through that callback; clients use detail updates or polling. Grafana lacks provisioned projection lag/general API latency panels, and CloudWatch lacks notification actions. See [internal events](../server/internalEventsApp.js), [seller dashboard](../client/src/components/SellerDashboard.tsx), and [Grafana dashboard](../observability/grafana/dashboards/shiphub-overview.json) |
@@ -573,12 +570,11 @@ Sources. [Tracing instrumentation](../observability/tracing.js), [metrics implem
 
 ## 16. Recommended improvements
 
-1. Put the legacy registration route behind Admin authorization or retire it, then test direct REST access as unauthenticated, Seller, and Admin. Review already-created accounts against the intended provisioning policy.
-2. Use one carrier-code validation contract across registry, simulator, and queued webhook intake. Cover `abc_post` end to end with an actual queued event and normalize supported codes consistently.
-3. Add provider adapters and capability flags for live quotes, label creation, pickups, voids, address validation, and returned shipments. Surface provider capability in the UI and confirm upstream results before advancing statuses.
-4. Put document publishing behind a durable outbox and automate reconciliation of PostgreSQL/MongoDB seller records. Consider worker concurrency controls and clarify redrive ownership.
-5. Add a projection-lag panel and alert, API duration histograms, an operator-facing failed-event report, and explicit CloudWatch notification actions. Test those alerts with controlled local or sandbox failures.
-6. Add ongoing Socket.IO session revalidation and connect manual and queue-disabled status updates to a common authorized notification path. Instrument the internal callback explicitly where trace coverage is needed.
+1. Use one carrier-code validation contract across registry, simulator, and queued webhook intake. Cover `abc_post` end to end with an actual queued event and normalize supported codes consistently.
+2. Add provider adapters and capability flags for live quotes, label creation, pickups, voids, address validation, and returned shipments. Surface provider capability in the UI and confirm upstream results before advancing statuses.
+3. Put document publishing behind a durable outbox and automate reconciliation of PostgreSQL/MongoDB seller records. Consider worker concurrency controls and clarify redrive ownership.
+4. Add a projection-lag panel and alert, API duration histograms, an operator-facing failed-event report, and explicit CloudWatch notification actions. Test those alerts with controlled local or sandbox failures.
+5. Add ongoing Socket.IO session revalidation and connect manual and queue-disabled status updates to a common authorized notification path. Instrument the internal callback explicitly where trace coverage is needed.
 
 ## 17. Rate and filtering change inventory
 

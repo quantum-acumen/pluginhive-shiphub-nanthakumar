@@ -24,6 +24,7 @@ import { logger } from './logger.js'
 import { createIntegrationRouter, createPublicRouter } from './routes/integrations.js'
 import { createAvailabilityHandler } from './controllers/availabilityController.js'
 import { createLoginCredentials } from './services/loginCredentials.js'
+import { createAuthRateLimiters } from './middleware/authRateLimit.js'
 
 const projectDirectory = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -56,6 +57,7 @@ export function createApp({
   const app = express()
   app.set('trust proxy', trustProxyHops)
   const loginCredentials = createLoginCredentials()
+  const authLimits = createAuthRateLimiters(authRedis)
   app.use((request, response, next) => {
     const incoming = request.get('X-Correlation-ID')
     request.correlationId = typeof incoming === 'string' && /^[a-zA-Z0-9._:-]{1,128}$/.test(incoming) ? incoming : randomUUID()
@@ -157,7 +159,7 @@ export function createApp({
     }
   }
   app.get('/api/v1/features', (_request, response) => response.json({ bulkJobs: Boolean(bulkJobs), outboundWebhooks: Boolean(outboundWebhooks) }))
-  app.use('/api/v1/auth', createAuthRouter(authService, loginCredentials, authRedis))
+  app.use('/api/v1/auth', createAuthRouter(authService, loginCredentials, authLimits))
   app.use(
     '/api/v1/orders',
     createOrdersRouter({
@@ -176,7 +178,7 @@ export function createApp({
   app.use('/api/v1/webhooks', createWebhookRouter(shipmentService, webhookAuth, enqueueCarrierEvent ?? enqueueTrackingEvent))
   app.use(
     '/api/v1/sellers',
-    createSellersRouter(referenceService, adminAuth, { userService, authService }),
+    createSellersRouter(referenceService, adminAuth, { userService, authService, registrationLimit: authLimits.register }),
   )
   app.use('/api/v1/products', createProductsRouter(authenticate, referenceService))
   app.use('/api/v1/carriers', createCarriersRouter(referenceService, adminAuth, authenticate, jwtAdminAuth, baseRates))

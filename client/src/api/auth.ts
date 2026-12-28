@@ -13,21 +13,6 @@ type AuthSession =
   | { user: AuthUser; token: string }
   | { user: AuthUser; passwordChangeToken: string }
 
-export interface SellerRegistration {
-  name: string
-  email: string
-  password: string
-  address?: string
-}
-
-export function registerSeller(input: SellerRegistration): Promise<AuthSession> {
-  return request<AuthSession>('/api/v1/auth/register', {
-    method: 'POST',
-    skipAccessToken: true,
-    body: JSON.stringify(input),
-  })
-}
-
 async function passwordEncryptionKey(): Promise<CryptoKey> {
   const subtle = globalThis.crypto?.subtle
   if (!subtle) {
