@@ -54,7 +54,6 @@ export function toOrderResponse(order, { includeShipmentDetails = true } = {}) {
       ...(includeShipmentDetails ? {
         senderAddress: order.senderAddress,
         receiverAddress: order.receiverAddress,
-        customs: order.customs,
         dimensions: order.dimensions,
       } : {}),
       productId: order.productId,
@@ -148,7 +147,6 @@ export function toResponse(shipment) {
     trackingNumber: shipment.trackingNumber,
     labelReference: shipment.labelReference,
     manifestReference: shipment.manifestReference ?? null,
-    ...(shipment.customsDocuments?.length ? { customsDocuments: shipment.customsDocuments.map(({ type, title }) => ({ type, title })) } : {}),
     manifestCreatedAt: shipment.manifestCreatedAt
       ? new Date(shipment.manifestCreatedAt).toISOString()
       : null,

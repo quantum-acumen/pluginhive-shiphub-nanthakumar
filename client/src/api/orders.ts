@@ -1,10 +1,8 @@
 import type {
   CreateOrderInput,
-  CustomsDocumentType,
-  ShipmentType,
   CarrierRate,
   OrderListRow,
-  OrderStatus, OrderSource,
+  OrderStatus, OrderFilters,
   PackageDimensions,
   ShippingShipment,
   ShippingOrder,
@@ -20,7 +18,7 @@ const ORDER_FIELDS = `
     rateId carrierCode carrierName serviceName price currency
     estimatedDeliveryDays selectedAt
     dimensions { lengthCm widthCm heightCm }
-    pricingBreakdown { configurationId revision zone pricingType baseRate chargeableWeightKg volumetricWeightKg total surcharge customsProcessingFee estimatedDutiesAndTaxes }
+    pricingBreakdown { configurationId revision zone pricingType baseRate chargeableWeightKg volumetricWeightKg total surcharge }
   }
 `
 
@@ -30,7 +28,6 @@ const ORDER_DETAILS = `
   senderAddress { name street city region postalCode countryCode }
   receiverAddress { name street city region postalCode countryCode }
   dimensions { lengthCm widthCm heightCm }
-  customs { description hsCode countryOfOrigin declaredValue currency purpose incoterm senderTaxId receiverTaxId customsReference }
 `
 
 export interface SellerProduct { id: string; name: string; category: string }
@@ -55,25 +52,23 @@ export interface OrderPage<T = ShippingOrder> {
   }
 }
 
-export async function searchOrders(text: string, page: number, pageSize: number, status?: OrderStatus, shipmentType?: ShipmentType, source?: OrderSource): Promise<OrderPage<OrderListRow>> {
+export async function searchOrders(text: string, page: number, pageSize: number, filters: OrderFilters, revision = 0): Promise<OrderPage<OrderListRow>> {
   // Order Filter Step 02 -> Send the selected order status and any search term in the REST request.
   const query = new URLSearchParams({ page: String(page), limit: String(pageSize) })
-  if (status) query.set('status', status)
-  if (shipmentType) query.set('shipmentType', shipmentType)
   if (text) query.set('q', text)
-  if (source) query.set('source', source)
+  for (const [key, value] of Object.entries(filters)) if (value) query.set(key, value)
   const { data, pagination } = await read<{
     data: OrderListRow[]
     pagination: Omit<OrderPage['pagination'], 'pageSize'> & { limit: number }
-  }>(`/api/v1/search/orders?${query}`)
+  }>(`/api/v1/search/orders?${query}`, revision)
   const { limit, ...counts } = pagination
   return { data, pagination: { ...counts, pageSize: limit } }
 }
 
-export async function getDashboardOrders(page: number, pageSize: number): Promise<OrderPage<OrderListRow>> {
+export async function getDashboardOrders(page: number, pageSize: number, revision = 0): Promise<OrderPage<OrderListRow>> {
   const query = new URLSearchParams({ page: String(page), pageSize: String(pageSize) })
   const result = await read<OrderPage<Omit<OrderListRow, 'status'> & { orderStatus: OrderStatus }>>(
-    `/api/v1/dashboard/orders?${query}`,
+    `/api/v1/dashboard/orders?${query}`, revision,
   )
   return { ...result, data: result.data.map(({ orderStatus, ...row }) => ({ ...row, status: orderStatus })) }
 }
@@ -208,9 +203,9 @@ export function selectCarrierRate(
   )
 }
 
-export function getShipment(orderId: string): Promise<ShippingShipment | null> {
+export function getShipment(orderId: string, revision = 0): Promise<ShippingShipment | null> {
   return read<ShippingShipment | null>(
-    `/api/v1/orders/${encodeURIComponent(orderId)}/shipment`,
+    `/api/v1/orders/${encodeURIComponent(orderId)}/shipment`, revision,
   )
 }
 
@@ -220,13 +215,6 @@ export function getShipmentDocument(
   type: 'label' | 'manifest',
 ): Promise<Record<string, unknown>> {
   return request<Record<string, unknown>>(
-    `/api/v1/orders/${encodeURIComponent(orderId)}/shipment/documents/${type}?format=preview`,
-  )
-}
-
-export function getCustomsDocument(orderId: string, type: CustomsDocumentType) {
-  // International Shipment Step 03 -> Read the generated document through GET /api/v1/orders/:id/shipment/documents/:type.
-  return request<{ fileName: string; html: string }>(
     `/api/v1/orders/${encodeURIComponent(orderId)}/shipment/documents/${type}?format=preview`,
   )
 }

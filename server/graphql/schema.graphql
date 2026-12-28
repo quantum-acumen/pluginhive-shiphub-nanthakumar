@@ -2,7 +2,6 @@ type Order {
   senderAddress: ShippingAddress
   receiverAddress: ShippingAddress
   dimensions: PackageDimensions
-  customs: CustomsDeclaration
   productId: ID
   productQuantity: Int
   shipmentType: String
@@ -52,8 +51,6 @@ type RatePricingBreakdown {
   zone: String
   pricingType: String
   surcharge: Float
-  customsProcessingFee: Float
-  estimatedDutiesAndTaxes: Float
   baseRate: Float!
   chargeableWeightKg: Float
   volumetricWeightKg: Float
@@ -109,7 +106,6 @@ input CreateOrderInput {
   senderAddress: ShippingAddressInput
   receiverAddress: ShippingAddressInput
   dimensions: PackageDimensionsInput
-  customs: CustomsDeclarationInput
   productId: ID
   productQuantity: Int
   customerName: String!
@@ -162,18 +158,6 @@ type ShippingAddress {
   countryCode: String!
 }
 
-type CustomsDeclaration {
-  description: String!
-  hsCode: String!
-  countryOfOrigin: String!
-  declaredValue: Float!
-  currency: String!
-  purpose: String!
-  incoterm: String
-  senderTaxId: String
-  receiverTaxId: String
-  customsReference: String
-}
 
 input ShippingAddressInput {
   name: String!
@@ -184,18 +168,6 @@ input ShippingAddressInput {
   countryCode: String!
 }
 
-input CustomsDeclarationInput {
-  description: String!
-  hsCode: String!
-  countryOfOrigin: String!
-  declaredValue: Float!
-  currency: String!
-  purpose: String!
-  incoterm: String
-  senderTaxId: String
-  receiverTaxId: String
-  customsReference: String
-}
 
 input PackageDimensionsInput {
   lengthCm: Float!

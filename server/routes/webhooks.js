@@ -11,6 +11,7 @@ export function createWebhookRouter(
   shipmentService,
   authenticate = createCarrierWebhookAuth(),
   enqueueCarrierEvent,
+  processCarrierEvent = (event, carrierCode) => shipmentService.processCarrierEvent(event, carrierCode),
 ) {
   const router = Router()
   const eventLimiter = createRateLimiter({ limit: 120, windowMs: 60 * 1000 })
@@ -74,7 +75,7 @@ export function createWebhookRouter(
         return
       }
       // Tracking Step 02B -> Without a queue, apply the carrier event synchronously and return its result.
-      const result = await shipmentService.processCarrierEvent(
+      const result = await processCarrierEvent(
         request.body,
         request.params.carrierCode,
       )

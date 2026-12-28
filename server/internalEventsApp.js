@@ -1,3 +1,4 @@
+import { createCarrierEventProcessor } from './services/carrierTracking.js'
 import { timingSafeEqual } from 'node:crypto'
 import express from 'express'
 import { errorHandler } from './middleware/errorHandler.js'
@@ -8,7 +9,7 @@ import { logger } from './logger.js'
 const eventPath = '/internal/events/shipment-status'
 const carrierEventPath = '/internal/events/carrier'
 
-export function createInternalEventsApp({ internalEventSecret, publishShipmentUpdate, processCarrierEvent }) {
+export function createInternalEventsApp({ internalEventSecret, publishShipmentUpdate, processCarrierEvent, projectShipmentUpdate }) {
   if (!internalEventSecret) throw new Error('INTERNAL_EVENT_SECRET is required.')
   if (typeof publishShipmentUpdate !== 'function') {
     throw new Error('A shipment update publisher is required.')
@@ -45,6 +46,9 @@ export function createInternalEventsApp({ internalEventSecret, publishShipmentUp
     return response.status(202).end()
   })
   if (typeof processCarrierEvent === 'function') {
+    const applyAndPublish = createCarrierEventProcessor({
+      applyCarrierEvent: processCarrierEvent, projectShipmentUpdate, publishShipmentUpdate,
+    })
     app.post(carrierEventPath, async (request, response) => {
       if (!authorized(request, response)) return
       const { carrierCode, event } = request.body ?? {}
@@ -55,24 +59,9 @@ export function createInternalEventsApp({ internalEventSecret, publishShipmentUp
       }
       try {
         // Tracking Step 05.1 -> Apply a validated event after checking the private callback secret.
-        const result = await processCarrierEvent(event, carrierCode)
+        const result = await applyAndPublish(event, carrierCode)
         const correlationId = request.get('X-Correlation-ID') ?? null
         const shipment = result.shipment
-        if (shipment && !result.historical) {
-          const orderStatus = shipment.status === 'Delivered'
-            ? 'Delivered'
-            : shipment.status === 'Cancelled'
-              ? 'Cancelled'
-              : 'In Transit'
-          await publishShipmentUpdate({
-            sellerId: shipment.sellerId,
-            orderId: shipment.orderId,
-            orderStatus,
-            shipmentStatus: shipment.status,
-            eventId: event.eventId,
-            occurredAt: event.occurredAt,
-          })
-        }
         if (shipment?.status === 'Delivered' && event.eventType === 'DELIVERED') {
           recordVerifiedDelivery(correlationId, { eventId: event.eventId }, (fields) => logger.info('Delivery applied', fields))
         }

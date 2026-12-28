@@ -1,3 +1,4 @@
+import IconButton from './common/IconButton'
 import ErrorMessage from './common/ErrorMessage'
 import { errorMessage } from '../utils/errorHandler'
 import { ReferencePagination } from './ReferencePagination'
@@ -413,9 +414,7 @@ function AdminSellersPanel({
                           </button>
                         </>
                       ) : (
-                        <button
-                          className="secondary-button"
-                          type="button"
+                        <IconButton icon="pencil" label={`Edit ${seller.name}`}
                           disabled={savingSeller}
                           onClick={() => {
                             setError(null)
@@ -431,18 +430,14 @@ function AdminSellersPanel({
                               address: seller.address ?? '',
                             })
                           }}
-                        >
-                          Edit
-                        </button>
+                        />
                       )}
-                      {seller.isActive !== null && (
-                        <button
-                          className="secondary-button"
-                          type="button"
-                          onClick={() => void toggleActive(seller)}
-                        >
-                          {seller.isActive ? 'Deactivate' : 'Reactivate'}
-                        </button>
+                      {seller.isActive ? (
+                        <IconButton icon="trash" label={`Deactivate ${seller.name}`}
+                          onClick={() => void toggleActive(seller)} />
+                      ) : seller.isActive === false && (
+                        <IconButton icon="reactivate" label={`Reactivate ${seller.name}`}
+                          onClick={() => void toggleActive(seller)} />
                       )}
                     </td>
                   </tr>

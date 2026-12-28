@@ -1,15 +1,13 @@
 import { useEffect, useRef, useState } from 'react'
-import type { CreateOrderInput, CustomsDeclaration, ShippingAddress } from '../types/order'
+import type { CreateOrderInput, ShippingAddress } from '../types/order'
 import { addSellerProduct, getSellerProducts } from '../api/orders'
 import type { SellerProduct } from '../api/orders'
 import { errorMessage } from '../utils/errorHandler'
 import ErrorMessage from './common/ErrorMessage'
-import { defaultPackageDimensions, draftShipmentType, shipmentTypeLabel } from '../utils/shipmentDraft'
+import { defaultPackageDimensions, countriesDiffer, domesticRouteMessage } from '../utils/shipmentDraft'
 
 const emptyAddress: ShippingAddress = { name: '', street: '', city: '', region: '', postalCode: '', countryCode: '' }
-const emptyCustoms: CustomsDeclaration = { description: '', hsCode: '', countryOfOrigin: '', declaredValue: 0, currency: '', purpose: '' }
 const dimensions = [['lengthCm', 'Length'], ['widthCm', 'Width'], ['heightCm', 'Height']] as const
-const incoterms = ['EXW', 'FCA', 'CPT', 'CIP', 'DAP', 'DPU', 'DDP', 'FAS', 'FOB', 'CFR', 'CIF']
 
 function AddressFields({ title, value, onChange, role }: {
   title: string
@@ -159,44 +157,10 @@ export function PackageDimensionFields({ form, onChange, requiredMark }: Shipmen
   </label>)
 }
 
-function CustomsFields({ form, onChange }: ShipmentFieldsProps) {
-  if (draftShipmentType(form) !== 'INTERNATIONAL') return null
-  const customs = form.customs ?? emptyCustoms
-  const updateCustoms = (changes: Partial<CustomsDeclaration>) => onChange({ customs: { ...customs, ...changes } })
-  return <fieldset className="rate-fieldset shipment-fieldset">
-      <legend>Customs declaration</legend>
-      <div className="form-grid">
-        <label>Product description <input required maxLength={250} value={customs.description}
-          onChange={(event) => updateCustoms({ description: event.target.value })} /></label>
-        <label>HS code <input required inputMode="numeric" pattern="[0-9]{6,10}" maxLength={10} value={customs.hsCode}
-          onChange={(event) => updateCustoms({ hsCode: event.target.value })} /></label>
-        <label>Country of origin (two-letter code) <input required pattern="[A-Za-z]{2}" maxLength={2} value={customs.countryOfOrigin}
-          onChange={(event) => updateCustoms({ countryOfOrigin: event.target.value.toUpperCase() })} /></label>
-        <label>Total declared product value <input required type="number" min={0.001} step="any" value={customs.declaredValue || ''}
-          onChange={(event) => updateCustoms({ declaredValue: Number(event.target.value) })} /></label>
-        <label>Declared value currency <input required pattern="[A-Za-z]{3}" maxLength={3} value={customs.currency}
-          onChange={(event) => updateCustoms({ currency: event.target.value.toUpperCase() })} /></label>
-        <label>Shipment purpose <select required value={customs.purpose} onChange={(event) => updateCustoms({ purpose: event.target.value })}>
-          <option value="">Select purpose</option>
-          {['Sale', 'Gift', 'Sample', 'Return', 'Personal'].map((purpose) => <option key={purpose} value={purpose.toUpperCase()}>{purpose}</option>)}
-        </select></label>
-        <label>Incoterm (where required) <select value={customs.incoterm ?? ''} onChange={(event) => updateCustoms({ incoterm: event.target.value })}>
-          <option value="">Select Incoterm</option>
-          {incoterms.map((term) => <option key={term}>{term}</option>)}
-        </select></label>
-        {([['senderTaxId', 'Sender tax ID'], ['receiverTaxId', 'Receiver tax ID'], ['customsReference', 'Customs identification or reference']] as const)
-          .map(([key, label]) => <label key={key}>{label} (where required)
-            <input maxLength={80} value={customs[key] ?? ''} onChange={(event) => updateCustoms({ [key]: event.target.value })} />
-          </label>)}
-      </div>
-    </fieldset>
-}
-
 export default function ShipmentFields({ form, sellerId, onChange }: ShipmentFieldsProps & { sellerId?: string }) {
-  const type = draftShipmentType(form)
   return <>
     <ShippingAddressFields form={form} onChange={onChange} />
-    <p role="status">Shipment type · {type ? shipmentTypeLabel(type) : 'Enter both country codes'}</p>
+    <p role="status">{countriesDiffer(form) ? domesticRouteMessage : 'Domestic shipping'}</p>
     <ProductPicker key={sellerId ?? ''} sellerId={sellerId} value={form.productId}
       onChange={(productId) => onChange({ productId })} />
     <fieldset className="rate-fieldset shipment-fieldset">
@@ -206,6 +170,5 @@ export default function ShipmentFields({ form, sellerId, onChange }: ShipmentFie
         <PackageDimensionFields form={form} onChange={onChange} />
       </div>
     </fieldset>
-    <CustomsFields form={form} onChange={onChange} />
   </>
 }

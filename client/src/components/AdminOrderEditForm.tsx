@@ -1,5 +1,5 @@
 import ShipmentFields from './ShipmentFields'
-import { shipmentDraftInput } from '../utils/shipmentDraft'
+import { countriesDiffer, domesticRouteMessage, shipmentDraftInput } from '../utils/shipmentDraft'
 import ErrorMessage from './common/ErrorMessage'
 import { ApiError, errorMessage, fieldErrorsFor } from '../utils/errorHandler'
 import { memo, useState } from 'react'
@@ -33,7 +33,7 @@ function AdminOrderEditForm({
     ...(order.shipmentType ? {
       senderAddress: order.senderAddress, receiverAddress: order.receiverAddress,
       productId: order.productId, productQuantity: order.productQuantity,
-      dimensions: order.dimensions, customs: order.customs,
+      dimensions: order.dimensions,
     } : {}),
   })
   const [errors, setErrors] = useState<Partial<Record<keyof CreateOrderInput, string>>>({})
@@ -60,6 +60,10 @@ function AdminOrderEditForm({
     setErrors(nextErrors)
     if (Object.keys(nextErrors).length) return
 
+    if (countriesDiffer(form)) {
+      setError(domesticRouteMessage)
+      return
+    }
     setSaving(true)
     try {
       // Order Update Step 01 -> Submit the edited draft and hand the server's saved order back to the dashboard.
@@ -105,7 +109,7 @@ function AdminOrderEditForm({
   )
 
   return (
-    <form className="create-form" onSubmit={submit} onInvalid={() => setError('Check the required order, address and customs fields.')}>
+    <form className="create-form" onSubmit={submit} onInvalid={() => setError('Check the required order and address fields.')}>
       <h2>Edit order details</h2>
       <div className="form-grid">
         {field('customerName', 'Customer name', 'text', { maxLength: 120 })}

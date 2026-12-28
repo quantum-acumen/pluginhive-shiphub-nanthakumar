@@ -24,15 +24,13 @@ export interface PermittedCarrier {
 }
 
 export interface CarrierCapabilities {
-  shipmentTypes: ('DOMESTIC' | 'INTERNATIONAL')[]
+  shipmentTypes: 'DOMESTIC'[]
   originCountries: string[]
   destinationCountries: string[]
   services: string[]
   maximumWeightKg: number | null
   maximumDimensions: { lengthCm: number; widthCm: number; heightCm: number } | null
   restrictedProductCategories: string[]
-  restrictedHsPrefixes: string[]
-  destinationRules: Record<string, { requiredFields: string[]; documents: string[] }>
 }
 
 export interface Carrier {

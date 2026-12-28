@@ -54,6 +54,7 @@ export function createApp({
   userAdminApiKey = process.env.USER_ADMIN_API_KEY,
   carrierWebhookSecret,
   enqueueCarrierEvent,
+  processCarrierEvent,
   enqueueTrackingEvent,
   readinessChecks = {},
 }) {
@@ -190,7 +191,7 @@ export function createApp({
       bulkJobs,
     }),
   )
-  app.use('/api/v1/webhooks', createWebhookRouter(shipmentService, webhookAuth, enqueueCarrierEvent ?? enqueueTrackingEvent))
+  app.use('/api/v1/webhooks', createWebhookRouter(shipmentService, webhookAuth, enqueueCarrierEvent ?? enqueueTrackingEvent, processCarrierEvent))
   app.use(
     '/api/v1/sellers',
     createSellersRouter(referenceService, adminAuth, { userService, authService, registrationLimit: authLimits.register }),

@@ -185,7 +185,7 @@ export function createBulkJobs({ bucket, region, orderService, shipmentService, 
               else {
                 await requireActiveSeller(job.sellerId)
                 const { order: input, metadata } = job.external ? externalOrder(entry.input) : { order: entry.input, metadata: { source: 'import' } }
-                const order = validateOrderInput(input, { allowMissingCustoms: true })
+                const order = validateOrderInput(input)
                 Object.assign(order, await sellerProductSnapshot(order.productId, job.sellerId))
                 if (order.dimensions) await rateService.requireAvailability(order, job.sellerId)
                 if (job.mode === 'execute') {

@@ -5,7 +5,7 @@ import { createOrder as createOrderRequest } from '../api/orders'
 import { request } from '../api/request'
 import type { CreateOrderInput, ShippingOrder } from '../types/order'
 import { ApiError, errorMessage, fieldErrorsFor } from '../utils/errorHandler'
-import { defaultPackageDimensions, draftShipmentType } from '../utils/shipmentDraft'
+import { countriesDiffer, defaultPackageDimensions, domesticRouteMessage } from '../utils/shipmentDraft'
 
 type OrderFieldErrors = Partial<Record<keyof CreateOrderInput, string>>
 
@@ -52,7 +52,6 @@ export function useCreateOrderForm(isAdmin: boolean, assignedSellerId: string, o
   const [createError, setCreateError] = useState<string | null>(null)
   const [formErrors, setFormErrors] = useState<OrderFieldErrors>({})
   const [form, setForm] = useState<CreateOrderInput>(emptyOrderForm)
-  const draftType = draftShipmentType(form)
   const [availability, setAvailability] = useState<{ tone: 'ok' | 'error'; text: string }>()
   const [checkingAvailability, setCheckingAvailability] = useState(false)
   const availabilityRequest = useRef(0)
@@ -86,7 +85,11 @@ export function useCreateOrderForm(isAdmin: boolean, assignedSellerId: string, o
   }
 
   async function checkDraftAvailability() {
-    if (!draftType || !form.senderAddress || !form.receiverAddress || !form.dimensions) {
+    if (countriesDiffer(form)) {
+      setAvailability({ tone: 'error', text: domesticRouteMessage })
+      return
+    }
+    if (!form.senderAddress?.countryCode || !form.receiverAddress?.countryCode || !form.dimensions) {
       setAvailability({ tone: 'error', text: 'Enter both addresses and package dimensions first.' })
       return
     }
@@ -104,8 +107,8 @@ export function useCreateOrderForm(isAdmin: boolean, assignedSellerId: string, o
           senderCountryCode: form.senderAddress.countryCode, receiverCountryCode: form.receiverAddress.countryCode,
           originPostalCode: form.senderAddress.postalCode || undefined, destinationPostalCode: form.receiverAddress.postalCode || undefined,
           ...(isAdmin ? { sellerId: assignedSellerId } : {}),
-          productId: form.productId, productQuantity: form.productQuantity, ...(draftType === 'INTERNATIONAL' ? { customs: form.customs } : {}),
-          dimensions: form.dimensions, weightKg: form.weightKg, packageCount: form.packageCount, shipmentType: draftType,
+          productId: form.productId,
+          dimensions: form.dimensions, weightKg: form.weightKg, packageCount: form.packageCount, shipmentType: 'DOMESTIC',
         }),
       })
       if (version !== availabilityRequest.current) return
@@ -113,7 +116,6 @@ export function useCreateOrderForm(isAdmin: boolean, assignedSellerId: string, o
         unsupported_origin: 'Unsupported origin.', unsupported_destination: 'Unsupported destination.',
         unsupported_shipment_type: 'Unsupported shipment type.', unsupported_weight: 'The package exceeds the maximum weight.',
         unsupported_dimensions: 'The package exceeds the maximum dimensions.', unavailable: 'A carrier is temporarily unavailable.',
-        customs_details_required: 'The carrier requires customs details.',
       }
       const explanations = [...new Set(unavailableCarriers.flatMap(({ reason }) => reasons[reason] ? [reasons[reason]] : []))]
       setAvailability(services.length
@@ -139,6 +141,10 @@ export function useCreateOrderForm(isAdmin: boolean, assignedSellerId: string, o
     }
     if (Object.keys(validationErrors).length > 0) return
 
+    if (countriesDiffer(form)) {
+      setCreateError(domesticRouteMessage)
+      return
+    }
     setCreateLoading(true)
 
     try {
@@ -176,5 +182,5 @@ export function useCreateOrderForm(isAdmin: boolean, assignedSellerId: string, o
   }
 
   return { createOpen, createLoading, createError, setCreateOpen, setCreateError, closeCreate, toggleCreate,
-    formErrors, form, draftType, availability, checkingAvailability, updateForm, checkDraftAvailability, submitOrder }
+    formErrors, form,  availability, checkingAvailability, updateForm, checkDraftAvailability, submitOrder }
 }

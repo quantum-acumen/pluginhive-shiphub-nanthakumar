@@ -610,3 +610,44 @@ td {
     padding: 20px;
   }
 }
+
+.icon-button {
+  display: inline-grid;
+  place-items: center;
+  inline-size: 36px;
+  block-size: 36px;
+  padding: 0;
+  flex: none;
+  background: Canvas;
+  color: CanvasText;
+  border-color: color-mix(in srgb, CanvasText 20%, Canvas);
+}
+
+.icon-button:hover:not(:disabled) { background: color-mix(in srgb, CanvasText 9%, Canvas); }
+.icon-button:focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
+.icon-button:disabled { opacity: 0.45; cursor: not-allowed; }
+
+.order-controls {
+  color-scheme: light;
+  --order-surface: #fff;
+  --order-text: #263650;
+  --order-muted: #52617a;
+  --order-border: #dce2eb;
+  --order-hover: #edf2f9;
+  --order-inset: #eef2f7;
+}
+
+.order-controls .secondary-button {
+  color: var(--order-text);
+  border-color: var(--order-border);
+  background: var(--order-surface);
+}
+
+.order-controls .secondary-button:hover:not(:disabled) {
+  background: var(--order-hover);
+}
+
+.order-controls :is(button, select, input):focus-visible {
+  outline: 2px solid Highlight;
+  outline-offset: 2px;
+}

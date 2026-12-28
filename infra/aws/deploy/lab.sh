@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Parse the full script before starting any deployment work.
+{
 set -Eeuo pipefail
 umask 077
 
@@ -743,3 +745,5 @@ case "$action" in
   destroy) destroy ;;
   *) echo "$usage" >&2; exit 2 ;;
 esac
+exit
+}

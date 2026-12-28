@@ -1,3 +1,4 @@
+import { createCarrierEventProcessor } from './services/carrierTracking.js'
 import { createServer } from 'node:http'
 import { S3Client } from '@aws-sdk/client-s3'
 import { SQSClient } from '@aws-sdk/client-sqs'
@@ -155,7 +156,8 @@ export async function startServer() {
     secret: config.jwtSecret,
   })
   const internalEventPublisher = async (payload) => {
-    if (!await realtime?.publish('shipment', payload)) emitShipmentStatus(io, payload)
+    emitShipmentStatus(io, payload)
+    await realtime?.publish('shipment', payload)
   }
   const trackingQueue = config.trackingQueueUrl
     ? createTrackingQueue({ queueUrl: config.trackingQueueUrl, region: config.awsRegion })
@@ -169,6 +171,11 @@ export async function startServer() {
     publishTrackingEvent: trackingQueue?.enqueueEvent,
     validateSelectedRate: rateService.validateForLabel,
     listPermittedCarriers: referenceService.listPermittedCarriers,
+  })
+  const processCarrierEvent = createCarrierEventProcessor({
+    applyCarrierEvent: shipmentService.processCarrierEvent,
+    projectShipmentUpdate,
+    publishShipmentUpdate: internalEventPublisher,
   })
   const workerRealtime = workerOnly ? connectRealtimeRedis(config.redisUrl) : undefined
   const bulkJobs = bulkEnabled ? createBulkJobs({
@@ -231,6 +238,7 @@ export async function startServer() {
     userAdminApiKey: config.userAdminApiKey,
     carrierWebhookSecret: config.carrierWebhookSecret,
     enqueueCarrierEvent: trackingQueue?.enqueue,
+    processCarrierEvent,
     readinessChecks: {
       mongodb: async () => {
         if (mongoose.connection.readyState !== 1) throw new Error('MongoDB is unavailable.')
@@ -253,11 +261,8 @@ export async function startServer() {
   const internalServer = createServer(createInternalEventsApp({
     internalEventSecret: config.internalEventSecret,
     publishShipmentUpdate: internalEventPublisher,
-    processCarrierEvent: async (event, carrierCode) => {
-      const result = await shipmentService.processCarrierEvent(event, carrierCode)
-      await projectShipmentUpdate(result.shipment.orderId)
-      return result
-    },
+    processCarrierEvent: shipmentService.processCarrierEvent,
+    projectShipmentUpdate,
   }))
   const listen = (target, host, port) => new Promise((resolve, reject) => {
     const onError = (error) => reject(error)

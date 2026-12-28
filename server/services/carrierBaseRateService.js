@@ -9,6 +9,7 @@ import { rateCurrencies } from './rateMoney.js'
 
 const dayOf = (date) => date.toISOString().slice(0, 10)
 const legacyFields = ['legacyVolumetricFactor', 'legacySameLocationMultiplier', 'legacySameInitialMultiplier', 'legacyOtherRouteMultiplier']
+const isDomestic = ({ shipmentType }) => shipmentType == null || shipmentType === 'DOMESTIC'
 const unavailable = () => notFound('Carrier rate configuration')
 const changed = () => new HttpError(409, 'CARRIER_RATE_CHANGED', 'This rate configuration changed. Reload and try again.')
 
@@ -42,7 +43,7 @@ export function createCarrierBaseRateService({ repository, referenceService, now
       throw new HttpError(400, 'INVALID_CARRIER_RATE_CONFIGURATION', 'Select a rate configuration status.')
     }
     const saved = await repository.withCarrier(carrier, async (catalog) => {
-      const configurations = await catalog.listRates()
+      const configurations = (await catalog.listRates()).filter(isDomestic)
       const previous = id ? configurations.find((rate) => rate.id === id) : null
       if (id && !previous) throw unavailable()
       if (previous && previous.revision !== input.revision) throw changed()
@@ -70,7 +71,7 @@ export function createCarrierBaseRateService({ repository, referenceService, now
         }
       }
       if (!statusOnly) {
-        for (const key of ['basePrice', 'pricePerKg', 'surcharge', 'customsProcessingFee', 'estimatedDutiesAndTaxes']) {
+        for (const key of ['basePrice', 'pricePerKg', 'surcharge']) {
           rate[key] = changes[key] ?? null
         }
       }
@@ -124,7 +125,7 @@ export function createCarrierBaseRateService({ repository, referenceService, now
     },
     async defaultCard(carrierId) {
       const carrier = await carrierFor(carrierId)
-      const rates = (await repository.getForCodes([carrier.code])).get(carrier.code)
+      const rates = (await repository.getForCodes([carrier.code])).get(carrier.code).filter(isDomestic)
       const rate = rates.find((item) => item.legacyVolumetricFactor != null) ?? rates[0]
       return { code: carrier.code, name: carrier.name, serviceName: rate?.serviceName ?? null,
         currency: rate?.currency ?? null, basePrice: rate?.basePrice ?? null, pricePerKg: rate?.pricePerKg ?? null,
@@ -133,7 +134,7 @@ export function createCarrierBaseRateService({ repository, referenceService, now
     },
     async list(carrierId) {
       const carrier = await carrierFor(carrierId)
-      const rates = (await repository.getForCodes([carrier.code])).get(carrier.code)
+      const rates = (await repository.getForCodes([carrier.code])).get(carrier.code).filter(isDomestic)
       return { data: rates.map(publicRate), currencies: rateCurrencies }
     },
     async save(carrierId, input, actor, id) {
@@ -217,8 +218,7 @@ export function createCarrierBaseRateService({ repository, referenceService, now
           carrierCode: carrier.code, carrierName: carrier.name, serviceName, price: result.price, currency: result.currency,
           estimatedDeliveryDays: configuration.deliveryDays,
           pricingBreakdown: { configurationId: id, revision, zone, pricingType, baseRate: result.baseRate ?? result.price,
-            surcharge: result.surcharge, customsProcessingFee: result.customsProcessingFee,
-            estimatedDutiesAndTaxes: result.estimatedDutiesAndTaxes,
+            surcharge: result.surcharge,
             chargeableWeightKg: result.chargeableWeightKg, volumetricWeightKg: result.volumetricWeightKg,
             total: result.price },
         })

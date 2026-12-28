@@ -2,7 +2,6 @@ import { recordLabelCreated } from '../../observability/metrics.js'
 import { asyncHandler } from './asyncHandler.js'
 import { randomUUID } from 'node:crypto'
 import { HttpError } from '../errors.js'
-import { documentTypes } from '../services/carrierCapabilities.js'
 import { toManifestDocument } from '../utils/commons.js'
 
 function correlationId(request) {
@@ -45,17 +44,8 @@ export function createShippingController(rateService, shipmentService, trackingC
     }),
     getDocumentUrl: asyncHandler(async (request, response) => {
       const { id, type } = request.params
-      if (documentTypes.includes(type)) {
-        // International Shipment Step 03 -> Serve the saved document through the authenticated shipment document endpoint.
-        const document = await shipmentService.getCustomsDocument(id, request.auth.sellerId, type)
-        response.set({ 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' })
-        if (request.query.format === 'preview') {
-          return response.json({ title: document.title, fileName: document.fileName, html: document.html })
-        }
-        return response.attachment(document.fileName).send(document.html)
-      }
       if (!['label', 'manifest'].includes(type)) {
-        throw new HttpError(400, 'INVALID_DOCUMENT_TYPE', 'Select a label, manifest, commercial invoice or customs declaration.')
+        throw new HttpError(400, 'INVALID_DOCUMENT_TYPE', 'Select a label or manifest.')
       }
       const shipment = await shipmentService.getShipment(id, request.auth.sellerId)
       // Label Print Step 03 -> Check order access before serving a local manifest preview or requesting a stored label.

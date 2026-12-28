@@ -3,7 +3,7 @@ import { toast } from 'react-toastify'
 import { assignOrder, deleteOrder, getDashboardOrders, getOrder, getOrders, searchOrders as fetchOrderSearch,
   updateOrderStatus as updateOrderStatusRequest } from '../api/orders'
 import { errorMessage } from '../utils/errorHandler'
-import type { OrderListRow, OrderSource, OrderStatus, ShipmentType, ShippingOrder } from '../types/order'
+import type { OrderFilters, OrderListRow, OrderStatus, ShippingOrder } from '../types/order'
 import { useDashboardLiveUpdates } from './useDashboardLiveUpdates'
 
 interface DashboardOrdersOptions {
@@ -11,7 +11,6 @@ interface DashboardOrdersOptions {
   pollingEnabled: boolean
   getAccessToken: () => string | null
   userId: string | undefined
-  assignedSellerId: string
   showOrders: () => void
 }
 
@@ -27,10 +26,9 @@ function keepKnownLabel(current: ShippingOrder | null, updated: ShippingOrder): 
 }
 
 export function useDashboardOrders({
-  isAdmin, pollingEnabled, getAccessToken, userId, assignedSellerId, showOrders,
+  isAdmin, pollingEnabled, getAccessToken, userId, showOrders,
 }: DashboardOrdersOptions) {
   const [orders, setOrders] = useState<OrderListRow[]>([])
-  const [replacement, setReplacement] = useState<{ orderId: string; sellerId: string; productId: string }>()
   const [page, setPage] = useState(1)
   const [pagination, setPagination] = useState({
     page: 1,
@@ -50,10 +48,8 @@ export function useDashboardOrders({
   const [editOrderOpen, setEditOrderOpen] = useState(false)
   const [searchText, setSearchText] = useState('')
   const [orderSearch, setOrderSearch] = useState('')
-  const [orderStatusFilter, setOrderStatusFilter] = useState<OrderStatus>()
-  const [shipmentTypeFilter, setShipmentTypeFilter] = useState<ShipmentType>()
-  const [orderSource, setOrderSource] = useState<OrderSource>()
-  const filtered = Boolean(orderSearch || orderStatusFilter || shipmentTypeFilter || orderSource)
+  const [filters, setFilters] = useState<OrderFilters>({})
+  const filtered = Boolean(orderSearch || Object.values(filters).some(Boolean))
   const pendingCreatedOrders = useRef(new Map<string, ShippingOrder>())
 
   const refreshOrders = useCallback(() => setOrdersReload((revision) => revision + 1), [])
@@ -84,8 +80,8 @@ export function useDashboardOrders({
     if (!orderReadsReady) return
     let active = true
     const resultRequest = filtered
-      ? fetchOrderSearch(orderSearch, page, 10, orderStatusFilter, shipmentTypeFilter, orderSource)
-      : isAdmin ? getOrders(page, 10, '', ordersReload) : getDashboardOrders(page, 10)
+      ? fetchOrderSearch(orderSearch, page, 10, filters, ordersReload)
+      : isAdmin ? getOrders(page, 10, '', ordersReload) : getDashboardOrders(page, 10, ordersReload)
     resultRequest
       .then((result) => {
         if (active) {
@@ -123,7 +119,7 @@ export function useDashboardOrders({
     return () => {
       active = false
     }
-  }, [orderSearch, orderStatusFilter, shipmentTypeFilter, orderSource, filtered, isAdmin, orderReadsReady, ordersReload, page])
+  }, [orderSearch, filters, filtered, isAdmin, orderReadsReady, ordersReload, page])
 
   useEffect(() => {
     if (!orderReadsReady || !selectedId) return
@@ -184,23 +180,12 @@ export function useDashboardOrders({
     setPage((current) => current + offset)
   }
 
-  function filterByStatus(status: OrderStatus | undefined) {
-    setOrderStatusFilter(status)
+  function applyFilters(next: OrderFilters) {
+    if (page === 1 && next.status === filters.status && next.shipmentStatus === filters.shipmentStatus && next.source === filters.source) return
+    setFilters(next)
     setPage(1)
     setError(null)
     setLoading(true)
-  }
-
-  function filterByShipmentType(type: ShipmentType | undefined) {
-    setShipmentTypeFilter(type)
-    setPage(1)
-    setError(null)
-    setLoading(true)
-  }
-
-  function filterBySource(source: OrderSource | undefined) {
-    setOrderSource(source)
-    setPage(1)
   }
 
   function addCreatedOrder(order: ShippingOrder) {
@@ -252,10 +237,7 @@ export function useDashboardOrders({
 
   const cancelOrderEdit = useCallback(() => setEditOrderOpen(false), [])
 
-  const replacementProductId = replacement && replacement.orderId === selectedOrder?.id &&
-    replacement.sellerId === assignedSellerId ? replacement.productId : undefined
-
-  const assignSelectedOrder = async () => {
+  const assignSelectedOrder = async (assignedSellerId: string, replacementProductId?: string) => {
     if (!selectedOrder || !assignedSellerId) return
     setAdminActionLoading(true)
     setDetailError(null)
@@ -311,13 +293,12 @@ export function useDashboardOrders({
     liveStatus, selectedId, refreshOrders, addCreatedOrder,
     list: {
       orders, pagination, page, filtered, loading, error, openOrder, retryOrders, changePage,
-      searchText, setSearchText, orderSearch, applySearch, orderStatusFilter, filterByStatus,
-      shipmentTypeFilter, filterByShipmentType, orderSource, filterBySource,
+      searchText, setSearchText, orderSearch, applySearch, filters, applyFilters,
     },
     detail: {
       selectedOrder, detailLoading, detailError, retryDetail, adminActionLoading, detailReload,
       canEditOrder, editOrderOpen, setEditOrderOpen, finishOrderEdit, cancelOrderEdit,
-      replacementProductId, setReplacement, assignSelectedOrder, removeSelectedOrder, changeOrderStatus,
+      assignSelectedOrder, removeSelectedOrder, changeOrderStatus,
       applyOrderUpdate, markLabelGenerated,
     },
   }

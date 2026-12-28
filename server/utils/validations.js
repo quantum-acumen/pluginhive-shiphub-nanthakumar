@@ -67,7 +67,7 @@ export function validateIdempotencyKey(key) {
 
 
 
-export function validateOrderInput(input, options) {
+export function validateOrderInput(input) {
   if (input === null || typeof input !== 'object' || Array.isArray(input)) {
     throw new HttpError(400, 'INVALID_REQUEST', 'Request body must be a JSON object.')
   }
@@ -123,7 +123,7 @@ export function validateOrderInput(input, options) {
     throw new HttpError(400, 'VALIDATION_ERROR', 'Order details are invalid.', errors)
   }
 
-  const shipment = validateShipmentDetails(input, options)
+  const shipment = validateShipmentDetails(input)
   if (shipment.shipmentType && (input.weightKg > 500 || input.packageCount > 1000)) {
     throw new HttpError(400, 'INVALID_PACKAGE', 'Enter a maximum total weight of 500 kg and no more than 1000 packages.')
   }

@@ -1,3 +1,4 @@
+import IconButton from './common/IconButton'
 import { useEffect, useState } from 'react'
 import { request } from '../api/request'
 import { errorMessage } from '../utils/errorHandler'
@@ -126,7 +127,8 @@ export default function IntegrationSettings({ onClose, webhookEnabled }: { onClo
           <button type="button" className="secondary-button" disabled={busy} onClick={() => void perform(async () => {
             setHistory(await request<Delivery[]>(`${root}/webhooks/${hook._id}/deliveries`))
           })}>Delivery history</button>
-          <button type="button" className="secondary-button" disabled={busy} onClick={() => setArmed({ id: hook._id, action: 'remove' })}>Remove</button>
+          <IconButton icon="trash" label={`Delete webhook ${hook.url}`} disabled={busy}
+            onClick={() => setArmed({ id: hook._id, action: 'remove' })} />
         </li>)}</ul>
         {history && <section aria-label="Webhook delivery history">
           <h3>Delivery history</h3>

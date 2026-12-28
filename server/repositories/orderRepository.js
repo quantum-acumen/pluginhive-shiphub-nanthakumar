@@ -62,7 +62,7 @@ function rateInputs(order) {
   const { origin, destination, packageCount, weightKg, productCategory } = order
   return { origin, destination, packageCount, weightKg, productCategory: productCategory ?? null,
     shipmentType: order.shipmentType ?? null, senderAddress: order.senderAddress ?? null, receiverAddress: order.receiverAddress ?? null,
-    customs: order.customs ?? null, dimensions: order.dimensions ?? null, productId: order.productId ?? null,
+    dimensions: order.dimensions ?? null, productId: order.productId ?? null,
     productQuantity: order.productQuantity ?? null }
 }
 

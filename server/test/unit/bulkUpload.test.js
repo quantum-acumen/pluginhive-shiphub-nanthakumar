@@ -1,3 +1,4 @@
+import { validateOrderInput } from '../../utils/validations.js'
 import { parseBulkUpload } from '../../services/bulkUpload.js'
 import { resolveWebhookUrl } from '../../services/webhookEndpoint.js'
 
@@ -16,6 +17,19 @@ test('accepts JSON arrays, keeps invalid rows for reports, and bounds inputs', (
   expect(() => parseBulkUpload('json', '{}')).toThrow('JSON array')
   expect(() => parseBulkUpload('json', '[' + ' '.repeat(262144) + ']')).toThrow('256 KiB')
   expect(() => parseBulkUpload('json', JSON.stringify(Array(251).fill({})))).toThrow('250')
+})
+
+test('rejects cross-border bulk rows and obsolete customs columns', () => {
+  const address = { name: 'Customer', street: '10 Main Street', city: 'Detroit', region: 'MI', postalCode: '48201', countryCode: 'US' }
+  const domestic = { customerName: address.name, origin: address.city, destination: address.city,
+    shipmentDate: '2026-12-20', estimatedDelivery: '2026-12-22', packageCount: 1, weightKg: 1,
+    senderAddress: address, receiverAddress: address, dimensions: { lengthCm: 10, widthCm: 10, heightCm: 10 },
+    productId: '65f1a2b3c4d5e6f7890a0001', productQuantity: 1 }
+  const crossBorder = { ...domestic, receiverAddress: { ...address, city: 'Windsor', region: 'ON', postalCode: 'N9A 1A1', countryCode: 'CA' } }
+  const [accepted, rejected] = parseBulkUpload('json', JSON.stringify([domestic, crossBorder]))
+  expect(validateOrderInput(accepted.input)).toMatchObject({ shipmentType: 'DOMESTIC' })
+  expect(() => validateOrderInput(rejected.input)).toThrow('ShipHub only supports shipments within the same country.')
+  expect(() => parseBulkUpload('csv', 'customerName,customs\nCustomer,{}')).toThrow('sample CSV')
 })
 
 test('prevents webhook targets from reaching internal hosts after DNS resolution', async () => {

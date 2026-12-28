@@ -862,7 +862,7 @@ sequenceDiagram
     Worker->>Queue: Acknowledge after durable processing
 ```
 
-An import accepts up to 250 rows and 256 KiB. CSV supports quoted fields and JSON-encoded `senderAddress`, `receiverAddress`, `dimensions`, and `customs` columns. JSON uploads are arrays of the normal order input. Structured imports reuse seller product checks and carrier availability. A seller sees their own jobs. An administrator can specify an active seller for an import or a label API request.
+An import accepts up to 250 rows and 256 KiB. CSV supports quoted fields and JSON-encoded `senderAddress`, `receiverAddress`, and `dimensions` columns. JSON uploads are arrays of the normal order input. Structured imports require matching sender and receiver country codes and reuse seller product checks and carrier availability. A seller sees their own jobs. An administrator can specify an active seller for an import or a label API request.
 
 The label worker consumes a separate queue. It uses the existing selected rates by default. The `cheapest` policy is an explicit instruction to select the lowest priced eligible rate for an order with no saved selection. Mixed-currency quotes require manual selection. Label creation rechecks quote eligibility and uses the existing reservation, carrier idempotency, shipment write, and tracking-document flow.
 

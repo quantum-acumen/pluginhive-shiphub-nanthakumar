@@ -43,13 +43,17 @@ export function useDashboardLiveUpdates({
     if (!token) return
     const socketBaseUrl = (import.meta.env.VITE_API_BASE_URL || window.location.origin).replace(/\/api\/v1\/?$/, '')
     const socket = io(socketBaseUrl, {
-      auth: { token },
+      auth: (callback) => callback({ token: getAccessToken() }),
       reconnection: true,
-      transports: ['websocket'],
+      transports: ['websocket', 'polling'],
+      tryAllTransports: true,
+      withCredentials: true,
+      autoConnect: false,
     })
     let needsCatchUp = false
     let shipmentRefreshTimer: number | undefined
     let shipmentBurstStartedAt: number | undefined
+    let reconnectTimer: number | undefined
     const changedOrderIds = new Set<string>()
     // Subscribe before taking the first snapshot when possible. HTTP can load without the socket.
     const fallback = window.setTimeout(() => {
@@ -75,7 +79,14 @@ export function useDashboardLiveUpdates({
       }
     })
     socket.on('bulk:progress', ({ jobId }: { jobId: string }) => window.dispatchEvent(new CustomEvent('shiphub:bulk-progress', { detail: jobId })))
-    socket.on('disconnect', handleOffline)
+    socket.on('disconnect', (reason) => {
+      handleOffline()
+      if (reason === 'io server disconnect') {
+        reconnectTimer = window.setTimeout(() => {
+          if (getAccessToken()) socket.connect()
+        }, 5000)
+      }
+    })
     socket.on('connect_error', handleOffline)
     // Tracking Step 06B.1 -> Refresh the dashboard or selected order when its shipment notification arrives.
     socket.on('shipment:status', (event: { orderId?: string }) => {
@@ -90,9 +101,11 @@ export function useDashboardLiveUpdates({
         shipmentBurstStartedAt = undefined
       }, Math.min(shipmentRefreshDebounceMs, Math.max(0, remaining)))
     })
+    socket.connect()
     return () => {
       window.clearTimeout(fallback)
       window.clearTimeout(shipmentRefreshTimer)
+      window.clearTimeout(reconnectTimer)
       socket.removeAllListeners()
       socket.disconnect()
     }

@@ -1,4 +1,4 @@
-import type { PackageDimensions, ShipmentType } from '../types/order'
+import type { PackageDimensions } from '../types/order'
 import { read, request } from './request'
 
 export interface CarrierRateCard {
@@ -27,12 +27,10 @@ export interface WeightSlab {
 export interface BaseRateConfigurationInput {
   serviceId: string
   serviceName: string
-  shipmentType?: ShipmentType
+  shipmentType?: 'DOMESTIC'
   originCountries?: string[]
   destinationCountries?: string[]
   surcharge?: number
-  customsProcessingFee?: number
-  estimatedDutiesAndTaxes?: number
   zone: string
   currency: string
   pricingType: 'linear' | 'slab'
@@ -70,7 +68,6 @@ function prepareBaseRate(input: BaseRateConfigurationInput) {
   return { ...input, origins: entries(input.origins), destinations: entries(input.destinations),
     productCategories: entries(input.productCategories),
     originCountries: entries(input.originCountries ?? []), destinationCountries: entries(input.destinationCountries ?? []),
-    ...(input.shipmentType !== 'INTERNATIONAL' ? { customsProcessingFee: undefined, estimatedDutiesAndTaxes: undefined } : {}),
   }
 }
 

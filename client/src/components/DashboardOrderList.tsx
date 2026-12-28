@@ -1,8 +1,7 @@
 import type { ComponentProps, ReactNode } from 'react'
 import type { useDashboardOrders } from '../hooks/useDashboardOrders'
 import type { useDashboardSellers } from '../hooks/useDashboardSellers'
-import { ORDER_STATUSES } from '../types/order'
-import type { OrderSource, ShipmentType } from '../types/order'
+import OrderFiltersPanel from './OrderFilters'
 import ErrorMessage from './common/ErrorMessage'
 import OrderTable from './OrderTable'
 
@@ -25,96 +24,47 @@ export default function DashboardOrderList({
   list, sellers, isAdmin, createOpen, createLoading, toggleCreate, setCreateOpen, onShowSellers,
   onImport, createForm, bulkToolbar, selection,
 }: DashboardOrderListProps) {
-  const { pagination, filtered, applySearch, searchText, setSearchText, orderStatusFilter, filterByStatus,
-    shipmentTypeFilter, filterByShipmentType, orderSource, filterBySource, loading, error, retryOrders,
+  const { pagination, filtered, applySearch, searchText, setSearchText, filters, applyFilters, loading, error, retryOrders,
     orders, orderSearch, openOrder, page, changePage } = list
   const { activeSellers, sellersLoading, sellerLoadError, refreshSellers } = sellers
   return (
     <section aria-labelledby="orders-heading">
-      <div className="page-heading">
-        <div>
-          <h1 id="orders-heading">Shipping orders</h1>
-        </div>
-        <div className="order-count">
-          <strong>{pagination.totalRecords}</strong>
-          <span>{filtered ? 'matching orders' : 'total orders'}</span>
-        </div>
-      </div>
-      <div className="orders-toolbar">
-        <form className="order-search" role="search" onSubmit={(event) => {
-          event.preventDefault()
-          applySearch(searchText)
-        }}>
-          {/* <label htmlFor="customer-search">Search by customer or product</label> */}
-          <div className="search-controls">
-            <input
-              id="customer-search"
-              type="search"
-              maxLength={120}
-              placeholder="Enter customer or product name"
-              value={searchText}
-              onChange={(event) => setSearchText(event.target.value)}
-            />
-            <button className="secondary-button" type="submit">
-              Search
-            </button>
-            {searchText && (
-              <button
-                className="secondary-button"
-                type="button"
-                onClick={() => setSearchText('')}
-              >
-                Clear
-              </button>
-            )}
+      <div className="order-controls order-list-controls">
+        <div className="order-list-heading">
+          <div>
+            <h1 id="orders-heading">Shipping orders</h1>
+            <p className="order-count">{pagination.totalRecords} {filtered ? 'matching orders' : 'total orders'}</p>
           </div>
-        </form>
-        <div className="order-status-filter">
-          {/* <label htmlFor="order-status-filter">Order status</label> */}
-          <select
-            id="order-status-filter"
-            value={orderStatusFilter ?? ''}
-            onChange={(event) => {
-              // Order Filter Step 01 -> Apply the selected status and return to the first page.
-              filterByStatus(ORDER_STATUSES.find((status) => status === event.target.value))
-            }}
-          >
-            <option value="">All statuses</option>
-            {ORDER_STATUSES.map((status) => <option key={status} value={status}>{status}</option>)}
-          </select>
+          <div className="order-list-actions">
+            <button className="secondary-button" type="button" onClick={onImport}>
+              <svg aria-hidden="true" width="14" height="14"><use href="/icons.svg#upload-icon" /></svg>
+              Import orders
+            </button>
+            <button className="create-button" type="button"
+              disabled={createLoading || (isAdmin && activeSellers.length === 0)} onClick={toggleCreate}>
+              {!createOpen && <span aria-hidden="true">+</span>}
+              {createOpen ? 'Cancel' : 'Create order'}
+            </button>
+          </div>
         </div>
-        <div className="order-status-filter">
-          <select aria-label="Shipment type" value={shipmentTypeFilter ?? ''} onChange={(event) => {
-            // Order Filter Step 01 -> Apply the shipment type to GET /api/v1/search/orders and reset pagination.
-            filterByShipmentType((event.target.value || undefined) as ShipmentType | undefined)
+        <OrderFiltersPanel filters={filters} onApply={applyFilters}>
+          <form className="order-search" role="search" onSubmit={(event) => {
+            event.preventDefault()
+            applySearch(searchText)
           }}>
-            <option value="">All Shipments</option>
-            <option value="DOMESTIC">Domestic</option>
-            <option value="INTERNATIONAL">International</option>
-          </select>
-        </div>
-        <div className="order-status-filter">
-          <select aria-label="Order source" value={orderSource ?? ''} onChange={(event) => {
-            filterBySource((event.target.value || undefined) as OrderSource | undefined)
-          }}>
-            <option value="">All sources</option><option value="manual">Manual</option>
-            <option value="import">File import</option><option value="external">External API</option>
-          </select>
-        </div>
-        <div className="create-order-container">
-          <button
-            className="create-button"
-            type="button"
-            disabled={
-              createLoading ||
-              (isAdmin && activeSellers.length === 0)
-            }
-            onClick={toggleCreate}
-          >
-            {createOpen ? 'Cancel' : 'Create order'}
-          </button>
-          <button className="secondary-button" type="button" onClick={onImport}>Import orders</button>
-        </div>
+            <input id="customer-search" type="search" maxLength={120}
+              aria-label="Search by customer or product"
+              placeholder="Search customer or product…"
+              value={searchText}
+              onChange={(event) => {
+                setSearchText(event.target.value)
+                if (!event.target.value) applySearch('')
+              }} />
+            <button type="submit" aria-label="Search" title="Search">
+              <svg aria-hidden="true" width="16" height="16"><use href="/icons.svg#search-icon" /></svg>
+            </button>
+          </form>
+        </OrderFiltersPanel>
       </div>
 
       {isAdmin && sellerLoadError && (
@@ -148,7 +98,7 @@ export default function DashboardOrderList({
         <div className="message">
           {orderSearch
             ? `No orders found for "${orderSearch}".`
-            : orderStatusFilter ? `No orders with status ${orderStatusFilter}.` : 'No shipping orders yet.'}
+            : filters.status ? `No orders with status ${filters.status}.` : 'No shipping orders yet.'}
           {!filtered &&
             isAdmin &&
             activeSellers.length > 0 && (

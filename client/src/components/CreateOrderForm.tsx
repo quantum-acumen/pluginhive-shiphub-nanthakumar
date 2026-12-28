@@ -1,6 +1,6 @@
 import type { Seller } from '../api/references'
 import type { useCreateOrderForm } from '../hooks/useCreateOrderForm'
-import { shipmentTypeLabel } from '../utils/shipmentDraft'
+import { countriesDiffer, domesticRouteMessage } from '../utils/shipmentDraft'
 import ErrorMessage from './common/ErrorMessage'
 import { PackageDimensionFields, ProductPicker, ProductQuantityField, ShippingAddressFields } from './ShipmentFields'
 
@@ -14,7 +14,7 @@ interface CreateOrderFormProps {
 }
 
 export default function CreateOrderForm({ isAdmin, activeSellers, assignedSellerId, onSellerChange, sellerId, draft }: CreateOrderFormProps) {
-  const { submitOrder, setCreateError, form, updateForm, formErrors, draftType, createError, availability,
+  const { submitOrder, setCreateError, form, updateForm, formErrors, createError, availability,
     closeCreate, createLoading, checkingAvailability, checkDraftAvailability } = draft
   return (
     <form className="order-create-form" onSubmit={submitOrder}
@@ -48,13 +48,7 @@ export default function CreateOrderForm({ isAdmin, activeSellers, assignedSeller
           <div className="order-shipment-type">
             <span id="create-shipment-type">Shipment type</span>
             <div className="order-shipment-options" role="status" aria-labelledby="create-shipment-type">
-              {(['DOMESTIC', 'INTERNATIONAL'] as const).map((type) => {
-                const active = draftType === type
-                return <span key={type} data-active={active} aria-hidden={!active}>
-                  {shipmentTypeLabel(type)}
-                </span>
-              })}
-              {!draftType && <span className="order-type-announcement">Enter both country codes to determine the shipment type.</span>}
+              <span>{countriesDiffer(form) ? domesticRouteMessage : 'Domestic'}</span>
             </div>
           </div>
         </div>

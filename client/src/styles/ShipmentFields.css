@@ -13,13 +13,3 @@
   margin-top: 10px;
   margin-right: 8px;
 }
-
-.form-grid .shipment-checkbox {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.shipment-checkbox input[type="checkbox"] {
-  width: auto;
-}

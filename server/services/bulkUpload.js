@@ -3,9 +3,9 @@ import { HttpError } from '../errors.js'
 export const maxBulkBytes = 256 * 1024
 export const maxBulkRows = 250
 
-const fields = new Set(('customerName productName productCategory productId productQuantity origin destination shipmentDate estimatedDelivery packageCount weightKg senderAddress receiverAddress dimensions customs').split(' '))
+const fields = new Set(('customerName productName productCategory productId productQuantity origin destination shipmentDate estimatedDelivery packageCount weightKg senderAddress receiverAddress dimensions').split(' '))
 const numbers = new Set(['packageCount', 'weightKg', 'productQuantity'])
-const objects = new Set(['senderAddress', 'receiverAddress', 'dimensions', 'customs'])
+const objects = new Set(['senderAddress', 'receiverAddress', 'dimensions'])
 const invalid = (message) => new HttpError(400, 'INVALID_BULK_UPLOAD', message)
 
 function csvRecords(text) {
@@ -76,7 +76,7 @@ export function parseBulkUpload(format, content) {
           return value ? [[field, numbers.has(field) ? Number(value) : objects.has(field) ? JSON.parse(value) : value]] : []
         })) }
       } catch {
-        return { error: 'Address, dimensions and customs columns must contain JSON objects.' }
+        return { error: 'Address and dimensions columns must contain JSON objects.' }
       }
     })
   }

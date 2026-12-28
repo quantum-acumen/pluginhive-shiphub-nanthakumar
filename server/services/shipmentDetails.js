@@ -1,18 +1,14 @@
 import countryCodes from '../constants/countries.json' with { type: 'json' }
 import { HttpError } from '../errors.js'
-import { isCurrencyAmount, rateCurrencies } from './rateMoney.js'
 
 const countries = new Set(countryCodes)
-export const shipmentTypes = ['DOMESTIC', 'INTERNATIONAL']
 export const dimensionFields = ['lengthCm', 'widthCm', 'heightCm']
-const purposes = ['SALE', 'GIFT', 'SAMPLE', 'RETURN', 'PERSONAL']
 const postalPatterns = new Map([
   ['US', /^\d{5}(?:-\d{4})?$/],
   ['CA', /^[A-Z]\d[A-Z] ?\d[A-Z]\d$/i],
   ['IN', /^[1-9]\d{5}$/],
   ['AU', /^\d{4}$/],
 ])
-const incoterms = ['EXW', 'FCA', 'CPT', 'CIP', 'DAP', 'DPU', 'DDP', 'FAS', 'FOB', 'CFR', 'CIF']
 const object = (value) => value && typeof value === 'object' && !Array.isArray(value)
 const clean = (value) => typeof value === 'string' ? value.trim() : ''
 const text = (value, max) => clean(value).length > 0 && clean(value).length <= max && ![...value].some((character) => character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127)
@@ -24,12 +20,22 @@ export function normalizeCountry(value, label) {
 }
 
 export function normalizeShipmentType(value) {
-  if (!shipmentTypes.includes(value)) throw new HttpError(400, 'INVALID_SHIPMENT_TYPE', 'Shipment type must be DOMESTIC or INTERNATIONAL.')
+  if (value !== 'DOMESTIC') throw domesticOnly()
   return value
 }
 
 export function determineShipmentType(senderCountryCode, receiverCountryCode) {
-  return senderCountryCode === receiverCountryCode ? 'DOMESTIC' : 'INTERNATIONAL'
+  if (senderCountryCode !== receiverCountryCode) throw domesticOnly()
+  return 'DOMESTIC'
+}
+
+function domesticOnly() {
+  return new HttpError(400, 'DOMESTIC_SHIPPING_ONLY', 'ShipHub only supports shipments within the same country.')
+}
+
+export function requireDomesticShipment({ shipmentType, senderCountryCode, receiverCountryCode }) {
+  if (shipmentType != null) normalizeShipmentType(shipmentType)
+  if (senderCountryCode && receiverCountryCode) determineShipmentType(senderCountryCode, receiverCountryCode)
 }
 
 export function validateDimensions(input) {
@@ -56,37 +62,9 @@ function address(input, label) {
   return { countryCode, ...Object.fromEntries(Object.keys(fields).map((key) => [key, clean(input[key])])) }
 }
 
-export function validateCustoms(input, productQuantity) {
-  // International Shipment Step 01 -> Validate and normalize the customs declaration before saving or quoting.
-  if (!object(input)) throw new HttpError(400, 'CUSTOMS_REQUIRED', 'International shipments require a customs declaration.')
-  const { description, hsCode, countryOfOrigin, declaredValue } = input
-  const currency = clean(input.currency).toUpperCase()
-  const purpose = clean(input.purpose).toUpperCase()
-  const incoterm = clean(input.incoterm).toUpperCase()
-  if (!text(description, 250) || !rateCurrencies.includes(currency) ||
-      !isCurrencyAmount(declaredValue, currency) || declaredValue <= 0 || !purposes.includes(purpose) ||
-      !Number.isSafeInteger(productQuantity) || productQuantity < 1) {
-    throw new HttpError(400, 'INVALID_CUSTOMS', 'Enter a product description, quantity, positive total declared value, valid currency and shipment purpose.')
-  }
-  if (!/^\d{6,10}$/.test(clean(hsCode))) {
-    throw new HttpError(400, 'INVALID_HS_CODE', 'Enter an HS code with 6 to 10 digits.')
-  }
-  if (incoterm && !incoterms.includes(incoterm)) {
-    throw new HttpError(400, 'INVALID_INCOTERM', 'Select a valid Incoterm.')
-  }
-  const identifiers = {}
-  for (const field of ['senderTaxId', 'receiverTaxId', 'customsReference']) {
-    if (input[field] == null || input[field] === '') continue
-    if (!text(input[field], 80)) throw new HttpError(400, 'INVALID_CUSTOMS_ID', 'Customs and tax identifiers must be at most 80 characters.')
-    identifiers[field] = clean(input[field])
-  }
-  return { description: clean(description), hsCode: clean(hsCode), countryOfOrigin: normalizeCountry(countryOfOrigin, 'Country of origin'),
-    declaredValue, currency, purpose, ...(incoterm ? { incoterm } : {}), ...identifiers }
-}
+export const structuredOrderFields = ['senderAddress', 'receiverAddress', 'productId', 'productQuantity', 'dimensions']
 
-export const structuredOrderFields = ['senderAddress', 'receiverAddress', 'productId', 'productQuantity', 'dimensions', 'customs']
-
-export function validateShipmentDetails(input, { allowMissingCustoms = false } = {}) {
+export function validateShipmentDetails(input) {
   if (!structuredOrderFields.some((field) => Object.hasOwn(input, field))) return {}
   // Order Creation Step 01 -> Validate sender and receiver addresses in validateShipmentDetails.
   const senderAddress = address(input.senderAddress, 'Sender')
@@ -102,11 +80,8 @@ export function validateShipmentDetails(input, { allowMissingCustoms = false } =
   if (!Number.isSafeInteger(productQuantity) || productQuantity < 1 || productQuantity > 2147483647) {
     throw new HttpError(400, 'INVALID_PRODUCT_QUANTITY', 'Enter a positive whole-number product quantity.')
   }
-  // New orders can be saved as drafts. Quoting and labelling still validate the declaration.
-  const needsDeclaration = shipmentType === 'INTERNATIONAL' && (!allowMissingCustoms || input.customs != null)
   return {
     senderAddress, receiverAddress, senderCountryCode, receiverCountryCode, shipmentType,
     productId: productId.toLowerCase(), productQuantity, dimensions: validateDimensions(input.dimensions),
-    customs: needsDeclaration ? validateCustoms(input.customs, productQuantity) : null,
   }
 }

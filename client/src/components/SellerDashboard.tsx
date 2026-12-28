@@ -34,7 +34,7 @@ export default function SellerDashboard() {
   const sellersState = useDashboardSellers(isAdmin)
   const { activeSellers, assignedSellerId, setAssignedSellerId, refreshSellers, setSellers } = sellersState
   const { liveStatus, selectedId, list, detail, refreshOrders, addCreatedOrder } = useDashboardOrders({
-    isAdmin, pollingEnabled: activeSection === 'orders', getAccessToken, userId: user?.id, assignedSellerId, showOrders,
+    isAdmin, pollingEnabled: activeSection === 'orders', getAccessToken, userId: user?.id, showOrders,
   })
   const draft = useCreateOrderForm(isAdmin, assignedSellerId, addCreatedOrder)
   const bulk = useBulkOrderActions(list.orders, isAdmin)

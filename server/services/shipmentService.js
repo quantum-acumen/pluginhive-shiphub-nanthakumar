@@ -4,7 +4,7 @@ import { shipmentRepository } from '../repositories/shipmentRepository.js'
 import { eventStatuses, manualEventTypes, transitions } from '../constants/constant.js'
 import { orderStatusForShipment, toManifestDocument, toResponse, validateOrderId } from '../utils/commons.js'
 import { carrierRejection, requireAvailableServices } from './carrierCapabilities.js'
-import { createCustomsDocuments } from './customsDocuments.js'
+import { requireDomesticShipment } from './shipmentDetails.js'
 import { logger } from '../logger.js'
 
 
@@ -75,14 +75,6 @@ export function createShipmentService({
       const owningSellerId = sellerId ?? order.sellerId
       return toResponse(await repository.findByOrder(order.id, owningSellerId))
     },
-    async getCustomsDocument(orderId, sellerId, type) {
-      validateOrderId(orderId)
-      const order = await orderService.getOrder(orderId, undefined, sellerId)
-      const shipment = await repository.findByOrder(order.id, sellerId ?? order.sellerId)
-      const document = shipment?.customsDocuments?.find((item) => item.type === type)
-      if (!document) throw new HttpError(404, 'DOCUMENT_NOT_FOUND', 'Shipment document was not found.')
-      return document
-    },
     async createLabel(orderId, sellerId, correlationId) {
       validateOrderId(orderId)
       // Label Generation Step 03 -> Load the seller-scoped order. A saved shipment can replay its document event.
@@ -95,6 +87,7 @@ export function createShipmentService({
         return { shipment: toResponse(existing), replayed: true }
       }
 
+      requireDomesticShipment(order)
       let savedLabel = generatedLabel
       if (!savedLabel) {
         if (order.status !== 'Pending' || !order.selectedRate) {
@@ -120,8 +113,6 @@ export function createShipmentService({
           const reason = carrierRejection(carrier, { ...order, dimensions: order.selectedRate.dimensions }, order.selectedRate.serviceName)
           if (reason) requireAvailableServices([{ reason }])
           await validateSelectedRate?.(order)
-          // International Shipment Step 02 -> Generate required documents before requesting a label in createLabel.
-          const customsDocuments = createCustomsDocuments(order, carrier)
           // Label Generation Step 05 -> Request the carrier label using the selected rate and stored shipping details.
           const label = await carrierClient.createLabel({
             orderNumber: order.orderNumber,
@@ -136,7 +127,6 @@ export function createShipmentService({
               shipmentType: order.shipmentType, senderAddress: order.senderAddress, receiverAddress: order.receiverAddress,
               senderCountryCode: order.senderCountryCode, receiverCountryCode: order.receiverCountryCode,
               productQuantity: order.productQuantity,
-              ...(order.customs ? { customs: order.customs, requiredDocuments: customsDocuments.map(({ type }) => type) } : {}),
             } : {}),
             configuredService: { carrierCode, carrierName: order.selectedRate.carrierName, serviceName: order.selectedRate.serviceName },
           })
@@ -162,7 +152,6 @@ export function createShipmentService({
               labelReference: label.labelReference,
               status: 'LabelCreated',
               events: [],
-              ...(customsDocuments.length ? { customsDocuments } : {}),
             },
           }, undefined, labelToken)
         } finally {
@@ -216,6 +205,7 @@ export function createShipmentService({
         await publishManifestEvent(shipment, correlationId)
         return { shipment: toResponse(shipment), replayed: true }
       }
+      requireDomesticShipment(order)
       if (shipment.status !== 'LabelCreated') {
         throw new HttpError(
           409,

@@ -30,6 +30,11 @@ async function mockShippingApi(page: Page, role: 'admin' | 'seller') {
 
     expect(request.headers().authorization).toBe(`Bearer ${token}`)
     if (method === 'GET' && path === '/api/v1/features') return json({ bulkJobs: true, outboundWebhooks: false })
+    if (method === 'GET' && path === '/api/v1/search/orders') {
+      const params = new URL(request.url()).searchParams
+      expect(Object.fromEntries(params)).toMatchObject({ status: 'Pending', source: 'manual', shipmentStatus: 'LabelCreated', page: '1' })
+      return json({ data: [], pagination: { page: 1, limit: 10, totalRecords: 0, totalPages: 0 } })
+    }
     if (method === 'GET' && path === '/api/v1/products') return json({ data: [product] })
     if (method === 'GET' && path === '/api/v1/dashboard/orders') {
       const data = createdOrder ? [{ ...createdOrder, orderStatus: createdOrder.status }] : []
@@ -86,6 +91,10 @@ async function fillAddress(group: Locator, name: string, city: string, postalCod
 
 for (const role of ['seller', 'admin'] as const) {
   test(`${role} can sign in, create an order, and generate a printable label`, async ({ page }) => {
+    if (role === 'seller') {
+      await page.setViewportSize({ width: 390, height: 844 })
+      await page.emulateMedia({ colorScheme: 'dark' })
+    }
     await mockShippingApi(page, role)
     await page.goto('/')
     await page.getByLabel('Email').fill(`${role}@example.test`)
@@ -104,7 +113,31 @@ for (const role of ['seller', 'admin'] as const) {
 
     const orderLink = page.getByRole('link', { name: order.orderNumber })
     await expect(orderLink).toBeVisible()
+    const filterToggle = page.getByRole('button', { name: 'Filters', exact: true })
+    const filterPanel = page.getByRole('form', { name: 'Order filters' })
+    await expect(page.getByRole('searchbox')).toHaveCSS('background-color', 'rgb(255, 255, 255)')
+    await expect(filterToggle).toHaveAttribute('aria-expanded', 'false')
+    await filterToggle.click()
+    await expect(filterPanel).toBeVisible()
+    await expect(filterToggle).toHaveAttribute('aria-expanded', 'true')
+    await page.getByRole('combobox', { name: 'Order status', exact: true }).selectOption('Pending')
+    await page.getByRole('combobox', { name: 'Shipment status', exact: true }).selectOption('LabelCreated')
+    await page.getByRole('combobox', { name: 'Order source', exact: true }).selectOption('manual')
+    await expect(orderLink).toBeVisible()
+    await page.getByRole('button', { name: 'Apply Filters' }).click()
+    await expect(page.getByRole('button', { name: 'Filters 3' })).toBeVisible()
+    await expect(orderLink).toHaveCount(0)
+    await page.getByRole('button', { name: 'Filters 3' }).click()
+    await page.getByRole('button', { name: 'Reset filters' }).click()
+    await expect(page.getByRole('button', { name: 'Filters', exact: true })).toBeVisible()
     await orderLink.click()
+    const management = page.getByRole('region', { name: 'Order management' })
+    await expect(management).toHaveCSS('background-color', 'rgb(255, 255, 255)')
+    await expect(management.getByText('Assigned seller')).toBeVisible()
+    await expect(management.getByText(seller.name)).toBeVisible()
+    await expect(management.getByRole('button', { name: 'Edit order' })).toHaveAttribute('title', 'Edit order')
+    if (role === 'admin') await expect(page.getByRole('button', { name: 'Delete order' })).toBeEnabled()
+    else await expect(page.getByRole('button', { name: 'Delete order' })).toHaveCount(0)
     await page.getByRole('button', { name: 'Compare rates' }).click()
     await page.getByRole('button', { name: 'Select', exact: true }).click()
 
@@ -118,5 +151,7 @@ for (const role of ['seller', 'admin'] as const) {
     await popup.getByRole('button', { name: 'Print label' }).click()
     await expect(popup.locator('body')).toHaveAttribute('data-printed', 'true')
     await expect(page.getByRole('button', { name: 'Open printable label' })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Edit order' })).toBeDisabled()
+    await expect(page.getByText('Order is locked', { exact: true })).toBeVisible()
   })
 }

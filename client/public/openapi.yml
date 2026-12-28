@@ -160,10 +160,9 @@ paths:
                 destinationPostalCode: { type: string }
                 packageCount: { type: integer }
                 weightKg: { type: number }
-                shipmentType: { enum: [DOMESTIC, INTERNATIONAL] }
+                shipmentType: { type: string, description: Shipment classification including historical orders }
                 productId: { type: string }
                 productQuantity: { type: integer, minimum: 1 }
-                customs: { type: object }
                 dimensions: { $ref: '#/components/schemas/Dimensions' }
             example:
               origin: Chennai
@@ -274,7 +273,6 @@ components:
         productId: { type: string }
         productQuantity: { type: integer, minimum: 1 }
         dimensions: { $ref: '#/components/schemas/Dimensions' }
-        customs: { type: object }
     Order:
       type: object
       properties:

@@ -1,3 +1,4 @@
+import { requireDomesticShipment } from './shipmentDetails.js'
 import { sellerProductSnapshot } from './productService.js'
 import mongoose from 'mongoose'
 import { randomUUID } from 'node:crypto'
@@ -196,15 +197,17 @@ export async function createOrder(
   metadata,
 ) {
   // Order Step 09 -> Validate and normalize the create fields, then validate the optional key.
-  const data = validateOrderInput(input, { allowMissingCustoms: true })
+  const data = validateOrderInput(input)
   // Order Creation Step 03 -> Snapshot the authorized catalog product before computing the idempotency fingerprint.
-  Object.assign(data, await sellerProductSnapshot(data.productId, sellerId))
+  const product = await sellerProductSnapshot(data.productId, sellerId)
   validateIdempotencyKey(idempotencyKey)
   if (!metadata && /^(bulk|integration)\./i.test(idempotencyKey ?? '')) {
     throw new HttpError(400, 'INVALID_IDEMPOTENCY_KEY', 'This idempotency key has a reserved prefix.')
   }
   // Order Step 10 -> Fingerprint the normalized draft and effective seller so changed intent is detectable on retry.
-  const hash = requestHash({ ...data, ...metadata, sellerId: sellerId ?? null })
+  // Preserve fingerprints created by earlier versions for structured domestic orders.
+  const fingerprint = data.shipmentType ? { ...data, customs: null } : data
+  const hash = requestHash({ ...fingerprint, ...product, ...metadata, sellerId: sellerId ?? null })
   if (idempotencyKey) {
     // Order Step 11 -> Look for a live order in the seller's key scope before inserting.
     const existing = await repository.findByIdempotencyKey(idempotencyKey, sellerId)
@@ -215,6 +218,7 @@ export async function createOrder(
     // Order Step 13 -> On a miss, insert the order, hash and key together. Omitting the key opts out of duplicate protection.
     const order = await repository.create({
       ...data,
+      ...product,
       ...metadata,
       ...(sellerId ? { sellerId } : {}),
       ...(idempotencyKey
@@ -256,6 +260,7 @@ export async function updateOrder(id, input, repository = orderRepository, selle
     )
   }
   // Order Update Step 04 -> Validate the replacement fields and conditionally update the same editable Pending order in MongoDB.
+  requireDomesticShipment(current)
   const changes = validateOrderInput(input)
   if (current.shipmentType && !changes.shipmentType) {
     throw new HttpError(400, 'SHIPMENT_DETAILS_REQUIRED', 'Keep the sender, receiver, product and package details when editing this order.')
