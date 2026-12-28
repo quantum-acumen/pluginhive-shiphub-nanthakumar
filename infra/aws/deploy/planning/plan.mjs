@@ -46,6 +46,7 @@ function settingsFor(settings, sha) {
   }
   const client = new URL(settings.CLIENT_ORIGIN)
   if (client.protocol !== 'https:' || ![client.origin, client.origin + '/'].includes(settings.CLIENT_ORIGIN)) fail('CLIENT_ORIGIN must be the public HTTPS origin.')
+  if (!['1', '2'].includes(settings.TRUST_PROXY_HOPS)) fail('Set TRUST_PROXY_HOPS to 1 for an ALB or 2 for CloudFront plus an ALB.')
   const queuePrefix = `https://sqs.${settings.AWS_REGION}.amazonaws.com/${settings.AWS_ACCOUNT_ID}/`
   if (settings.TRACKING_QUEUE_URL === settings.TRACKING_DLQ_URL ||
       [settings.TRACKING_QUEUE_URL, settings.TRACKING_DLQ_URL].some((url) => !url.startsWith(queuePrefix))) fail('Set distinct queue URLs in the deployment account and region.')
@@ -97,6 +98,7 @@ function checkTask(name, task, values) {
   assert.ok({ 256: [512, 1024, 2048], 512: [1024, 2048, 3072, 4096] }[task.cpu]?.includes(Number(task.memory)))
   const environment = Object.fromEntries(container.environment.map(({ name, value }) => [name, value]))
   assert.equal(environment.NODE_ENV, 'production')
+  if (name === 'api') assert.equal(environment.TRUST_PROXY_HOPS, values.TRUST_PROXY_HOPS)
   assert.deepEqual((container.portMappings ?? []).map(({ containerPort }) => containerPort), expected.ports)
   assert.deepEqual(expected.variables.map((field) => Number(environment[field])), expected.ports)
   if (expected.ports.length) {
@@ -149,13 +151,15 @@ if (mode === 'render') {
   const valid = { ...seed, AWS_ACCOUNT_ID: account, AWS_REGION: region, APP_REPOSITORY: 'test-app', CARRIER_REPOSITORY: 'test-carrier',
     MIGRATION_NETWORK_CONFIGURATION: JSON.stringify({ awsvpcConfiguration: { subnets: ['subnet-012345'], securityGroups: ['sg-012345'], assignPublicIp: 'DISABLED' } }),
     CLIENT_ORIGIN: 'https://shiphub.example.test', CARRIER_API_URL: 'http://carrier.example.test:4010',
+    TRUST_PROXY_HOPS: '2',
     TRACKING_SERVICE_INTERNAL_URL: 'http://tracking.example.test:4008', ORDER_SERVICE_INTERNAL_URL: 'http://api.example.test:4007',
     SHIPHUB_WEBHOOK_URL: 'http://api.example.test:4000/api/v1/webhooks/carriers', OPENSEARCH_URL: 'https://search.example.test',
     TRACKING_QUEUE_URL: `https://sqs.${region}.amazonaws.com/${account}/test-queue`, TRACKING_DLQ_URL: `https://sqs.${region}.amazonaws.com/${account}/test-dlq`,
   }
   const sha = 'a'.repeat(40)
   renderedTasks(valid, sha)
-  renderedTasks({ ...valid, OPENSEARCH_URL: '' }, sha)
+  renderedTasks({ ...valid, TRUST_PROXY_HOPS: '1', OPENSEARCH_URL: '' }, sha)
+  assert.throws(() => renderedTasks({ ...valid, TRUST_PROXY_HOPS: 'true' }, sha), /TRUST_PROXY_HOPS/)
   const optional = renderedTasks({ ...valid, BULK_UPLOAD_BUCKET: 'shiphub-test-bulk',
     BULK_ORDER_QUEUE_URL: `https://sqs.${region}.amazonaws.com/${account}/test-orders`,
     BULK_LABEL_QUEUE_URL: `https://sqs.${region}.amazonaws.com/${account}/test-labels`,

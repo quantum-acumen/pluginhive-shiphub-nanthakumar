@@ -57,6 +57,9 @@ function queueUrl(env, name) {
 }
 
 export function loadConfig(env = process.env, { worker = false, bulkWorker = false } = {}) {
+  if (env.TRUST_PROXY_HOPS !== undefined && !/^\d+$/.test(env.TRUST_PROXY_HOPS)) {
+    throw new Error('TRUST_PROXY_HOPS must be a non-negative integer.')
+  }
   const nodeEnv = env.NODE_ENV?.trim() || 'development'
   if (!environments.has(nodeEnv)) {
     throw new Error('NODE_ENV must be development, test, or production.')
@@ -119,6 +122,7 @@ export function loadConfig(env = process.env, { worker = false, bulkWorker = fal
     internalApiHost: env.INTERNAL_API_HOST?.trim() || (nodeEnv === 'production' ? '0.0.0.0' : '127.0.0.1'),
     internalApiPort: integer(env, 'INTERNAL_API_PORT', 4007, { maximum: 65535 }),
     clientOrigin,
+    trustProxyHops: integer(env, 'TRUST_PROXY_HOPS', 0, { minimum: 0 }),
     mongodbUri: databaseAddress(env, 'MONGODB_URI'),
     databaseUrl: databaseAddress(env, 'DATABASE_URL'),
     runStartupMigrations: !worker && runStartupMigrations(env),

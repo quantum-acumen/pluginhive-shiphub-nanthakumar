@@ -13,6 +13,7 @@ import { userRepository } from './repositories/userRepository.js'
 import { createReferenceService } from './services/referenceService.js'
 import { createUserService } from './services/userService.js'
 import { createAuthService } from './services/authService.js'
+import { connectAuthRedis } from './services/authRedis.js'
 import { createCarrierClient } from './services/carrierClient.js'
 import { createCarrierBaseRateService } from './services/carrierBaseRateService.js'
 import { createCarrierRateCatalogRepository } from './repositories/carrierRateCatalogRepository.js'
@@ -207,12 +208,15 @@ export async function startServer() {
     internalSecret: config.internalEventSecret,
   })
   const searchIndex = config.openSearchUrl ? createOrderSearchIndex({ url: config.openSearchUrl }) : null
+  const authRedis = connectAuthRedis(config.redisUrl)
   const app = createApp({
     orderService,
     searchIndex,
     referenceService,
     userService,
     authService,
+    authRedis,
+    trustProxyHops: config.trustProxyHops,
     baseRates,
     quoteCache,
     rateService,
@@ -267,6 +271,7 @@ export async function startServer() {
     }
     realtime?.close()
     quoteCache?.close()
+    if (authRedis?.isOpen) authRedis.destroy()
     await Promise.all([pool.end(), disconnectMongo()])
     await stopTracing()
     throw error
@@ -297,6 +302,7 @@ export async function startServer() {
     ])
     realtime?.close()
     quoteCache?.close()
+    if (authRedis?.isOpen) authRedis.destroy()
     await Promise.all([pool.end(), disconnectMongo()])
     await stopTracing()
   }

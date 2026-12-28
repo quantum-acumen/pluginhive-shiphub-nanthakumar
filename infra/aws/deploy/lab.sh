@@ -310,6 +310,7 @@ settings() {
       AWS_REGION:$region,AWS_ACCOUNT_ID:$account,APP_REPOSITORY:$f.AppRepository,CARRIER_REPOSITORY:$f.CarrierRepository,
       ECS_CLUSTER:$f.Cluster,API_SERVICE:($prefix + "-api"),TRACKING_SERVICE:($prefix + "-tracking"),
       CARRIER_SERVICE:($prefix + "-carrier"),MIGRATION_NETWORK_CONFIGURATION:$net,CLIENT_ORIGIN:$origin,ADMIN_EMAIL:$email,
+      TRUST_PROXY_HOPS:(if $f.DistributionId then "2" else "1" end),
       CARRIER_API_URL:("http://carrier." + $dns + ":4010"),TRACKING_SERVICE_INTERNAL_URL:("http://tracking." + $dns + ":4008"),
       ORDER_SERVICE_INTERNAL_URL:("http://api." + $dns + ":4007"),
       SHIPHUB_WEBHOOK_URL:("http://api." + $dns + ":4000/api/v1/webhooks/carriers"),

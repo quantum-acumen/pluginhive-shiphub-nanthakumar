@@ -32,10 +32,18 @@ test('loads environment-specific defaults without exposing credentials', () => {
     internalApiHost: '127.0.0.1',
     internalApiPort: 4007,
     clientOrigin: 'http://localhost:5173',
+    trustProxyHops: 0,
     carrierTimeoutMs: 3000,
     databaseConnectAttempts: 12,
   })
   expect(config.jwtSecret).toBe('j'.repeat(32))
+})
+
+test('accepts an exact proxy hop count and rejects a boolean setting', () => {
+  expect(loadConfig({ ...requiredEnvironment, TRUST_PROXY_HOPS: '1' }).trustProxyHops).toBe(1)
+  expect(loadConfig({ ...requiredEnvironment, TRUST_PROXY_HOPS: '2' }).trustProxyHops).toBe(2)
+  expect(() => loadConfig({ ...requiredEnvironment, TRUST_PROXY_HOPS: 'true' })).toThrow('TRUST_PROXY_HOPS')
+  expect(() => loadConfig({ ...requiredEnvironment, TRUST_PROXY_HOPS: '' })).toThrow('TRUST_PROXY_HOPS')
 })
 
 test('loads the private Tracking Service URL for signed document requests', () => {

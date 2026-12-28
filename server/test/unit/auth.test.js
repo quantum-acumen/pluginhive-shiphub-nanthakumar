@@ -216,25 +216,18 @@ test('admin-created sellers can only set a password until they sign in with the 
   await login(email, temporary).expect(401)
   await change(token, 'A third secure passphrase').expect(401)
 
-  // The login and password-change requests have exhausted the shared window.
-  const throttled = await login(email, replacement).expect('Retry-After', /^\d+$/).expect(429)
-  const retryAt = Date.now() + Number(throttled.headers['retry-after']) * 1000
-  const clock = jest.spyOn(Date, 'now').mockReturnValue(retryAt)
-  try {
-    const nextLogin = await login(email, replacement).expect(200)
-    expect(nextLogin.body.passwordChangeToken).toBeUndefined()
-    await currentUser(nextLogin.body.token).expect(200)
+  // Password changes and sign-in have independent attempt budgets.
+  const nextLogin = await login(email, replacement).expect(200)
+  expect(nextLogin.body.passwordChangeToken).toBeUndefined()
+  await currentUser(nextLogin.body.token).expect(200)
 
-    const nextTemporary = 'New temporary oak bench 17'
-    await userService.updateSellerAccount(sellerId, { password: nextTemporary })
-    await currentUser(nextLogin.body.token).expect(401)
-    const resetLogin = await login(email, nextTemporary).expect(200)
-    await change(resetLogin.body.passwordChangeToken, replacement).expect(204)
-    await currentUser(nextLogin.body.token).expect(401)
-    await currentUser(admin.body.token).expect(200)
-  } finally {
-    clock.mockRestore()
-  }
+  const nextTemporary = 'New temporary oak bench 17'
+  await userService.updateSellerAccount(sellerId, { password: nextTemporary })
+  await currentUser(nextLogin.body.token).expect(401)
+  const resetLogin = await login(email, nextTemporary).expect(200)
+  await change(resetLogin.body.passwordChangeToken, replacement).expect(204)
+  await currentUser(nextLogin.body.token).expect(401)
+  await currentUser(admin.body.token).expect(200)
 }, 15_000)
 
 test('registration rolls back the seller row when user creation fails', async () => {
@@ -309,6 +302,8 @@ test('HTTP login accepts encrypted credentials once and rejects invalid submissi
   const email = 'admin@example.com'
   const password = ' 密碼🚢'.repeat(25) + 'a\u0000 '
   await userService.ensureAdminAccount({ name: 'Admin', email, password })
+  const otherEmail = 'other-admin@example.test'
+  await userService.ensureAdminAccount({ name: 'Other admin', email: otherEmail, password })
 
   const api = request(createApp({ authService }))
   const loginPath = '/api/v1/auth/login'
@@ -319,13 +314,13 @@ test('HTTP login accepts encrypted credentials once and rejects invalid submissi
     format: 'der',
     type: 'spki',
   })
-  const encrypt = (value = password, sentAt = Date.now()) => {
+  const encrypt = (value = password, sentAt = Date.now(), address = email) => {
     const encryptedPassword = publicEncrypt({
       key,
       oaepHash: 'sha256',
-      oaepLabel: Buffer.from(JSON.stringify([sentAt, email])),
+      oaepLabel: Buffer.from(JSON.stringify([sentAt, address])),
     }, Buffer.from(value, 'utf16le')).toString('base64')
-    return { email, sentAt, encryptedPassword }
+    return { email: address, sentAt, encryptedPassword }
   }
 
   await api.post(`${loginPath}/challenge`).expect(404)
@@ -347,10 +342,46 @@ test('HTTP login accepts encrypted credentials once and rejects invalid submissi
   expect(success.body.user.password).toBeUndefined()
   await api.get('/api/v1/auth/me').set('Authorization', `Bearer ${success.body.token}`).expect(200)
 
-  const throttledLogin = await submit(encrypt()).expect('Retry-After', /^\d+$/).expect(429)
+  await submit(encrypt()).expect(200)
+  const throttledLogin = await submit(encrypt(password, Date.now(), '  ADMIN@example.com  '))
+    .expect('Retry-After', /^\d+$/).expect(429)
   expect(throttledLogin.body.error.code).toBe('RATE_LIMITED')
 
-  const changePath = '/api/v1/auth/password/change'
-  const throttledChange = await api.post(changePath).expect('Retry-After', /^\d+$/).expect(429)
-  expect(throttledChange.body.error.code).toBe('RATE_LIMITED')
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    await submit({ email }).expect(429)
+  }
+  await submit(encrypt(password, Date.now(), otherEmail)).expect(200)
+  await api.post('/api/v1/auth/password/change').expect(401)
+
+  const clock = jest.spyOn(Date, 'now').mockReturnValue(Date.now() + Number(throttledLogin.headers['retry-after']) * 1000)
+  try {
+    await submit(encrypt()).expect(200)
+  } finally {
+    clock.mockRestore()
+  }
+})
+
+test('registration and password changes each have their own attempt limits', async () => {
+  const authService = { registerSeller: async () => ({ user: { role: 'seller' } }) }
+  const api = request(createApp({ authService }))
+  const register = () => api.post('/api/v1/auth/register').send({ email: 'candidate@example.test' })
+  const change = () => api.post('/api/v1/auth/password/change').set('Authorization', 'Bearer fixture-token')
+  for (let attempt = 0; attempt < 5; attempt += 1) await register().expect(201)
+  await register().expect(429)
+  for (let attempt = 0; attempt < 10; attempt += 1) await change().expect(400)
+  await change().expect(429)
+  await api.post('/api/v1/auth/login').send({ email: 'candidate@example.test' }).expect(401)
+})
+
+test.each([
+  [0, '203.0.113.10', '127.0.0.1'],
+  [1, '192.0.2.1, 203.0.113.10', '203.0.113.10'],
+  [2, '192.0.2.1, 203.0.113.10, 198.51.100.10', '203.0.113.10'],
+])('uses the expected client IP with %i trusted proxy hops', (trustProxyHops, forwarded, expected) => {
+  const app = createApp({ authService: {}, trustProxyHops })
+  const req = Object.assign(Object.create(app.request), {
+    headers: { 'x-forwarded-for': forwarded },
+    socket: { remoteAddress: '127.0.0.1' },
+  })
+  expect(req.ip).toBe(expected)
 })

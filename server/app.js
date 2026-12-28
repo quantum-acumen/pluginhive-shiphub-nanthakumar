@@ -44,6 +44,8 @@ export function createApp({
   shipmentService,
   trackingClient,
   searchIndex,
+  authRedis,
+  trustProxyHops = 0,
   clientOrigin = 'http://localhost:5173',
   userAdminApiKey = process.env.USER_ADMIN_API_KEY,
   carrierWebhookSecret,
@@ -52,6 +54,7 @@ export function createApp({
   readinessChecks = {},
 }) {
   const app = express()
+  app.set('trust proxy', trustProxyHops)
   const loginCredentials = createLoginCredentials()
   app.use((request, response, next) => {
     const incoming = request.get('X-Correlation-ID')
@@ -154,7 +157,7 @@ export function createApp({
     }
   }
   app.get('/api/v1/features', (_request, response) => response.json({ bulkJobs: Boolean(bulkJobs), outboundWebhooks: Boolean(outboundWebhooks) }))
-  app.use('/api/v1/auth', createAuthRouter(authService, loginCredentials))
+  app.use('/api/v1/auth', createAuthRouter(authService, loginCredentials, authRedis))
   app.use(
     '/api/v1/orders',
     createOrdersRouter({

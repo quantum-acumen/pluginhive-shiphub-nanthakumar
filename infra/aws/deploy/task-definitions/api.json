@@ -39,6 +39,10 @@
           "value": "0.0.0.0"
         },
         {
+          "name": "TRUST_PROXY_HOPS",
+          "value": "${TRUST_PROXY_HOPS}"
+        },
+        {
           "name": "INTERNAL_API_PORT",
           "value": "4007"
         },

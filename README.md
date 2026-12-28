@@ -294,6 +294,10 @@ The web page includes the login public key, so submitting the form makes a singl
 
 For password setup, send the password-change token as the bearer token to `POST /api/v1/auth/password/change`. Use the same RSA-OAEP password encoding with labels `JSON.stringify([token, "new-password"])` and `JSON.stringify([token, "confirm-password"])` for the `encryptedPassword` and `encryptedConfirmation` fields respectively. HTTP 204 means the new password is saved and the temporary credentials have been invalidated.
 
+Set `TRUST_PROXY_HOPS` to the number of forwarding proxies on the API path. Use `0` for a direct local API, `1` for an ALB, and `2` for CloudFront plus an ALB. Use the same ingress path for all callers of the public API when trusting forwarded IPs. The lab sets this value from the foundation outputs.
+
+Login allows 10 attempts per normalized email and 100 per IP in 15 minutes. Registration and password changes have independent limits. Authentication counters use `REDIS_URL` when Redis is available and fall back to per-process counters during an outage.
+
 Rate and rate-selection requests take dimensions in centimeters, each greater than `0` and at most `300`:
 
 ```json
