@@ -3,8 +3,7 @@
 @import "./styles/DashboardOrderList.css";
 @import "./styles/DashboardOrderDetail.css";
 @import "./styles/FulfilmentPanel.css";
-/* The mobile detail grid overrides shipment padding. The rate dialog extends the shared rate card. */
-@import "./styles/DashboardOrderDetail.mobile.css";
+/* The rate dialog extends the shared rate card. */
 @import "./styles/RateConfigurationDialog.css";
 @import "./styles/ShipmentFields.css";
 @import "./styles/CreateOrderForm.css";

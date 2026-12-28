@@ -125,16 +125,31 @@ Use a dedicated MongoDB `SecureString` with TLS enabled and valid certificate ve
 3. Set `MONGO_PARAMETER_NAME` and `ADMIN_EMAIL`. CloudFront assigns the public hostname and supplies the viewer certificate in the default mode. For `HOSTING_MODE=alb`, also set `PUBLIC_HOSTNAME`, `ACM_CERTIFICATE_ARN`, and `HOSTED_ZONE_ID`. The lab generates credentials in Parameter Store. Record the UTC start of the billable window and time each phase. If a phase fails, capture the applicable CloudFormation or ECS event and run teardown the same day.
 
    ```bash
+   read -r -p 'ShipHub administrator email: ' ADMIN_EMAIL
+   read -r -p 'MongoDB SecureString path (e.g. /shiphub/lab/mongodb-uri): ' MONGO_PARAMETER_NAME
+   export ADMIN_EMAIL MONGO_PARAMETER_NAME
    # Choose a new state directory only for a fresh deployment.
    export SHIPHUB_DEPLOY_STATE="$(mktemp -d /tmp/shiphub-lab.XXXXXX)"
    export HOSTING_MODE=cloudfront IMAGE_SHA="$(git rev-parse HEAD)"
+   # For a tested working tree with local application changes, use this instead.
+   # IMAGE_SHA="$(bash infra/aws/deploy/lab.sh snapshot)" && export IMAGE_SHA
    bash infra/aws/deploy/lab.sh preflight
+   ```
+
+   Enter the existing SSM parameter name when prompted for the MongoDB path. Keep this shell open so the exports apply to each phase. After preflight prints `ShipHub deployment preflight passed.`, start the billable window and run foundation.
+
+   ```bash
    export START_TIME="$(date -u +%FT%TZ)"
    time bash infra/aws/deploy/lab.sh foundation
+   ```
+
+   After foundation succeeds, allow its printed MongoDB egress IP as a `/32` at the provider if the provider restricts source IPs. You can also find the address under the foundation stack's `NatAddress` output.
+
+   ```bash
    time bash infra/aws/deploy/lab.sh release
    ```
 
-   Preflight checks AWS and the checkout without provisioning. Foundation repeats these checks before creating resources and prints the address used for MongoDB egress. You can also find it under the foundation stack's `NatAddress` output. Allow that IP as a `/32` at the provider before running the release if the provider restricts source IPs. Release reruns the offline plan checks, registers the four definitions, waits for the one-off migration to stop, and requires exit code 0 before applying the services stack. A recorded successful migration is reused within the same foundation, MongoDB parameter binding and release SHA. Recreating the foundation requires a fresh migration even when the image SHA is unchanged. ECS circuit breaker and rollback are enabled on all three services.
+   Preflight checks AWS and the checkout without provisioning. Foundation repeats these checks before creating resources. Release reruns the offline plan checks, registers the four definitions, waits for the one-off migration to stop, and requires exit code 0 before applying the services stack. A recorded successful migration is reused within the same foundation, MongoDB parameter binding and release SHA. Recreating the foundation requires a fresh migration even when the image SHA is unchanged. ECS circuit breaker and rollback are enabled on all three services.
 
 4. Capture rollout, target health, public readiness and private readiness. The public check requires a 404 for the internal callback and document paths. The in-VPC probe records the worker’s PostgreSQL and SQS readiness, checks Carrier Mock liveness, and shows the negotiated TLS version for each PostgreSQL connection.
 

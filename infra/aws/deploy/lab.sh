@@ -117,16 +117,20 @@ bootstrap() {
 check_release_inputs() {
   local rc=0
   if [[ ! ${ADMIN_EMAIL:-} =~ ^[^[:space:]@]+@[^[:space:]@]+$ ]]; then
-    echo 'Set ADMIN_EMAIL to the ShipHub administrator email.' >&2
+    echo 'Export ADMIN_EMAIL with the email that should receive ShipHub admin access.' >&2
     rc=1
   fi
-  if [[ ${IMAGE_SHA:-} =~ ^[a-f0-9]{40}$ && -f "$state/sources/$IMAGE_SHA.tar" ]] &&
-    [[ $(sha256sum "$state/sources/$IMAGE_SHA.tar" | cut -c1-40) == "$IMAGE_SHA" ]]; then
-    return "$rc"
-  fi
-  if [[ ! ${IMAGE_SHA:-} =~ ^[a-f0-9]{40}$ || $(git rev-parse HEAD) != "$IMAGE_SHA" ]] ||
-    [[ -n $(git status --porcelain -- Dockerfile .dockerignore package.json package-lock.json client server tracking-service carrier-mock observability) ]]; then
-    echo 'Set IMAGE_SHA to the tested commit at HEAD and keep the application image inputs clean.' >&2
+  if [[ ${IMAGE_SHA:-} =~ ^[a-f0-9]{40}$ && -f "$state/sources/$IMAGE_SHA.tar" ]]; then
+    if [[ $(sha256sum "$state/sources/$IMAGE_SHA.tar" | cut -c1-40) != "$IMAGE_SHA" ]]; then
+      echo 'The source snapshot does not match IMAGE_SHA. Create a new snapshot before retrying.' >&2
+      rc=1
+    fi
+  elif [[ ! ${IMAGE_SHA:-} =~ ^[a-f0-9]{40}$ || $(git rev-parse HEAD) != "$IMAGE_SHA" ]]; then
+    echo 'From the tested checkout, run: export IMAGE_SHA="$(git rev-parse HEAD)"' >&2
+    rc=1
+  elif [[ -n $(git status --porcelain -- Dockerfile .dockerignore package.json package-lock.json client server tracking-service carrier-mock observability) ]]; then
+    echo 'Application image inputs have local changes. Commit and test them, or run this from the tested working tree:' >&2
+    echo '  export IMAGE_SHA="$(bash infra/aws/deploy/lab.sh snapshot)"' >&2
     rc=1
   fi
   return "$rc"
@@ -138,7 +142,6 @@ cloudfront_prefix_list() {
 }
 
 preflight() {
-  check
   local rc=0 setting stack
   local required=(MONGO_PARAMETER_NAME)
   case "$hosting_mode" in
@@ -149,7 +152,11 @@ preflight() {
   check_release_inputs || rc=1
   for setting in "${required[@]}"; do
     if [[ -z ${!setting:-} ]]; then
-      echo "Set $setting before provisioning." >&2
+      if [[ $setting == MONGO_PARAMETER_NAME ]]; then
+        echo 'Export MONGO_PARAMETER_NAME with the existing MongoDB SecureString path, for example /shiphub/lab/mongodb-uri.' >&2
+      else
+        echo "Export $setting before provisioning." >&2
+      fi
       rc=1
     fi
   done
@@ -158,6 +165,7 @@ preflight() {
     echo 'Use an absolute MongoDB SSM parameter name outside the lab namespace.' >&2
     return 1
   fi
+  check
   if [[ $hosting_mode == alb ]]; then
     [[ $PUBLIC_HOSTNAME =~ ^[A-Za-z0-9][A-Za-z0-9.-]+[A-Za-z0-9]$ ]] ||
       { echo 'Set PUBLIC_HOSTNAME to a public DNS hostname.' >&2; return 1; }
@@ -390,12 +398,12 @@ release_directory() {
 }
 
 release() {
-  check
   check_release_inputs
   if [[ ! -s "$state/foundation.json" || ! -s "$state/events.json" || ! -s "$state/runtime.json" || ! -s "$state/hostname" ]]; then
     echo 'Run the foundation phase successfully in this account and region before release.' >&2
     return 1
   fi
+  check
   if [[ -n ${SHIPHUB_TASK_MONGO_PARAMETER:-} ]]; then
     [[ $(aws ssm get-parameter --name "$SHIPHUB_TASK_MONGO_PARAMETER" --query Parameter.Type --output text) == SecureString ]] ||
       { echo 'The isolated MongoDB parameter must be a SecureString.' >&2; return 1; }
