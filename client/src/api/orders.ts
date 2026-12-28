@@ -87,7 +87,7 @@ export function getOrders(
   }>(
     `query Orders($page: Int!, $pageSize: Int!, $customerName: String) {
       orders(page: $page, pageSize: $pageSize, customerName: $customerName) {
-        data { ${ORDER_FIELDS} }
+        data { ${ORDER_FIELDS} shippingLabelGenerated }
         pagination { page pageSize totalRecords totalPages }
       }
     }`,

@@ -12,6 +12,7 @@ import { observeBulkJob, recordBulkRow } from '../../observability/metrics.js'
 import { orderRepository } from '../repositories/orderRepository.js'
 import { logger } from '../logger.js'
 import { parseBulkUpload, maxBulkRows } from './bulkUpload.js'
+import { validateDimensions } from './shipmentDetails.js'
 
 const completed = ['Completed', 'Completed with errors', 'Failed']
 const eligibilityErrors = new Set(['LABEL_REQUEST_CONFLICT', 'ORDER_CHANGED_DURING_LABEL'])
@@ -28,6 +29,7 @@ function summarize(job) {
     jobId: String(job._id), sellerId: job.sellerId, kind: job.kind, status: job.status, mode: job.mode,
     total: rows.length, processed: successful + failed, successful, failed, remaining: rows.length - successful - failed,
     rows, updatedAt: job.updatedAt, canConfirm: job.mode === 'validate' && completed.includes(job.status) && successful > 0,
+    dispatchDelayed: job.dispatchDelayed === true,
   }
 }
 
@@ -35,6 +37,9 @@ export function createBulkJobs({ bucket, region, orderService, shipmentService, 
   jobs = BulkJob, s3 = bucket ? new S3Client({ region, forcePathStyle: process.env.S3_FORCE_PATH_STYLE === 'true' }) : null,
 }) {
   async function sellerFor(auth, requested) {
+    if (auth.role !== 'admin' && auth.role !== 'seller') {
+      throw new HttpError(403, 'SELLER_REQUIRED', 'Choose an authorized seller for this job.')
+    }
     const sellerId = auth.role === 'admin' ? requested : auth.sellerId
     if (!sellerId || typeof sellerId !== 'string' || (auth.role !== 'admin' && requested !== undefined)) {
       throw new HttpError(403, 'SELLER_REQUIRED', 'Choose an authorized seller for this job.')
@@ -65,6 +70,7 @@ export function createBulkJobs({ bucket, region, orderService, shipmentService, 
     const identity = { sellerId, kind, key }
     let details
     let rows
+    let labelDimensions
     if (kind === 'import') {
       const { format, content, dryRun = true } = input
       if (typeof dryRun !== 'boolean') throw new HttpError(400, 'INVALID_DRY_RUN', 'dryRun must be true or false.')
@@ -72,17 +78,25 @@ export function createBulkJobs({ bucket, region, orderService, shipmentService, 
       rows = parseBulkUpload(format, content).map(() => ({ state: 'pending' }))
       details = { format, external, mode: dryRun ? 'validate' : 'execute', objectKey: `imports/${requestHash({ identity, content })}.${format}` }
     } else {
-      const { orderIds, policy = 'selected' } = input
+      const { orderIds, policy = 'selected', dimensionsByOrder } = input
       if (!['selected', 'cheapest'].includes(policy)) throw new HttpError(400, 'INVALID_LABEL_POLICY', 'Choose a supported rate policy.')
       if (!Array.isArray(orderIds) || !orderIds.length || orderIds.length > maxBulkRows ||
         orderIds.some((id) => typeof id !== 'string' || !mongoose.isObjectIdOrHexString(id))) {
         throw new HttpError(400, 'INVALID_ORDER_IDS', `Select 1 to ${maxBulkRows} valid orders.`)
       }
       const ids = [...new Set(orderIds.map((id) => id.toLowerCase()))].sort()
+      if (dimensionsByOrder !== undefined && (policy !== 'cheapest' || !dimensionsByOrder ||
+        typeof dimensionsByOrder !== 'object' || Array.isArray(dimensionsByOrder) ||
+        Object.keys(dimensionsByOrder).some((id) => !ids.includes(id)))) {
+        throw new HttpError(400, 'INVALID_LABEL_DIMENSIONS', 'Supply package dimensions only for orders in this cheapest-rate job.')
+      }
+      const dimensions = Object.fromEntries(ids.filter((id) => dimensionsByOrder && Object.hasOwn(dimensionsByOrder, id))
+        .map((id) => [id, validateDimensions(dimensionsByOrder[id])]))
       details = { mode: 'execute', orderIds: ids, policy }
-      rows = ids.map((orderId) => ({ orderId, state: 'pending' }))
+      if (Object.keys(dimensions).length) labelDimensions = dimensions
+      rows = ids.map((orderId) => ({ orderId, state: 'pending', dimensions: dimensions[orderId] }))
     }
-    const fingerprint = requestHash(details)
+    const fingerprint = requestHash(labelDimensions ? { ...details, dimensions: labelDimensions } : details)
     const replay = async () => {
       const existing = await jobs.findOne(identity).select('+fingerprint').lean()
       if (existing && existing.fingerprint !== fingerprint) {
@@ -115,13 +129,14 @@ export function createBulkJobs({ bucket, region, orderService, shipmentService, 
     if (!completed.includes(job.status)) return summarize(job)
     if (confirm && job.mode !== 'validate') return summarize(job)
     const rows = job.rows.map((row) => (
-      row.state === (confirm ? 'valid' : 'failed') ? { orderId: row.orderId, state: 'pending', attempts: 0 } : row
+      row.state === (confirm ? 'valid' : 'failed')
+        ? { orderId: row.orderId, dimensions: row.dimensions, state: 'pending', attempts: 0 } : row
     ))
     if (!rows.some(({ state }) => state === 'pending')) return summarize(job)
     const saved = await jobs.findOneAndUpdate({ _id: job._id, generation: job.generation, status: job.status }, {
       $set: { rows, status: 'Queued', mode: confirm ? 'execute' : job.mode, publishAfter: new Date() },
       $inc: { generation: 1 },
-      $unset: { leaseUntil: 1, leaseToken: 1 },
+      $unset: { leaseUntil: 1, leaseToken: 1, dispatchDelayed: 1 },
     }, { returnDocument: 'after' }).lean()
     return summarize(saved ?? await get(kind, id, auth))
   }
@@ -153,7 +168,7 @@ export function createBulkJobs({ bucket, region, orderService, shipmentService, 
       ]).catch((error) => { heartbeatError = error }).finally(() => { heartbeatTask = undefined })
     }, 20_000)
     try {
-      await update({ $set: { status: job.mode === 'validate' ? 'Validating' : 'Processing' } })
+      await update({ $set: { status: job.mode === 'validate' ? 'Validating' : 'Processing' }, $unset: { dispatchDelayed: 1 } })
       let source
       if (job.objectKey) {
         try {
@@ -198,11 +213,15 @@ export function createBulkJobs({ bucket, region, orderService, shipmentService, 
               if (job.policy === 'cheapest') {
                 const order = await orderService.getOrder(row.orderId, undefined, job.sellerId)
                 if (!order.selectedRate && !order.shippingLabelGenerated) {
-                  const { rates } = await rateService.getRates(row.orderId, order.dimensions, job.sellerId)
+                  const dimensions = order.dimensions ?? row.dimensions
+                  if (!dimensions) throw new HttpError(409, 'PACKAGE_DIMENSIONS_REQUIRED',
+                    'Enter package dimensions in a new bulk label job or select a rate on the order.')
+                  const { rates } = await rateService.getRates(row.orderId, dimensions, job.sellerId)
                   if (!rates.length || new Set(rates.map(({ currency }) => currency)).size !== 1) {
                     throw new HttpError(409, 'RATE_SELECTION_REQUIRED', 'Choose a rate manually for this order.')
                   }
-                  await rateService.selectRate(row.orderId, rates.reduce((cheapest, rate) => rate.price < cheapest.price ? rate : cheapest), job.sellerId)
+                  const { rateId } = rates.reduce((cheapest, rate) => rate.price < cheapest.price ? rate : cheapest)
+                  await rateService.selectRate(row.orderId, { rateId, dimensions }, job.sellerId)
                 }
               }
               await shipmentService.createLabel(row.orderId, job.sellerId, job.correlationId)

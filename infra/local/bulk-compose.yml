@@ -1,6 +1,7 @@
 services:
   localstack:
     image: localstack/localstack:3.8
+    restart: unless-stopped
     ports:
       - "127.0.0.1:4566:4566"
     environment:

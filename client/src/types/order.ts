@@ -118,7 +118,8 @@ export interface ShippingOrder extends StructuredShipment {
 }
 
 export type OrderListRow = Pick<ShippingOrder,
-  'id' | 'orderNumber' | 'customerName' | 'origin' | 'destination' | 'status' | 'shipmentDate' | 'estimatedDelivery' | 'shipmentType' | 'source'
+  'id' | 'orderNumber' | 'customerName' | 'origin' | 'destination' | 'status' | 'shipmentDate' | 'estimatedDelivery' | 'shipmentType'
+  | 'source' | 'shippingLabelGenerated'
 > & {
   productName?: string
   shipmentStatus?: ShipmentStatus | null

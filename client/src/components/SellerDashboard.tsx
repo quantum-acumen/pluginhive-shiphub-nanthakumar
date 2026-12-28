@@ -38,7 +38,7 @@ export default function SellerDashboard() {
     isAdmin, ordersActive: activeSection === 'orders', getAccessToken, userId: user?.id, showOrders,
   })
   const draft = useCreateOrderForm(isAdmin, assignedSellerId, addCreatedOrder)
-  const bulk = useBulkOrderActions(list.orders, isAdmin, (activeSection === 'orders' && !selectedId) || integrationsOpen)
+  const bulk = useBulkOrderActions(list.orders, (activeSection === 'orders' && !selectedId) || integrationsOpen)
 
   function onCreateSellerChange(id: string) {
     setAssignedSellerId(id)
@@ -132,7 +132,7 @@ export default function SellerDashboard() {
             }} onImport={() => bulk.setBulkOpen('import')}
             createForm={draft.createOpen && <CreateOrderForm isAdmin={isAdmin} activeSellers={activeSellers}
               assignedSellerId={assignedSellerId} sellerId={user?.sellerId} onSellerChange={onCreateSellerChange} draft={draft} />}
-            bulkToolbar={<BulkOrderToolbar actions={bulk} isAdmin={isAdmin} />} selection={bulk.selection} />
+            bulkToolbar={<BulkOrderToolbar actions={bulk} />} selection={bulk.selection} />
         )}
       </main>
       <BulkOrderDialogs actions={bulk} sellers={isAdmin ? activeSellers : undefined} onChanged={refreshOrders} />

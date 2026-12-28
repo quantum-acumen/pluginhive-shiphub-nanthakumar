@@ -1,17 +1,26 @@
 import { createHmac, randomBytes, randomUUID } from 'node:crypto'
 import mongoose from 'mongoose'
+import request from 'supertest'
+import { CreateQueueCommand, DeleteQueueCommand, SQSClient } from '@aws-sdk/client-sqs'
+import { createApp } from '../../app.js'
 import { connectMongo, disconnectMongo } from '../../db/mongo.js'
 import { BulkJob } from '../../models/BulkJob.js'
 import { Order } from '../../models/Order.js'
+import { Shipment } from '../../models/Shipment.js'
 import { setTimeout as delay } from 'node:timers/promises'
 import { WebhookSubscription, WebhookDelivery } from '../../models/OutboundWebhook.js'
 import { createOutboundWebhooks } from '../../services/outboundWebhooks.js'
 import { IntegrationKey } from '../../models/IntegrationKey.js'
 import { createBulkJobs } from '../../services/bulkJobs.js'
+import { createShipmentService } from '../../services/shipmentService.js'
+import { createRateService } from '../../services/rateService.js'
+import { createMockLabel } from '../../../carrier-mock/rates.js'
+import { carrierCodes, fixtureCatalog } from '../fixtures/carrierCatalog.js'
 import { createIntegrationKeys } from '../../services/integrationKeys.js'
 import * as orderService from '../../services/orderService.js'
 import { orderRepository } from '../../repositories/orderRepository.js'
 import { HttpError } from '../../errors.js'
+import { startBulkQueues } from '../../queue/bulkQueue.js'
 
 const integration = process.env.TEST_MONGODB_URI ? describe : describe.skip
 const seller = { role: 'seller', sellerId: randomUUID() }
@@ -27,7 +36,7 @@ integration('bulk jobs and integration keys with MongoDB', () => {
   afterAll(async () => {
     if (mongoose.connection.readyState === 1) {
       await Promise.all([Order.deleteMany({ $or: [{ sellerId: seller.sellerId }, { idempotencySellerId: seller.sellerId }] }),
-        BulkJob.deleteMany({ sellerId: seller.sellerId }),
+        BulkJob.deleteMany({ sellerId: seller.sellerId }), Shipment.deleteMany({ sellerId: seller.sellerId }),
         IntegrationKey.deleteMany({ sellerId: seller.sellerId }), WebhookSubscription.deleteMany({ sellerId: seller.sellerId }),
         WebhookDelivery.deleteMany({ sellerId: seller.sellerId })])
     }
@@ -85,6 +94,115 @@ integration('bulk jobs and integration keys with MongoDB', () => {
     expect(await jobs.get('labels', jobId, seller)).toMatchObject({ successful: 2, failed: 1 })
     expect([...calls.values()]).toEqual([1, 4, 1])
   })
+
+  test('scopes bulk label requests and retries a saved label without purchasing it again', async () => {
+    const createOrder = async () => (await orderService.createOrder(order, randomUUID(), undefined, seller.sellerId)).order
+    const [ready, missingRate] = await Promise.all([createOrder(), createOrder()])
+    const selectedRate = { rateId: 'rate-1', carrierCode: 'test', carrierName: 'Test Carrier', serviceName: 'Ground',
+      price: 12, currency: 'INR', estimatedDeliveryDays: 2, dimensions: { lengthCm: 20, widthCm: 15, heightCm: 10 } }
+    await orderService.selectOrderRate(ready.id, selectedRate, seller.sellerId)
+
+    let purchases = 0
+    let canPublish = false
+    const shipmentService = createShipmentService({
+      orderService,
+      listPermittedCarriers: async () => [{ code: selectedRate.carrierCode }],
+      carrierClient: { async createLabel() {
+        purchases++
+        return { ...selectedRate, trackingNumber: randomUUID(), labelReference: randomUUID() }
+      } },
+      publishTrackingEvent: async () => { if (!canPublish) throw new Error('Queue unavailable') },
+    })
+    const bulkJobs = tools({ shipmentService })
+    const otherSeller = { role: 'seller', sellerId: randomUUID() }
+    const app = createApp({ ...references, orderService, shipmentService, bulkJobs, authService: {
+      async authenticate(header) {
+        if (header === 'Bearer admin') return { role: 'admin' }
+        if (header === 'Bearer seller') return seller
+        if (header === 'Bearer other') return otherSeller
+        throw new HttpError(401, 'UNAUTHORIZED', 'Unauthorized')
+      },
+    } })
+    const api = request(app)
+    const path = '/api/v1/orders/labels/bulk'
+    const payload = { orderIds: [ready.id, missingRate.id] }
+    const submit = (role, body, key = randomUUID()) => api.post(path).set('Authorization', `Bearer ${role}`)
+      .set('Idempotency-Key', key).send(body)
+    await submit('admin', payload).expect(403)
+    await submit('seller', { ...payload, sellerId: otherSeller.sellerId }).expect(403)
+
+    const key = randomUUID()
+    const scopedPayload = { ...payload, sellerId: seller.sellerId }
+    const { body: { jobId } } = await submit('admin', scopedPayload, key).expect(202)
+    const jobPath = `${path}/${jobId}`
+    await api.get(jobPath).set('Authorization', 'Bearer other').expect(404)
+    await api.post(`${jobPath}/retry`).set('Authorization', 'Bearer other').expect(404)
+    await bulkJobs.process('labels', { jobId, generation: 1 }, async () => {})
+    const first = await submit('admin', scopedPayload, key).expect(202)
+    expect(first.body).toMatchObject({ jobId, status: 'Failed', successful: 0, failed: 2 })
+    expect(first.body.rows).toEqual(expect.arrayContaining([
+      expect.objectContaining({ orderId: ready.id, state: 'failed', code: 'TRACKING_QUEUE_UNAVAILABLE' }),
+      expect.objectContaining({ orderId: missingRate.id, state: 'invalid', code: 'RATE_SELECTION_REQUIRED' }),
+    ]))
+
+    canPublish = true
+    await api.post(`${jobPath}/retry`).set('Authorization', 'Bearer seller').expect(202)
+    await bulkJobs.process('labels', { jobId, generation: 2 }, async () => {})
+    const result = await api.get(jobPath).set('Authorization', 'Bearer seller').expect(200)
+    expect(result.body).toMatchObject({ status: 'Completed with errors', successful: 1, failed: 1 })
+    expect(purchases).toBe(1)
+    expect(await Shipment.countDocuments({ orderId: ready.id })).toBe(1)
+  })
+
+  const labelTransports = ['worker', ...(process.env.TEST_BULK_SQS_ENDPOINT ? ['SQS'] : [])]
+  test.each(labelTransports)('uses confirmed dimensions to quote and label a legacy order through the %s', async (transport) => {
+    const { order: legacy } = await orderService.createOrder(order, randomUUID(), undefined, seller.sellerId)
+    const dimensions = { lengthCm: 30, widthCm: 20, heightCm: 10 }
+    const listPermittedCarriers = async () => [{ code: carrierCodes[0], name: 'Test Carrier' }]
+    const carrierClient = {
+      checkCarrierAvailability: async () => {},
+      createLabel: async (input) => {
+        expect(input.dimensions).toEqual(dimensions)
+        return createMockLabel(input)
+      },
+    }
+    const rateService = createRateService({ orderService, listPermittedCarriers, carrierClient, baseRates: fixtureCatalog() })
+    const shipmentService = createShipmentService({ orderService, listPermittedCarriers, carrierClient,
+      validateSelectedRate: rateService.validateForLabel })
+    const jobs = tools({ rateService, shipmentService })
+    const key = randomUUID()
+    const payload = { orderIds: [legacy.id], policy: 'cheapest' }
+    const missing = await jobs.create('labels', seller, payload, randomUUID())
+    await jobs.process('labels', { jobId: missing.jobId, generation: 1 }, async () => {})
+    expect(await jobs.get('labels', missing.jobId, seller)).toMatchObject({
+      status: 'Failed', rows: [{ code: 'PACKAGE_DIMENSIONS_REQUIRED' }],
+    })
+
+    const job = await jobs.create('labels', seller, { ...payload, dimensionsByOrder: { [legacy.id]: dimensions } }, key)
+    await expect(jobs.create('labels', seller, {
+      ...payload, dimensionsByOrder: { [legacy.id]: { ...dimensions, heightCm: 11 } },
+    }, key)).rejects.toMatchObject({ code: 'IDEMPOTENCY_CONFLICT' })
+    if (transport === 'SQS') {
+      const options = { endpoint: process.env.TEST_BULK_SQS_ENDPOINT, region: 'us-east-1',
+        credentials: { accessKeyId: 'test', secretAccessKey: 'test' } }
+      const client = new SQSClient(options)
+      const { QueueUrl } = await client.send(new CreateQueueCommand({ QueueName: `shiphub-test-${randomUUID()}` }))
+      const queueUrl = new URL(new URL(QueueUrl).pathname, options.endpoint).href
+      const stop = startBulkQueues({ urls: { labels: queueUrl }, processJob: jobs.process, client: new SQSClient(options) })
+      try {
+        for (let attempt = 0; attempt < 50; attempt++) {
+          if ((await jobs.get('labels', job.jobId, seller)).status === 'Completed') break
+          await delay(100)
+        }
+      } finally {
+        await stop()
+        await client.send(new DeleteQueueCommand({ QueueUrl: queueUrl }))
+        client.destroy()
+      }
+    } else await jobs.process('labels', { jobId: job.jobId, generation: 1 }, async () => {})
+    expect(await jobs.get('labels', job.jobId, seller)).toMatchObject({ status: 'Completed', successful: 1 })
+    expect(await shipmentService.getShipment(legacy.id, seller.sellerId)).toMatchObject({ status: 'LabelCreated' })
+  }, 15_000)
 
   test('a resumed import does not duplicate a row whose order was reassigned', async () => {
     const jobs = tools()

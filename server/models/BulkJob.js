@@ -6,6 +6,9 @@ const rowSchema = new mongoose.Schema({
   orderId: String,
   code: String,
   message: String,
+  dimensions: { type: new mongoose.Schema({
+    lengthCm: Number, widthCm: Number, heightCm: Number,
+  }, { _id: false }) },
 }, { _id: false })
 
 const schema = new mongoose.Schema({
@@ -25,6 +28,7 @@ const schema = new mongoose.Schema({
   status: String,
   rows: [rowSchema],
   publishAfter: Date,
+  dispatchDelayed: Boolean,
   leaseUntil: Date,
   leaseToken: String,
 }, { timestamps: true })

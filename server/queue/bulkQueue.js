@@ -51,7 +51,7 @@ export function startBulkQueues({ urls, region, processJob, client = new SQSClie
           })))
         } catch (error) {
           await jobs.updateOne({ _id: job._id, generation: job.generation, publishAfter: job.publishAfter },
-            { $set: { publishAfter: new Date(Date.now() + 5000) } })
+            { $set: { publishAfter: new Date(Date.now() + 5000), dispatchDelayed: true } })
           throw error
         }
       }),

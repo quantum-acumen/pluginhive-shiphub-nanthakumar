@@ -33,7 +33,7 @@ interface FulfilmentPanelProps {
   onLabelGenerated: (orderId: string) => void
 }
 
-import { defaultPackageDimensions } from '../utils/shipmentDraft'
+import { defaultPackageDimensions, dimensionFields } from '../utils/shipmentDraft'
 
 type ManualShipmentStatus = 'PickedUp' | 'InTransit' | 'OutForDelivery' | 'Delivered'
 
@@ -47,11 +47,6 @@ const statusActions: Partial<Record<ShippingShipment['status'], [ManualShipmentS
   OutForDelivery: [['Delivered', 'Mark delivered']],
   Exception: [['InTransit', 'Resume transit']],
 }
-const dimensionFields = [
-  ['lengthCm', 'Length (cm)'],
-  ['widthCm', 'Width (cm)'],
-  ['heightCm', 'Height (cm)'],
-] as const
 const trackingTimeFormatter = new Intl.DateTimeFormat('en', {
   dateStyle: 'medium',
   timeStyle: 'short',
