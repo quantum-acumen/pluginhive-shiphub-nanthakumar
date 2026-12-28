@@ -1,3 +1,6 @@
+import { HttpError } from '../errors.js'
+import { logger } from '../logger.js'
+
 const index = 'orders'
 const orderSearchWindow = 1000
 
@@ -36,6 +39,30 @@ export function createOrderSearchIndex({ url, fetchImpl = fetch }) {
   }
 
   const getSettings = () => request('/_settings?flat_settings=true')
+
+  async function searchHits({ sellerId, text, customerName, after }) {
+    const filters = [{ term: { deleted: false } }]
+    if (sellerId) filters.push({ term: { sellerId } })
+    if (customerName) {
+      filters.push({ match: { customerName: { query: customerName, operator: 'and', fuzziness: 'AUTO' } } })
+    }
+    const result = await request('/_search?allow_partial_search_results=false', {
+      method: 'POST',
+      json: {
+        size: orderSearchWindow,
+        track_total_hits: false,
+        _source: false,
+        sort: text ? ['_score', { orderId: 'asc' }] : [{ orderId: 'asc' }],
+        ...(after ? { search_after: after } : {}),
+        query: { bool: {
+          ...(text ? { must: [{ multi_match: { query: text, fields: ['customerName', 'productName'], fuzziness: 'AUTO' } }] } : {}),
+          filter: filters,
+        } },
+      },
+    })
+    if (result.timed_out) throw new Error('OpenSearch query timed out.')
+    return result.hits.hits
+  }
 
   return {
     async ensureIndex() {
@@ -77,25 +104,35 @@ export function createOrderSearchIndex({ url, fetchImpl = fetch }) {
       })
       return items.map(({ index: item }) => item.status)
     },
-    async search(text, sellerId) {
-      const result = await request('/_search?allow_partial_search_results=false', {
-        method: 'POST',
-        json: {
-          size: orderSearchWindow,
-          track_total_hits: false,
-          _source: false,
-          sort: ['_score', { orderId: 'asc' }],
-          query: { bool: {
-            must: [{ multi_match: { query: text, fields: ['customerName', 'productName'], fuzziness: 'AUTO' } }],
-            filter: [
-              { term: { deleted: false } },
-              ...(sellerId ? [{ term: { sellerId } }] : []),
-            ],
-          } },
-        },
-      })
-      if (result.timed_out) throw new Error('OpenSearch query timed out.')
-      return result.hits.hits.map((hit) => hit._id)
+    async search(text, sellerId, customerName) {
+      const hits = await searchHits({ text, sellerId, customerName })
+      return hits.map((hit) => hit._id)
     },
+    async searchCustomerName(customerName, sellerId) {
+      const ids = []
+      let after
+      // Name filters retain MongoDB ordering and counts across the complete set of index matches.
+      for (;;) {
+        const hits = await searchHits({ customerName, sellerId, after })
+        for (const hit of hits) ids.push(hit._id)
+        if (hits.length < orderSearchWindow) return ids
+        after = hits.at(-1).sort
+        if (!after?.length) throw new Error('OpenSearch did not return a search cursor.')
+      }
+    },
+  }
+}
+
+export async function findOrderSearchIds(searchIndex, { text, customerName, sellerId }) {
+  const unavailable = () => new HttpError(503, 'ORDER_SEARCH_UNAVAILABLE',
+    text ? 'Free-text order search is unavailable.' : 'Customer name search is unavailable.')
+  if (!searchIndex) throw unavailable()
+  try {
+    return text
+      ? await searchIndex.search(text, sellerId, customerName)
+      : await searchIndex.searchCustomerName(customerName, sellerId)
+  } catch (error) {
+    logger.warn('OpenSearch query failed', { code: error.status ?? error.name })
+    throw unavailable()
   }
 }

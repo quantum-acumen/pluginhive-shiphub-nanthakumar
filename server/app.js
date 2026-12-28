@@ -132,6 +132,7 @@ export function createApp({
       referenceService,
       userService,
       authService,
+      searchIndex,
       userAdminApiKey,
     }),
   )
@@ -142,7 +143,7 @@ export function createApp({
   app.get(['/dashboard/orders', '/api/v1/dashboard/orders'], authenticate, async (request, response) => {
     const { role, sellerId } = request.auth
     if (role !== 'seller' || !sellerId) throw new HttpError(403, 'FORBIDDEN', 'Seller access is required.')
-    response.set('Cache-Control', 'private, no-store').json(await listDashboardOrders(request.query, sellerId))
+    response.set('Cache-Control', 'private, no-store').json(await listDashboardOrders(request.query, sellerId, searchIndex))
   })
   const jwtAdminAuth = createAdminAuth(authService, null)
   if (rateService?.availability) {
@@ -150,7 +151,7 @@ export function createApp({
     app.post('/api/v1/service-availability', authenticate, availability)
     if (integrationKeys) {
       app.use('/api/v1/integrations', createIntegrationRouter(integrationKeys, authenticate, outboundWebhooks))
-      app.use('/public/v1', createPublicRouter({ keys: integrationKeys, orderService, shipmentService, availability, bulkJobs }))
+      app.use('/public/v1', createPublicRouter({ keys: integrationKeys, orderService, shipmentService, availability, bulkJobs, searchIndex }))
     }
   }
   app.get('/api/v1/features', (_request, response) => response.json({ bulkJobs: Boolean(bulkJobs), outboundWebhooks: Boolean(outboundWebhooks) }))

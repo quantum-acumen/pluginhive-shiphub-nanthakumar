@@ -142,6 +142,7 @@ describe('versioned order API', () => {
       { customerName: 'Acme' },
       undefined,
       'a7f74b15-b2e1-4d3b-ae28-78ca9724ef7a',
+      { searchIndex: undefined },
     )
   })
 
@@ -371,7 +372,7 @@ describe('order service', () => {
     let nextId = 1
     return {
       orders,
-      listPage: async (skip, limit, _customerName, sellerId) => {
+      listPage: async (skip, limit, sellerId) => {
         const matching = sellerId
           ? orders.filter((item) => item.sellerId === sellerId)
           : orders
@@ -575,16 +576,23 @@ describe('order service', () => {
   test('trims and validates customer search before listing matching orders', async () => {
     const listPage = jest.fn(async () => ({ orders: [], totalRecords: 0 }))
     const repository = { listPage }
+    const searchCustomerName = jest.fn(async () => [order.id])
+    const searchIndex = { searchCustomerName }
 
-    await orderService.listOrders({ customerName: '  Acme  ' }, repository)
+    await orderService.listOrders({ customerName: '  Acme  ' }, repository, sellerId, { searchIndex })
 
-    expect(listPage).toHaveBeenCalledWith(0, 10, 'Acme', undefined)
+    expect(searchCustomerName).toHaveBeenCalledTimes(1)
+    expect(searchCustomerName).toHaveBeenCalledWith('Acme', sellerId)
+    expect(listPage).toHaveBeenCalledWith(0, 10, sellerId, undefined, [order.id])
     await expect(
       orderService.listOrders({ customerName: ['Acme'] }, repository),
     ).rejects.toMatchObject({ status: 400, code: 'INVALID_SEARCH' })
     await expect(
       orderService.listOrders({ customerName: 'a'.repeat(121) }, repository),
     ).rejects.toMatchObject({ status: 400, code: 'INVALID_SEARCH' })
+    await expect(
+      orderService.listOrders({ customerName: 'Acme' }, repository, sellerId),
+    ).rejects.toMatchObject({ status: 503, code: 'ORDER_SEARCH_UNAVAILABLE' })
   })
 
   test('updates valid statuses and rejects invalid or missing orders', async () => {

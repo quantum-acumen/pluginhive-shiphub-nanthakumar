@@ -65,6 +65,7 @@ export function createGraphqlHandler({
   referenceService,
   userService,
   authService,
+  searchIndex,
   userAdminApiKey = process.env.USER_ADMIN_API_KEY,
 }) {
   const resolverMap = createResolvers({
@@ -72,6 +73,7 @@ export function createGraphqlHandler({
     referenceService,
     userService,
     authService,
+    searchIndex,
     userAdminApiKey,
   })
   // Each API instance gets its own schema because resolvers close over its

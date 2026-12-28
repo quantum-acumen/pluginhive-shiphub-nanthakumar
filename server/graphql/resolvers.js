@@ -84,6 +84,7 @@ export function createResolvers({
   referenceService,
   userService,
   authService,
+  searchIndex,
   userAdminApiKey,
 }) {
   const admin = (context) =>
@@ -93,7 +94,7 @@ export function createResolvers({
     Query: {
       orders: (_source, args, context) => resolveSafely(async () => {
         const user = await requireUser(context)
-        return orderService.listOrders(args, undefined, user.sellerId)
+        return orderService.listOrders(args, undefined, user.sellerId, { searchIndex })
       }),
       order: (_source, { id }, context) => resolveSafely(async () => {
         const user = await requireUser(context)

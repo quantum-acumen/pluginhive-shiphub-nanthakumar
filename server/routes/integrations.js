@@ -30,7 +30,7 @@ export function createIntegrationRouter(keys, authenticate, webhooks) {
   return router
 }
 
-export function createPublicRouter({ keys, orderService, shipmentService, availability, bulkJobs }) {
+export function createPublicRouter({ keys, orderService, shipmentService, availability, bulkJobs, searchIndex }) {
   const router = Router()
   const authenticate = (scope) => async (req, res, next) => {
     res.set('Cache-Control', 'private, no-store')
@@ -57,7 +57,8 @@ export function createPublicRouter({ keys, orderService, shipmentService, availa
     if (!bulkJobs) throw notFound('Bulk job')
     res.json(await bulkJobs.get('import', req.params.jobId, req.auth))
   })
-  router.get('/orders', read, async (req, res) => res.json(await orderService.listOrders(req.query, undefined, req.auth.sellerId)))
+  router.get('/orders', read, async (req, res) =>
+    res.json(await orderService.listOrders(req.query, undefined, req.auth.sellerId, { searchIndex })))
   router.get('/orders/:orderId', read, async (req, res) => res.json(await orderService.getOrder(req.params.orderId, undefined, req.auth.sellerId)))
   router.get('/orders/:orderId/tracking', read, async (req, res) => res.json(await shipmentService.getShipment(req.params.orderId, req.auth.sellerId)))
   router.post('/service-availability', authenticate('availability:read'), availability)

@@ -66,7 +66,8 @@ CQRS is useful when reads need a different shape or scale from writes, and the a
 
 Use `GET /search/orders` with a seller or admin bearer token. The same handler is available at `/api/v1/search/orders` and `/api/v1/orders/search/orders`.
 
-- MongoDB filters support `status`, shipment `carrier` code, exact `trackingNumber`, and inclusive UTC shipment dates `dateFrom` and `dateTo` in `YYYY-MM-DD` format. Carrier and tracking filters match orders with a shipment record. The existing `customerName` substring filter is also available.
+- MongoDB filters support `status`, shipment `carrier` code, exact `trackingNumber`, and inclusive UTC shipment dates `dateFrom` and `dateTo` in `YYYY-MM-DD` format. Carrier and tracking filters match orders with a shipment record.
+- Supply `customerName` for typo-tolerant matches on the customer's name. It can be combined with `q` and other filters. Recent changes appear after the OpenSearch index refreshes.
 - Supply `q` for typo-tolerant search across customer and product names. Include the optional `productName` field in order create or update requests to make new product names searchable. Existing orders are still searchable by customer name.
 - Use `page` and `limit` for pagination. Filter-only results sort by newest shipment date and order ID. Free-text results sort by relevance and paginate matching, authorized orders within the first 1,000 ranked candidates. Admins can supply `sellerId`; seller requests always use the account from the bearer token.
 
@@ -79,7 +80,7 @@ curl -fsS --get http://localhost:4000/search/orders \
   -H "Authorization: Bearer $SELLER_TOKEN" --data-urlencode "q=ketle"
 ```
 
-For a host-run API, start only `opensearch` with the same Compose files and set `OPENSEARCH_URL=http://127.0.0.1:9200` before starting the API. With no OpenSearch URL configured, MongoDB filters are available and requests with `q` return HTTP 503. If OpenSearch is down, indexing retries in the background and pending changes stay in MongoDB.
+For a host-run API, start only `opensearch` with the same Compose files and set `OPENSEARCH_URL=http://127.0.0.1:9200` before starting the API. Requests with `q` or `customerName` return HTTP 503 when OpenSearch is unavailable or unconfigured. Other filters continue using MongoDB. If OpenSearch is down, indexing retries in the background and pending changes stay in MongoDB.
 
 To observe lag, restart the local API with `SEARCH_INDEX_DELAY_MS=5000` and create orders. Sample `curl -fsS http://localhost:4000/metrics | grep '^shiphub_search_index_lag_seconds '` each second. The gauge measures the age of the oldest pending search change through the OpenSearch refresh. It returns to zero when the backlog clears. The **Order search indexing lag** panel in Grafana charts the same metric. For Grafana sampling at the default 15-second scrape interval, use a delay of at least 20 seconds for the exercise and restore `SEARCH_INDEX_DELAY_MS=0` afterward.
 
@@ -237,7 +238,7 @@ All API routes use the `/api/v1` prefix. JSON errors have a consistent shape:
 
 | Method | Path | Description |
 | --- | --- | --- |
-| `GET` | `/api/v1/orders?page=1&pageSize=10&customerName=Acme` | Paginated orders; customer search is optional and case-insensitive |
+| `GET` | `/api/v1/orders?page=1&pageSize=10&customerName=Acme` | Paginated orders with an optional OpenSearch customer-name filter |
 | `POST` | `/api/v1/orders` | Create an order; Admins provide `sellerId`, Sellers are assigned automatically |
 | `GET` | `/api/v1/orders/:id` | Get one order |
 | `PATCH` | `/api/v1/orders/:id/status` | Apply a valid order-status transition (`Pending`, `In Transit`, `Delivered`, `Cancelled`) |
@@ -259,7 +260,7 @@ Every order route requires a valid role JWT. Sellers receive only their own orde
 }
 ```
 
-Search with `customerName` to find partial customer-name matches. The search is case-insensitive and keeps the same pagination metadata. Update an order's status with:
+Search with `customerName` for typo-tolerant name matching. Filtered listings keep their existing order and pagination format. Update an order's status with:
 
 ```sh
 curl -X PATCH http://localhost:4000/api/v1/orders/ORDER_ID/status \

@@ -1,16 +1,17 @@
 import { OrderStatusView } from '../models/OrderStatusView.js'
-import { escapeRegex } from '../utils/regex.js'
 import { parseOrderListQuery } from '../utils/validations.js'
+import { findOrderSearchIds } from './orderSearchIndex.js'
 
-export async function listDashboardOrders(query, sellerId) {
+export async function listDashboardOrders(query, sellerId, searchIndex) {
   const { page, pageSize, customerName, shipmentType } = parseOrderListQuery(query)
+  const matchingIds = customerName ? await findOrderSearchIds(searchIndex, { customerName, sellerId }) : undefined
   const filter = {
     sellerId,
     deleted: false,
     ...(shipmentType ? { shipmentType } : {}),
+    ...(matchingIds ? { _id: { $in: matchingIds } } : {}),
     $expr: { $gte: ['$orderRevision', { $ifNull: ['$minimumOrderRevision', 0] }] },
   }
-  if (customerName) filter.customerName = { $regex: escapeRegex(customerName), $options: 'i' }
 
   const [rows, totalRecords] = await Promise.all([
     OrderStatusView.find(filter)

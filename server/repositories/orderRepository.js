@@ -16,10 +16,9 @@ const searchSorts = {
   createdOldest: { createdAt: 1, _id: 1 },
 }
 
-export function orderSearchFilter({ customerName, sellerId, status, shipmentDate, orderId, createdAt, productName, shipmentType, source }) {
+export function orderSearchFilter({ sellerId, status, shipmentDate, orderId, createdAt, productName, shipmentType, source }) {
   return {
     ...liveOrder,
-    ...(customerName ? { customerName: { $regex: escapeRegex(customerName), $options: 'i' } } : {}),
     ...(sellerId ? { sellerId } : {}),
     ...(status ? { status } : {}),
     ...(shipmentType ? { shipmentType } : {}),
@@ -77,13 +76,11 @@ function labelInputs(order) {
 }
 
 export const orderRepository = {
-  listPage: async (skip, limit, customerName, sellerId, shipmentType) => {
+  listPage: async (skip, limit, sellerId, shipmentType, matchingIds) => {
     const filter = {
       ...liveOrder,
       ...(shipmentType ? { shipmentType } : {}),
-      ...(customerName
-        ? { customerName: { $regex: escapeRegex(customerName), $options: 'i' } }
-        : {}),
+      ...(matchingIds ? { _id: { $in: matchingIds } } : {}),
       ...(sellerId ? { sellerId } : {}),
     }
     const [orders, totalRecords] = await Promise.all([
@@ -250,15 +247,16 @@ export const orderRepository = {
       }),
       { returnDocument: 'after' },
     ).lean(),
-  searchOrders: async (query, page = 1, limit = 10, rankedIds) => {
+  searchOrders: async (query, page = 1, limit = 10, { rankedIds, matchingIds } = {}) => {
     const skip = (page - 1) * limit
     const filter = orderSearchFilter(query)
+    const indexMatches = rankedIds ?? matchingIds
+    if (indexMatches) filter.$and = [{ _id: { $in: indexMatches.map((id) => new Types.ObjectId(id)) } }]
     const viaShipment = Boolean(query.carrier || query.trackingNumber || query.shipmentStatus || query.service)
     const searchSort = searchSorts[query.sort ?? 'shipmentNewest']
     let data
     let totalRecords
     if (rankedIds) {
-      filter.$and = [{ _id: { $in: rankedIds.map((id) => new Types.ObjectId(id)) } }]
       const matched = rankedIds.length === 0 ? [] : await (viaShipment
         ? Shipment.aggregate(shipmentSearchPipeline(query, filter)).sort(searchSort)
         : Order.find(filter).sort(searchSort).lean())

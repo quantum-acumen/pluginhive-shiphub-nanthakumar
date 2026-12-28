@@ -139,7 +139,7 @@ describe('GraphQL API', () => {
     expect(listOrders).toHaveBeenCalledWith({
       page: 2,
       pageSize: 5,
-    }, undefined, 'a7f74b15-b2e1-4d3b-ae28-78ca9724ef7a')
+    }, undefined, 'a7f74b15-b2e1-4d3b-ae28-78ca9724ef7a', { searchIndex: undefined })
   })
 
   test('loads seller account activity with seller details', async () => {
