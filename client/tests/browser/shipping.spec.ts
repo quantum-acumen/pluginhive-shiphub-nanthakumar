@@ -114,6 +114,9 @@ for (const role of ['seller', 'admin'] as const) {
     await expect(popup.getByRole('heading', { name: 'Shipping label' })).toBeVisible()
     await expect(popup.getByText(shipment.trackingNumber, { exact: true })).toBeVisible()
     await expect(popup.getByRole('button', { name: 'Print label' })).toBeVisible()
+    await popup.evaluate(() => { window.print = () => { document.body.dataset.printed = 'true' } })
+    await popup.getByRole('button', { name: 'Print label' }).click()
+    await expect(popup.locator('body')).toHaveAttribute('data-printed', 'true')
     await expect(page.getByRole('button', { name: 'Open printable label' })).toBeVisible()
   })
 }

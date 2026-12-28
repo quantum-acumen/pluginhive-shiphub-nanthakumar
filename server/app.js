@@ -1,4 +1,5 @@
 import express from 'express'
+import helmet from 'helmet'
 import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -49,6 +50,7 @@ export function createApp({
   trustProxyHops = 0,
   loginPrivateKey,
   clientOrigin = 'http://localhost:5173',
+  clientBuildDirectory = path.join(projectDirectory, 'client', 'dist'),
   userAdminApiKey = process.env.USER_ADMIN_API_KEY,
   carrierWebhookSecret,
   enqueueCarrierEvent,
@@ -57,6 +59,18 @@ export function createApp({
 }) {
   const app = express()
   app.set('trust proxy', trustProxyHops)
+  const socketOrigin = new URL(clientOrigin)
+  const https = socketOrigin.protocol === 'https:'
+  socketOrigin.protocol = https ? 'wss:' : 'ws:'
+  app.use(helmet({
+    contentSecurityPolicy: {
+      directives: {
+        connectSrc: ["'self'", socketOrigin.origin],
+        ...(https ? {} : { upgradeInsecureRequests: null }),
+      },
+    },
+    ...(https ? {} : { strictTransportSecurity: false }),
+  }))
   const loginCredentials = createLoginCredentials({ privateKeyPem: loginPrivateKey, redis: authRedis })
   const authLimits = createAuthRateLimiters(authRedis)
   app.use((request, response, next) => {
@@ -188,7 +202,6 @@ export function createApp({
     next(new HttpError(404, 'ENDPOINT_NOT_FOUND', 'API endpoint not found.'))
   })
 
-  const clientBuildDirectory = path.join(projectDirectory, 'client', 'dist')
   app.head('/', async (_request, response) => {
     response.set('Cache-Control', 'no-store')
     response.set('X-ShipHub-Login-Key', await loginCredentials.publicKey())
