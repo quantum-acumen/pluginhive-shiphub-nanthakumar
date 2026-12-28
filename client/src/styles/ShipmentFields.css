@@ -1,0 +1,25 @@
+.shipment-fieldset {
+  margin-top: 16px;
+}
+
+.shipment-fieldset legend {
+  margin-bottom: 10px;
+  padding: 0;
+  font-weight: 650;
+  color: #263650;
+}
+
+.shipment-fieldset > .secondary-button {
+  margin-top: 10px;
+  margin-right: 8px;
+}
+
+.form-grid .shipment-checkbox {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.shipment-checkbox input[type="checkbox"] {
+  width: auto;
+}

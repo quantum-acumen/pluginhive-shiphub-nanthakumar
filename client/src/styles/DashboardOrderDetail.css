@@ -1,0 +1,113 @@
+.admin-order-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 12px;
+  margin: 18px 0 24px;
+}
+
+.admin-order-actions label {
+  display: grid;
+  min-width: 190px;
+  gap: 7px;
+  color: #52617a;
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.admin-order-actions select {
+  min-width: 190px;
+  padding: 10px 11px;
+  border: 1px solid #dce2eb;
+  border-radius: 7px;
+  color: #263650;
+  background: #fff;
+  font: inherit;
+  font-size: 14px;
+}
+
+.detail-card {
+  overflow: hidden;
+  border: 1px solid #e4e8ef;
+  border-radius: 12px;
+  background: #fff;
+  box-shadow: 0 8px 24px rgb(26 44 79 / 4%);
+}
+
+.back-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 25px;
+  padding: 0;
+  border: 0;
+  color: #52617a;
+  background: transparent;
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.back-button:hover {
+  color: #2456ce;
+}
+
+.detail-heading {
+  align-items: center;
+  margin-bottom: 22px;
+}
+
+.detail-heading .status {
+  padding: 7px 12px;
+}
+
+.route-panel {
+  display: flex;
+  align-items: center;
+  gap: 28px;
+  padding: 26px 30px;
+  background: #f8faff;
+}
+
+.route-panel > div {
+  display: grid;
+  gap: 7px;
+}
+
+.route-panel strong {
+  color: #263650;
+  font-size: 17px;
+}
+
+.route-arrow {
+  color: #8d9bb1;
+  font-size: 22px;
+}
+
+.detail-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0;
+  margin: 0;
+  padding: 8px 30px;
+}
+
+.detail-grid > div {
+  padding: 18px 0;
+}
+
+.detail-grid dt {
+  margin-bottom: 7px;
+}
+
+.detail-grid dd {
+  margin: 0;
+  color: #394960;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.route-panel > div {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
