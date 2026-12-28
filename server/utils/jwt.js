@@ -60,10 +60,6 @@ function signToken(user, secret, tokenAudience, lifetimeSeconds) {
   return `${content}.${signature(content, signingSecret)}`
 }
 
-export function createSellerToken(user, secret) {
-  return createAccessToken({ ...user, role: 'seller' }, secret)
-}
-
 export function verifyAccessToken(token, secret) {
   return verifyToken(token, secret, audience)
 }
