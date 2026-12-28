@@ -13,8 +13,16 @@ runtime=shiphub-lab-runtime
 services=shiphub-lab-services
 observability=shiphub-lab-observability
 prefix=/shiphub-lab/runtime
-export AWS_REGION=${AWS_REGION:?Set AWS_REGION}
 export AWS_PAGER=""
+AWS_REGION=${AWS_REGION:-${AWS_DEFAULT_REGION:-}}
+if [[ -z "$AWS_REGION" ]]; then
+  AWS_REGION=$(aws configure get region) || AWS_REGION=
+fi
+if [[ -z "$AWS_REGION" ]]; then
+  echo 'Set AWS_REGION or configure a default region for the selected AWS CLI profile.' >&2
+  exit 1
+fi
+export AWS_REGION
 account=$(aws sts get-caller-identity --query Account --output text)
 state=${SHIPHUB_DEPLOY_STATE:-/tmp/$lab-$UID-$account-$AWS_REGION}
 mkdir -p "$state"
