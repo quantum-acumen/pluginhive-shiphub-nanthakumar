@@ -3,15 +3,6 @@ import { randomUUID } from 'node:crypto'
 import { webhookOutboxField } from '../db/webhookOutbox.js'
 import { dashboardEventFields } from '../db/dashboardEvents.js'
 
-export const sellerIdempotencyIndex = {
-  key: { idempotencyKey: 1, idempotencySellerId: 1 },
-  options: {
-    name: 'unique_seller_idempotency_key',
-    unique: true,
-    partialFilterExpression: { idempotencyKey: { $type: 'string' } },
-  },
-}
-
 const orderSchema = new mongoose.Schema(
   {
     ...dashboardEventFields,
@@ -102,7 +93,6 @@ const orderSchema = new mongoose.Schema(
   { timestamps: { createdAt: true, updatedAt: true } },
 )
 
-orderSchema.index(sellerIdempotencyIndex.key, sellerIdempotencyIndex.options)
 orderSchema.index(
   { sellerId: 1, 'integration.platform': 1, 'integration.storeId': 1, 'integration.externalOrderId': 1 },
   { unique: true, partialFilterExpression: { 'integration.externalOrderId': { $type: 'string' } }, name: 'unique_external_order' },

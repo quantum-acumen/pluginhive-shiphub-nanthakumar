@@ -1,7 +1,10 @@
+import { isDeepStrictEqual } from 'node:util'
 import { BulkJob } from '../models/BulkJob.js'
-import { Order, sellerIdempotencyIndex } from '../models/Order.js'
+import { Order } from '../models/Order.js'
 
 const globalIndexName = 'unique_idempotency_key'
+const scopedKey = { idempotencyKey: 1, idempotencySellerId: 1 }
+const scopedFilter = { idempotencyKey: { $type: 'string' } }
 const unscopedOrders = {
   idempotencyKey: { $type: 'string' },
   idempotencySellerId: { $exists: false },
@@ -48,9 +51,35 @@ async function backfillScopes(orders) {
   }
 }
 
+export async function ensureSellerIdempotencyIndex() {
+  const orders = Order.collection
+  async function hasScopedIndex() {
+    try {
+      return (await orders.indexes()).some((index) => index.unique === true && !index.sparse &&
+        isDeepStrictEqual(Object.entries(index.key), Object.entries(scopedKey)) &&
+        isDeepStrictEqual(index.partialFilterExpression, scopedFilter))
+    } catch (error) {
+      if (error.code === 26) return false // The collection has not been initialized.
+      throw error
+    }
+  }
+
+  // Earlier builds used one name for two definitions. Reuse a matching index regardless of its name.
+  if (await hasScopedIndex()) return
+  try {
+    await orders.createIndex(scopedKey, {
+      name: 'unique_idempotency_key_by_seller',
+      unique: true,
+      partialFilterExpression: scopedFilter,
+    })
+  } catch (error) {
+    if (error.code !== 85 || !(await hasScopedIndex())) throw error
+  }
+}
+
 export async function migrateOrderIdempotency({ finalize = false } = {}) {
   const orders = Order.collection
-  await orders.createIndex(sellerIdempotencyIndex.key, sellerIdempotencyIndex.options)
+  await ensureSellerIdempotencyIndex()
   const indexes = await orders.indexes()
   const global = indexes.find(({ name }) => name === globalIndexName)
   if (global && (!global.unique || !global.sparse || global.key.idempotencyKey !== 1 ||

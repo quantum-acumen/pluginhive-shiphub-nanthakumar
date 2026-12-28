@@ -16,7 +16,7 @@ import { shipmentRepository } from '../../repositories/shipmentRepository.js'
 import { createReferenceRepository } from '../../repositories/referenceRepository.js'
 import { createCarrierRateCatalogRepository } from '../../repositories/carrierRateCatalogRepository.js'
 import { migrateCarrierRateCatalog } from '../../db/migrations/carrierRateCatalog.js'
-import { migrateOrderIdempotency } from '../../db/orderIdempotency.js'
+import { ensureSellerIdempotencyIndex, migrateOrderIdempotency } from '../../db/orderIdempotency.js'
 import { createCarrierBaseRateService } from '../../services/carrierBaseRateService.js'
 import { createShipmentService } from '../../services/shipmentService.js'
 import { createMockLabel } from '../../../carrier-mock/rates.js'
@@ -45,6 +45,7 @@ integration('database integration boundaries (dedicated test databases only)', (
     await mongoose.connection.dropDatabase()
     // A fresh database must have production indexes before testing concurrent order creation.
     await Promise.all(Object.values(mongoose.models).map((model) => model.createIndexes()))
+    await ensureSellerIdempotencyIndex()
     // Seed this suite in a fresh schema so previous test runs and carrier policies cannot affect quotes.
     setupPool = createPostgresPool(process.env.TEST_DATABASE_URL)
     await setupPool.query(`CREATE SCHEMA ${schema}`)
@@ -550,7 +551,7 @@ integration('database integration boundaries (dedicated test databases only)', (
 
       await migrateOrderIdempotency()
       expect((await Order.collection.indexes()).map(({ name }) => name)).toEqual(
-        expect.arrayContaining([oldIndex, 'unique_seller_idempotency_key']),
+        expect.arrayContaining([oldIndex, 'unique_idempotency_key_by_seller']),
       )
       expect(await orderRepository.findByIdempotencyKey(imported.idempotencyKey, owner)).toBeNull()
       expect(await orderRepository.findByIdempotencyKey(imported.idempotencyKey, formerOwner)).toMatchObject({ _id: imported._id })
