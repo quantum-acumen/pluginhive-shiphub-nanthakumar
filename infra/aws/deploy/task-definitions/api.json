@@ -101,6 +101,14 @@
           "valueFrom": "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter/shiphub/prod/api/jwt-secret"
         },
         {
+          "name": "LOGIN_PRIVATE_KEY",
+          "valueFrom": "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter/shiphub/prod/api/login-private-key"
+        },
+        {
+          "name": "REDIS_URL",
+          "valueFrom": "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter/shiphub/prod/api/redis-url"
+        },
+        {
           "name": "ADMIN_PASSWORD",
           "valueFrom": "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter/shiphub/prod/api/admin-password"
         },

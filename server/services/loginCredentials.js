@@ -1,4 +1,4 @@
-import { webcrypto } from 'node:crypto'
+import { createHash, createPrivateKey, createPublicKey, webcrypto } from 'node:crypto'
 import { HttpError } from '../errors.js'
 import { invalidCredentials } from '../utils/commons.js'
 
@@ -15,11 +15,30 @@ function isCiphertext(value) {
     !invalidCiphertextCharacter.test(value)
 }
 
-export function createLoginCredentials() {
+function sharedKeys(pem) {
+  try {
+    const key = createPrivateKey(pem)
+    if (key.asymmetricKeyType !== 'rsa' || key.asymmetricKeyDetails.modulusLength !== modulusLength) throw new Error()
+    return {
+      publicKey: createPublicKey(key).export({ format: 'der', type: 'spki' }).toString('base64'),
+      pkcs8: key.export({ format: 'der', type: 'pkcs8' }),
+    }
+  } catch {
+    throw new Error('LOGIN_PRIVATE_KEY must contain a 3072-bit RSA private key in PEM format.')
+  }
+}
+
+export function createLoginCredentials({ privateKeyPem, redis } = {}) {
   const usedCiphertexts = new Map()
+  const shared = privateKeyPem ? sharedKeys(privateKeyPem) : null
   let keys
 
   async function getKeys() {
+    if (shared) {
+      keys ??= subtle.importKey('pkcs8', shared.pkcs8, { name: 'RSA-OAEP', hash: 'SHA-256' }, false, ['decrypt'])
+        .then((privateKey) => ({ publicKey: shared.publicKey, privateKey }))
+      return keys
+    }
     keys ??= subtle.generateKey(
       {
         name: 'RSA-OAEP',
@@ -37,6 +56,32 @@ export function createLoginCredentials() {
       throw error
     })
     return keys
+  }
+
+  async function recordLogin(ciphertext, now) {
+    const retention = loginLifetimeMs + clockSkewMs
+    const unavailable = () => new HttpError(503, 'LOGIN_UNAVAILABLE', 'Sign-in is busy. Please try again later.')
+    if (redis) {
+      const digest = createHash('sha256').update(ciphertext).digest('hex')
+      if (!redis.isReady) throw unavailable()
+      let claimed
+      try {
+        claimed = await redis.withCommandOptions({ abortSignal: AbortSignal.timeout(500) })
+          .set(`shiphub:auth:login:replay:${digest}`, '1', { NX: true, PX: retention })
+      } catch {
+        throw unavailable()
+      }
+      if (claimed !== 'OK') throw invalidCredentials()
+      return
+    }
+
+    for (const [previous, expiresAt] of usedCiphertexts) {
+      if (expiresAt > now) break
+      usedCiphertexts.delete(previous)
+    }
+    if (usedCiphertexts.has(ciphertext)) throw invalidCredentials()
+    if (usedCiphertexts.size >= maxRememberedLogins) throw unavailable()
+    usedCiphertexts.set(ciphertext, now + retention)
   }
 
   async function decryptPassword(encrypted, label) {
@@ -82,16 +127,7 @@ export function createLoginCredentials() {
       if (password === null || password.length < 8 || sentAt <= now - loginLifetimeMs) {
         throw invalidCredentials()
       }
-      for (const [ciphertext, expiresAt] of usedCiphertexts) {
-        if (expiresAt > now) break
-        usedCiphertexts.delete(ciphertext)
-      }
-      // Check and record the ciphertext together before handing off to password verification.
-      if (usedCiphertexts.has(encryptedPassword)) throw invalidCredentials()
-      if (usedCiphertexts.size >= maxRememberedLogins) {
-        throw new HttpError(503, 'LOGIN_UNAVAILABLE', 'Sign-in is busy. Please try again later.')
-      }
-      usedCiphertexts.set(encryptedPassword, now + loginLifetimeMs + clockSkewMs)
+      await recordLogin(encryptedPassword, now)
       return { email, password }
     },
 

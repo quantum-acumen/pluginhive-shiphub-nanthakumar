@@ -122,7 +122,9 @@ Use a dedicated MongoDB `SecureString` with TLS enabled and valid certificate ve
    bash infra/aws/deploy/budget.sh verify
    ```
 
-3. Set `MONGO_PARAMETER_NAME` and `ADMIN_EMAIL`. CloudFront assigns the public hostname and supplies the viewer certificate in the default mode. For `HOSTING_MODE=alb`, also set `PUBLIC_HOSTNAME`, `ACM_CERTIFICATE_ARN`, and `HOSTED_ZONE_ID`. The lab generates credentials in Parameter Store. Record the UTC start of the billable window and time each phase. If a phase fails, capture the applicable CloudFormation or ECS event and run teardown the same day.
+3. Set `MONGO_PARAMETER_NAME` and `ADMIN_EMAIL`. Before preflight, configure `/shiphub-lab/runtime/api/redis-url` as a SecureString containing the shared Redis URL. The Redis service must be reachable by the API tasks. Release creates the shared login key at `/shiphub-lab/runtime/api/login-private-key` when needed, and subsequent API revisions reuse it. For a deployment outside the lab, provide both SecureStrings at `/shiphub/prod/api/redis-url` and `/shiphub/prod/api/login-private-key` and apply the API execution-role policy before releasing. The key must be a 3072-bit RSA private key in PEM format.
+
+   CloudFront assigns the public hostname and supplies the viewer certificate in the default mode. For `HOSTING_MODE=alb`, also set `PUBLIC_HOSTNAME`, `ACM_CERTIFICATE_ARN`, and `HOSTED_ZONE_ID`. Record the UTC start of the billable window and time each phase. If a phase fails, capture the applicable CloudFormation or ECS event and run teardown the same day.
 
    ```bash
    read -r -p 'ShipHub administrator email: ' ADMIN_EMAIL

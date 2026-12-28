@@ -76,7 +76,7 @@ function render(template, values) {
 }
 
 const bindings = {
-  api: { command: ['node', 'server/index.js'], ports: [4000, 4007], variables: ['PORT', 'INTERNAL_API_PORT'], secretNames: ['ADMIN_PASSWORD', 'CARRIER_MOCK_API_KEY', 'CARRIER_WEBHOOK_SECRET', 'DATABASE_URL', 'INTERNAL_EVENT_SECRET', 'JWT_SECRET', 'MONGODB_URI', 'USER_ADMIN_API_KEY'] },
+  api: { command: ['node', 'server/index.js'], ports: [4000, 4007], variables: ['PORT', 'INTERNAL_API_PORT'], secretNames: ['ADMIN_PASSWORD', 'CARRIER_MOCK_API_KEY', 'CARRIER_WEBHOOK_SECRET', 'DATABASE_URL', 'INTERNAL_EVENT_SECRET', 'JWT_SECRET', 'LOGIN_PRIVATE_KEY', 'MONGODB_URI', 'REDIS_URL', 'USER_ADMIN_API_KEY'] },
   tracking: { command: ['node', 'tracking-service/index.js'], ports: [4008], variables: ['TRACKING_SERVICE_PORT'], secretNames: ['INTERNAL_EVENT_SECRET', 'TRACKING_DATABASE_URL'] },
   carrier: { command: ['node', 'server.js'], ports: [4010], variables: ['PORT'], secretNames: ['CARRIER_MOCK_API_KEY', 'CARRIER_WEBHOOK_SECRET'] },
   migration: { command: ['node', 'server/scripts/deploy-migrations.js'], ports: [], variables: [], secretNames: ['DATABASE_URL', 'MONGODB_URI', 'TRACKING_DATABASE_URL'] },
@@ -132,7 +132,10 @@ function renderedTasks(settings, sha) {
         container.environment.push({ name: key, value: values[key] })
       }
       for (const key of secretSettings.filter((key) => values[key])) {
-        container.secrets.push({ name: key.replace('_PARAMETER_ARN', ''), valueFrom: values[key] })
+        const secret = key.replace('_PARAMETER_ARN', '')
+        const entry = container.secrets.find(({ name }) => name === secret)
+        if (entry) entry.valueFrom = values[key]
+        else container.secrets.push({ name: secret, valueFrom: values[key] })
       }
     }
     return [name, task]
@@ -163,10 +166,12 @@ if (mode === 'render') {
   const optional = renderedTasks({ ...valid, BULK_UPLOAD_BUCKET: 'shiphub-test-bulk',
     BULK_ORDER_QUEUE_URL: `https://sqs.${region}.amazonaws.com/${account}/test-orders`,
     BULK_LABEL_QUEUE_URL: `https://sqs.${region}.amazonaws.com/${account}/test-labels`,
-    REDIS_URL_PARAMETER_ARN: `arn:aws:ssm:${region}:${account}:parameter/shiphub/prod/api/redis-url`,
+    REDIS_URL_PARAMETER_ARN: `arn:aws:ssm:${region}:${account}:parameter/shiphub/prod/api/redis-override`,
   }, sha).api.containerDefinitions[0]
   assert.ok(optional.environment.some(({ name }) => name === 'BULK_UPLOAD_BUCKET'))
-  assert.ok(optional.secrets.some(({ name }) => name === 'REDIS_URL'))
+  assert.deepEqual(optional.secrets.filter(({ name }) => name === 'REDIS_URL'), [{
+    name: 'REDIS_URL', valueFrom: `arn:aws:ssm:${region}:${account}:parameter/shiphub/prod/api/redis-override`,
+  }])
   assert.throws(() => renderedTasks({ ...valid, BULK_UPLOAD_BUCKET: 'test-bulk' }, sha), /distinct bulk queue URLs/)
   const iam = await read('../iam/iam-and-logs.cfn.json')
   for (const name of tasks) {

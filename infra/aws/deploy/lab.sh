@@ -73,12 +73,39 @@ check_stack_name() {
 get_parameter() { aws ssm get-parameter --name "$1" --with-decryption --query Parameter.Value --output text; }
 
 put_parameter() (
-  local name=$1 input
+  local name=$1 overwrite=${2:-true} input
   input=$(mktemp)
   trap 'rm -f "$input"' EXIT
-  jq -Rs --arg name "$name" '{Name:$name,Value:.,Type:"SecureString",Overwrite:true}' > "$input"
+  jq -Rs --arg name "$name" --argjson overwrite "$overwrite" '{Name:$name,Value:.,Type:"SecureString",Overwrite:$overwrite}' > "$input"
   aws ssm put-parameter --cli-input-json "file://$input" --query Version --output text
 )
+
+check_auth_redis() {
+  local name="$prefix/api/redis-url"
+  [[ $(aws ssm get-parameter --name "$name" --query Parameter.Type --output text) == SecureString ]] ||
+    { echo "Configure the Redis connection URL as a SecureString at $name." >&2; return 1; }
+}
+
+ensure_login_key() {
+  local name="$prefix/api/login-private-key" result
+  if result=$(aws ssm get-parameter --name "$name" --query Parameter.Type --output text 2>&1); then
+    [[ $result == SecureString ]] || { echo 'The shared login key must be a SecureString.' >&2; return 1; }
+  elif [[ $result == *ParameterNotFound* ]]; then
+    if result=$(openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 2>/dev/null |
+      put_parameter "$name" false 2>&1); then
+      return 0
+    fi
+    if [[ $result == *ParameterAlreadyExists* ]]; then
+      [[ $(aws ssm get-parameter --name "$name" --query Parameter.Type --output text) == SecureString ]]
+    else
+      echo 'Could not create the shared login key in Parameter Store.' >&2
+      return 1
+    fi
+  else
+    printf '%s\n' "$result" >&2
+    return 1
+  fi
+}
 
 ensure_random() {
   local name="$prefix/$1" result
@@ -187,6 +214,7 @@ preflight() {
   for stack in "$foundation_stack" "$events" "$runtime" "$services" "$observability"; do check_stack_name "$stack"; done
   [[ $(aws ssm get-parameter --name "$MONGO_PARAMETER_NAME" --query Parameter.Type --output text) == SecureString ]] ||
     { echo 'MONGO_PARAMETER_NAME must point to a SecureString in the deployment region.' >&2; return 1; }
+  check_auth_redis
   echo 'ShipHub deployment preflight passed.'
 }
 
@@ -405,16 +433,18 @@ release() {
     return 1
   fi
   check
+  check_auth_redis
+  require_owned_stack "$foundation_stack"
+  check_stack_name "$runtime"
   if [[ -n ${SHIPHUB_TASK_MONGO_PARAMETER:-} ]]; then
     [[ $(aws ssm get-parameter --name "$SHIPHUB_TASK_MONGO_PARAMETER" --query Parameter.Type --output text) == SecureString ]] ||
       { echo 'The isolated MongoDB parameter must be a SecureString.' >&2; return 1; }
-    check_stack_name "$runtime"
-    deploy_runtime
   fi
+  ensure_login_key
+  deploy_runtime
 
   local dir registry="$account.dkr.ecr.$AWS_REGION.amazonaws.com"
   local name cluster task_arn termination deploy_settings migration_token unauthorized attempt=1 started=$SECONDS
-  require_owned_stack "$foundation_stack"
   dir=$(release_directory)
   cluster=$(out foundation Cluster)
   mkdir -p "$dir"

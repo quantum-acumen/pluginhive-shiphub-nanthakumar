@@ -88,6 +88,7 @@ export async function startServer() {
     config.carrierMockApiKey,
     config.carrierWebhookSecret,
     config.redisUrl,
+    config.loginPrivateKey,
     process.env.OUTBOUND_WEBHOOK_KEY,
   ])
   const pool = createPostgresPool(
@@ -217,6 +218,7 @@ export async function startServer() {
     authService,
     authRedis,
     trustProxyHops: config.trustProxyHops,
+    loginPrivateKey: config.loginPrivateKey,
     baseRates,
     quoteCache,
     rateService,
@@ -236,6 +238,10 @@ export async function startServer() {
       },
       postgres: async () => { await pool.query('SELECT 1') },
       sqs: async () => { if (trackingQueue) await trackingQueue.check() },
+      ...(config.hostedAuth ? { redis: async () => {
+        if (!authRedis?.isReady) throw new Error('Redis is unavailable.')
+        await authRedis.withCommandOptions({ abortSignal: AbortSignal.timeout(500) }).ping()
+      } } : {}),
     },
   })
   const server = createServer(app)

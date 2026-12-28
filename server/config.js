@@ -114,6 +114,12 @@ export function loadConfig(env = process.env, { worker = false, bulkWorker = fal
     throw new Error('TRACKING_SERVICE_INTERNAL_URL is required in production.')
   }
 
+  const trustProxyHops = integer(env, 'TRUST_PROXY_HOPS', 0, { minimum: 0 })
+  const hostedAuth = !worker && nodeEnv === 'production' && trustProxyHops > 0
+  const redisUrl = env.REDIS_URL?.trim() || null
+  const loginPrivateKey = !worker ? secret(env, 'LOGIN_PRIVATE_KEY', { required: hostedAuth }) : null
+  if (hostedAuth && !redisUrl) throw new Error('REDIS_URL is required for hosted login replay protection.')
+
   return {
     nodeEnv,
     logLevel,
@@ -122,7 +128,9 @@ export function loadConfig(env = process.env, { worker = false, bulkWorker = fal
     internalApiHost: env.INTERNAL_API_HOST?.trim() || (nodeEnv === 'production' ? '0.0.0.0' : '127.0.0.1'),
     internalApiPort: integer(env, 'INTERNAL_API_PORT', 4007, { maximum: 65535 }),
     clientOrigin,
-    trustProxyHops: integer(env, 'TRUST_PROXY_HOPS', 0, { minimum: 0 }),
+    trustProxyHops,
+    loginPrivateKey,
+    hostedAuth,
     mongodbUri: databaseAddress(env, 'MONGODB_URI'),
     databaseUrl: databaseAddress(env, 'DATABASE_URL'),
     runStartupMigrations: !worker && runStartupMigrations(env),
@@ -141,7 +149,7 @@ export function loadConfig(env = process.env, { worker = false, bulkWorker = fal
     trackingServiceInternalUrl: env.TRACKING_SERVICE_INTERNAL_URL?.trim()
       ? url(env, 'TRACKING_SERVICE_INTERNAL_URL')
       : null,
-    redisUrl: env.REDIS_URL?.trim() || null,
+    redisUrl,
     openSearchUrl: env.OPENSEARCH_URL?.trim() ? url(env, 'OPENSEARCH_URL') : null,
     searchIndexDelayMs: integer(env, 'SEARCH_INDEX_DELAY_MS', 0, { minimum: 0, maximum: 60000 }),
     trackingVisibilityTimeoutSeconds: integer(env, 'TRACKING_VISIBILITY_TIMEOUT_SECONDS', 60, { maximum: 43200 }),

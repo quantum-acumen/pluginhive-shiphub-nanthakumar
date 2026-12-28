@@ -47,6 +47,7 @@ export function createApp({
   searchIndex,
   authRedis,
   trustProxyHops = 0,
+  loginPrivateKey,
   clientOrigin = 'http://localhost:5173',
   userAdminApiKey = process.env.USER_ADMIN_API_KEY,
   carrierWebhookSecret,
@@ -56,7 +57,7 @@ export function createApp({
 }) {
   const app = express()
   app.set('trust proxy', trustProxyHops)
-  const loginCredentials = createLoginCredentials()
+  const loginCredentials = createLoginCredentials({ privateKeyPem: loginPrivateKey, redis: authRedis })
   const authLimits = createAuthRateLimiters(authRedis)
   app.use((request, response, next) => {
     const incoming = request.get('X-Correlation-ID')

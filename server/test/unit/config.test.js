@@ -122,6 +122,10 @@ test('requires a valid bootstrap admin email and password in production', () => 
     adminEmail: 'admin@example.test',
     adminName: 'ShipHub Admin',
   })
+  const hosted = { ...production, TRUST_PROXY_HOPS: '2' }
+  expect(() => loadConfig(hosted)).toThrow('LOGIN_PRIVATE_KEY is required.')
+  expect(() => loadConfig({ ...hosted, LOGIN_PRIVATE_KEY: 'fixture-key-material'.repeat(2) }))
+    .toThrow('REDIS_URL is required for hosted login replay protection.')
 })
 
 test.each(['DATABASE_URL', 'TRACKING_DATABASE_URL'])('%s requires verified PostgreSQL TLS in production', (name) => {
