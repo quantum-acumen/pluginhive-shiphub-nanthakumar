@@ -34,8 +34,8 @@ export interface SellerProduct { id: string; name: string; category: string }
 
 const productsPath = (sellerId: string) => `/api/v1/products?sellerId=${encodeURIComponent(sellerId)}`
 
-export async function getSellerProducts(sellerId: string) {
-  return (await read<{ data: SellerProduct[] }>(productsPath(sellerId))).data
+export async function getSellerProducts(sellerId: string, revision = 0) {
+  return (await read<{ data: SellerProduct[] }>(productsPath(sellerId), revision)).data
 }
 
 export function addSellerProduct(sellerId: string, product: Omit<SellerProduct, 'id'>) {

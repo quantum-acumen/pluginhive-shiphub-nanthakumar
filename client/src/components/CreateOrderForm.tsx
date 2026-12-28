@@ -14,8 +14,7 @@ interface CreateOrderFormProps {
 }
 
 export default function CreateOrderForm({ isAdmin, activeSellers, assignedSellerId, onSellerChange, sellerId, draft }: CreateOrderFormProps) {
-  const { submitOrder, setCreateError, form, updateForm, formErrors, createError, availability,
-    closeCreate, createLoading, checkingAvailability, checkDraftAvailability } = draft
+  const { submitOrder, setCreateError, form, updateForm, formErrors, createError, closeCreate, createLoading } = draft
   return (
     <form className="order-create-form" onSubmit={submitOrder}
       onInvalid={() => setCreateError('Check the required order, address and package fields.')}>
@@ -112,12 +111,8 @@ export default function CreateOrderForm({ isAdmin, activeSellers, assignedSeller
       </section>
 
       <ErrorMessage message={createError} />
-      {availability?.tone === 'error' && <ErrorMessage message={availability.text} />}
-      {availability?.tone === 'ok' && <p role="status">{availability.text}</p>}
       <div className="form-actions">
         <button className="secondary-button" type="button" disabled={createLoading} onClick={closeCreate}>Cancel</button>
-        <button className="secondary-button" type="button" disabled={checkingAvailability || createLoading}
-          onClick={() => void checkDraftAvailability()}>{checkingAvailability ? 'Checking…' : 'Check service availability'}</button>
         <button className="create-button" type="submit" disabled={createLoading}>
           {createLoading ? 'Creating…' : 'Create order'}
         </button>

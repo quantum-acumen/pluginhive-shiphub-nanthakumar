@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { readFile } from 'node:fs/promises'
+import { readFile, readdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -14,6 +14,7 @@ const stack = 'shiphub-lab-foundation'
 const services = { api: 'order-service', tracking: 'tracking-service', carrier: 'carrier-mock' }
 const tasks = Object.keys(services)
 const names = Object.values(services)
+const imageSha = /^[a-f0-9]{40}$/
 const metricName = 'shiphub_verification_completed_at_milliseconds'
 const redact = (value) => value.replace(/\b\d{12}\b/g, '[account-id]')
   .replace(/\b(?:postgres(?:ql)?|mongodb(?:\+srv)?):\/\/[^\s"'<>]+/gi, '[database-url]')
@@ -37,6 +38,59 @@ async function child(command, file, args = [], env = process.env) {
   } catch (error) {
     throw new Error(redact([error.stdout?.trim(), error.stderr?.trim() || error.message].filter(Boolean).join('\n')))
   }
+}
+
+async function readRelease(directory, sha) {
+  try {
+    const values = await Promise.all([...tasks.map((task) => task + '.arn'), 'migration.arn', 'migration.passed']
+      .map(async (name) => (await readFile(join(directory, sha, name), 'utf8')).trim()))
+    return values.every(Boolean) ? values.slice(0, tasks.length) : null
+  } catch (error) {
+    if (error.code === 'ENOENT') return null
+    throw error
+  }
+}
+
+export async function resolveRelease(directory, deployedRevisions, { sha, replacements = {} } = {}) {
+  if (sha) {
+    const recorded = await readRelease(directory, sha)
+    if (recorded) {
+      const revisions = tasks.map((task, i) => {
+        const replacement = replacements[task]
+        if (!replacement) return recorded[i]
+        if (replacement.split(':').slice(0, -1).join(':') !== recorded[i].split(':').slice(0, -1).join(':') ||
+            !/^[1-9][0-9]*$/.test(replacement.split(':').at(-1))) throw new Error('Invalid replacement revision for ' + task + '.')
+        return replacement
+      })
+      return { sha, revisions }
+    }
+  } else if (Object.values(replacements).some(Boolean)) {
+    throw new Error('Set IMAGE_SHA to the base release when using VERIFY_*_REVISION.')
+  }
+
+  const entries = await readdir(directory, { withFileTypes: true }).catch((error) => {
+    if (error.code === 'ENOENT') return []
+    throw error
+  })
+  const matches = []
+  for (const entry of entries) {
+    if (!entry.isDirectory() || !imageSha.test(entry.name) || entry.name === sha) continue
+    const revisions = await readRelease(directory, entry.name)
+    if (revisions?.every((revision, i) => revision === deployedRevisions[i])) {
+      matches.push({ sha: entry.name, revisions })
+    }
+  }
+  if (!sha && matches.length === 1) return matches[0]
+  if (matches.length > 1) {
+    throw new Error('Multiple recorded releases match ECS. Set IMAGE_SHA to one of: ' + matches.map((match) => match.sha).join(', ') + '.')
+  }
+  if (sha && matches.length === 1) {
+    throw new Error('No complete release record for IMAGE_SHA=' + sha + '. The ECS revisions match ' +
+      matches[0].sha + '. Set IMAGE_SHA to that release or unset it to detect the deployed release.')
+  }
+  throw new Error((sha ? 'No complete release record for IMAGE_SHA=' + sha + '.' : 'No complete release record matches the ECS revisions.') +
+    ' Use the AWS region, SHIPHUB_DEPLOY_STATE and SHIPHUB_TASK_MONGO_PARAMETER from the successful release. ' +
+    ' If this SHA has not been deployed, complete lab.sh release before verifying it.')
 }
 
 async function waitFor(signal, check, timeout = 300_000) {
@@ -133,41 +187,46 @@ async function telemetry(delivery) {
 async function main() {
   const region = process.env.AWS_REGION
   const sha = process.env.IMAGE_SHA
-  if (!region || !/^[a-f0-9]{40}$/.test(sha ?? '') || !process.env.ADMIN_EMAIL) {
-    throw new Error('Set AWS_REGION, IMAGE_SHA and ADMIN_EMAIL for the deployed release.')
+  if (!region || !process.env.ADMIN_EMAIL) {
+    throw new Error('Set AWS_REGION and ADMIN_EMAIL for the deployed release.')
   }
+  if (sha && !imageSha.test(sha)) throw new Error('IMAGE_SHA must be a 40-character release SHA.')
   let stage = '1 ECS rollout'
   try {
     const { Account } = await aws('sts', 'get-caller-identity')
     const state = process.env.SHIPHUB_DEPLOY_STATE || '/tmp/' + lab + '-' + process.getuid() + '-' + Account + '-' + region
     const { Stacks: [foundation] } = await aws('cloudformation', 'describe-stacks', '--stack-name', stack)
     const generation = foundation.StackId.split('/').at(-1)
+    if (!/^[a-f0-9-]{36}$/.test(generation)) throw new Error('Could not identify the live ShipHub foundation.')
     const outputs = Object.fromEntries(foundation.Outputs.map(({ OutputKey, OutputValue }) => [OutputKey, OutputValue]))
     const binding = process.env.SHIPHUB_TASK_MONGO_PARAMETER
+    if (binding && !/^\/shiphub-lab\/runtime\/isolated\/[a-z0-9-]+$/.test(binding)) {
+      throw new Error('SHIPHUB_TASK_MONGO_PARAMETER must name an isolated deployment SSM parameter.')
+    }
     const mongoBinding = binding ? 'isolated-' + binding.split('/').at(-1) : 'standard'
-    const release = join(state, 'releases', generation, 'observability', mongoBinding, sha)
-    const revisions = await Promise.all(tasks.map(async (task) => {
-      const recorded = (await readFile(join(release, task + '.arn'), 'utf8')).trim()
-      const drill = process.env['VERIFY_' + task.toUpperCase() + '_REVISION']
-      if (!drill) return recorded
-      if (drill.split(':').slice(0, -1).join(':') !== recorded.split(':').slice(0, -1).join(':') ||
-          !/^[1-9][0-9]*$/.test(drill.split(':').at(-1))) throw new Error('Invalid replacement revision for ' + task + '.')
-      return drill
-    }))
     const result = await aws('ecs', 'describe-services', '--cluster', outputs.Cluster, '--services',
       ...tasks.map((task) => lab + '-' + task))
+    const deployed = tasks.map((task) => result.services.find(({ serviceName }) => serviceName === lab + '-' + task))
+    if (deployed.some((service) => !service?.taskDefinition)) {
+      throw new Error('All three ShipHub ECS services must exist. Complete lab.sh release before verifying.')
+    }
+    const directory = join(state, 'releases', generation, 'observability', mongoBinding)
+    const release = await resolveRelease(directory, deployed.map(({ taskDefinition }) => taskDefinition), {
+      sha, replacements: Object.fromEntries(tasks.map((task) => [task, process.env['VERIFY_' + task.toUpperCase() + '_REVISION']])),
+    })
     for (const [i, task] of tasks.entries()) {
-      const service = result.services.find(({ serviceName }) => serviceName === lab + '-' + task)
-      if (service?.status !== 'ACTIVE' || service.taskDefinition !== revisions[i] || service.desiredCount !== 1 ||
+      const service = deployed[i]
+      if (service.status !== 'ACTIVE' || service.taskDefinition !== release.revisions[i] || service.desiredCount !== 1 ||
           service.pendingCount !== 0 || service.runningCount !== service.desiredCount || service.deployments.length !== 1 ||
           service.deployments[0].rolloutState !== 'COMPLETED') throw new Error(task + ' is not settled on the expected revision.')
     }
-    console.log('PASS 1 ECS rollout · api, tracking, carrier')
+    console.log('PASS 1 ECS rollout · api, tracking, carrier · ' + release.sha)
 
     stage = '2 readiness and public isolation'
     // Reuse the deployment ALB and dependency checks after verifying the intended revisions.
-    console.log(await child('bash', '../lab.sh', ['status']))
-    console.log(await child('bash', '../lab.sh', ['probe']))
+    const releaseEnv = { ...process.env, SHIPHUB_DEPLOY_STATE: state, IMAGE_SHA: release.sha }
+    console.log(await child('bash', '../lab.sh', ['status'], releaseEnv))
+    console.log(await child('bash', '../lab.sh', ['probe'], releaseEnv))
     console.log('PASS 2 readiness and public isolation')
 
     stage = '3 delivered shipment'
@@ -175,7 +234,7 @@ async function main() {
     const startedAt = Date.now()
     console.log('Run ' + correlationId + ' started ' + new Date(startedAt).toISOString())
     const delivery = JSON.parse(await child('node', 'journey.mjs', ['verify', correlationId], {
-      ...process.env, SHIPHUB_ORIGIN: 'https://' + outputs.PublicHostname,
+      ...releaseEnv, SHIPHUB_ORIGIN: 'https://' + outputs.PublicHostname,
     }))
     console.log('PASS 3 delivered shipment ' + JSON.stringify(delivery))
 

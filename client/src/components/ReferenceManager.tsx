@@ -12,7 +12,6 @@ import {
   createSeller,
   deleteSeller,
   getCarriers,
-  getPermittedCarriers,
   listCarrierPage,
   getSellers,
   updateCarrier,
@@ -21,42 +20,13 @@ import {
 import type {
   Carrier,
   CarrierInput,
-  PermittedCarrier,
   Seller,
   SellerInput,
 } from '../api/references'
 import { toast } from 'react-toastify'
 
-type ReferenceKind = 'sellers' | 'carriers' | 'permitted'
-
-function ReferenceManager({ kind }: { kind: ReferenceKind }) {
-  if (kind === 'sellers') return <SellersPanel />
-  return kind === 'carriers' ? <CarriersPanel /> : <PermittedCarriersPanel />
-}
-
-function PermittedCarriersPanel() {
-  const [carriers, setCarriers] = useState<PermittedCarrier[] | null>(null)
-  const [error, setError] = useState<string | null>(null)
-  useEffect(() => {
-    let active = true
-    getPermittedCarriers().then((items) => {
-      if (active) setCarriers(items)
-    }).catch((cause: unknown) => {
-      if (active) setError(errorMessage(cause, 'Unable to load your carriers.'))
-    })
-    return () => { active = false }
-  }, [])
-  return (
-    <section aria-labelledby="permitted-carriers-heading">
-      <h1 id="permitted-carriers-heading">Your carriers</h1>
-      {error ? <ErrorMessage message={error} />
-        : carriers === null ? <p className="message" role="status">Loading carriers…</p>
-        : carriers.length ? <ul>{carriers.map((carrier) => (
-          <li key={carrier.id}>{carrier.name}{carrier.hasRateIntegration ? '' : ' (rates unavailable)'}</li>
-        ))}</ul>
-        : <p className="message">No active carriers are assigned to your account. Contact an administrator to request access.</p>}
-    </section>
-  )
+function ReferenceManager({ kind }: { kind: 'sellers' | 'carriers' }) {
+  return kind === 'sellers' ? <SellersPanel /> : <CarriersPanel />
 }
 
 function SellersPanel() {

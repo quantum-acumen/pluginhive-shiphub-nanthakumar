@@ -136,22 +136,15 @@ export function createRateService({ orderService, carrierClient, listPermittedCa
     return { rates: rates.sort(sortRates), unavailableCarriers }
   }
 
-  async function availability(shipment, sellerId) {
-    // Reuse the live carrier, catalog, and seller eligibility checks used for quotes.
-    requireDomesticShipment(shipment)
-    const { rates, unavailableCarriers } = await authorizedRates({ sellerId }, shipment)
-    return { services: rates.map(({ carrierCode, carrierName, serviceName }) => ({ carrierCode, carrierName, serviceName })), unavailableCarriers }
-  }
-
   return {
-    availability,
     async requireAvailability(shipment, sellerId) {
-      const result = await availability({
+      requireDomesticShipment(shipment)
+      const { rates, unavailableCarriers } = await authorizedRates({ sellerId }, {
         ...shipment,
         originPostalCode: shipment.senderAddress?.postalCode,
         destinationPostalCode: shipment.receiverAddress?.postalCode,
-      }, sellerId)
-      if (!result.services.length) requireAvailableServices(result.unavailableCarriers)
+      })
+      if (!rates.length) requireAvailableServices(unavailableCarriers)
     },
     async validateForLabel(order) {
       const { shipment } = await getOrderShipment(order.id, order.selectedRate.dimensions, order.sellerId)

@@ -56,7 +56,6 @@ const trackingTimeFormatter = new Intl.DateTimeFormat('en', {
   dateStyle: 'medium',
   timeStyle: 'short',
 })
-const trackingPollIntervalMs = 8000
 
 function FulfilmentPanel({ order, trackingRevision, onOrderUpdated, onLabelGenerated }: FulfilmentPanelProps) {
   const [draftDimensions, setDimensions] = useState<PackageDimensions>(defaultPackageDimensions)
@@ -85,11 +84,6 @@ function FulfilmentPanel({ order, trackingRevision, onOrderUpdated, onLabelGener
       timeLabel: trackingTimeFormatter.format(new Date(event.occurredAt)),
     })) ?? []
   ), [events])
-  const shipmentStatus = shipment?.status
-  const shouldPoll = shipmentStatus !== undefined &&
-    shipmentStatus !== 'Delivered' && shipmentStatus !== 'Cancelled' &&
-    !shipmentLoading && !manifestLoading && !statusLoading
-
   const refreshShipment = async () => {
     setShipmentLoading(true)
     setShipmentError(null)
@@ -111,7 +105,10 @@ function FulfilmentPanel({ order, trackingRevision, onOrderUpdated, onLabelGener
     let active = true
     getShipment(order.id, trackingRevision)
       .then((result) => {
-        if (active) setShipment(result)
+        if (active) {
+          setShipment(result)
+          setShipmentError(null)
+        }
       })
       .catch((cause: unknown) => {
         if (active) {
@@ -127,36 +124,6 @@ function FulfilmentPanel({ order, trackingRevision, onOrderUpdated, onLabelGener
       active = false
     }
   }, [order.id, trackingRevision])
-
-  useEffect(() => {
-    if (!shouldPoll) return
-    let active = true
-    let timer: number
-
-    async function poll() {
-      try {
-        const [currentShipment, currentOrder] = await Promise.all([
-          getShipment(order.id, trackingRevision),
-          getOrder(order.id, trackingRevision),
-        ])
-        if (active) {
-          setShipmentError(null)
-          setShipment(currentShipment)
-          onOrderUpdated(currentOrder)
-        }
-      } catch {
-        // Automatic refresh failures are retried on the next poll.
-      } finally {
-        if (active) timer = window.setTimeout(poll, trackingPollIntervalMs)
-      }
-    }
-
-    timer = window.setTimeout(poll, trackingPollIntervalMs)
-    return () => {
-      active = false
-      window.clearTimeout(timer)
-    }
-  }, [onOrderUpdated, order.id, shouldPoll, trackingRevision])
 
   // Rate Comparison Step 01 -> Start a quote request for this order and package dimensions.
   const requestRates = async (event: FormEvent<HTMLFormElement>) => {

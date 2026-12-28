@@ -14,7 +14,8 @@ export function createCarriersRouter(service, authenticate = createUserAdminAuth
       if (request.auth.role !== 'seller' || !request.auth.sellerId) {
         throw new HttpError(403, 'FORBIDDEN', 'Seller access is required.')
       }
-      response.json({ data: await service.listPermittedCarriers(request.auth.sellerId) })
+      const data = await service.listPermittedCarriers(request.auth.sellerId, { includeServices: true })
+      response.set('Cache-Control', 'private, no-store').json({ data })
     }))
   }
   if (baseRates) {

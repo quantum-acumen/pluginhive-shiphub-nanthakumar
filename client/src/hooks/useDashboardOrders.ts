@@ -8,7 +8,7 @@ import { useDashboardLiveUpdates } from './useDashboardLiveUpdates'
 
 interface DashboardOrdersOptions {
   isAdmin: boolean
-  pollingEnabled: boolean
+  ordersActive: boolean
   getAccessToken: () => string | null
   userId: string | undefined
   showOrders: () => void
@@ -26,7 +26,7 @@ function keepKnownLabel(current: ShippingOrder | null, updated: ShippingOrder): 
 }
 
 export function useDashboardOrders({
-  isAdmin, pollingEnabled, getAccessToken, userId, showOrders,
+  isAdmin, ordersActive, getAccessToken, userId, showOrders,
 }: DashboardOrdersOptions) {
   const [orders, setOrders] = useState<OrderListRow[]>([])
   const [page, setPage] = useState(1)
@@ -54,10 +54,11 @@ export function useDashboardOrders({
 
   const refreshOrders = useCallback(() => setOrdersReload((revision) => revision + 1), [])
   const { liveStatus, orderReadsReady } = useDashboardLiveUpdates({
-    getAccessToken, userId, pollingEnabled, isAdmin, selectedId, filtered,
+    getAccessToken, userId, pollingEnabled: ordersActive, selectedId,
     onRefresh(changedOrderIds) {
-      refreshOrders()
-      if (selectedId && (!changedOrderIds || changedOrderIds.has(selectedId))) {
+      if (!ordersActive) return
+      if (!selectedId) refreshOrders()
+      else if (!changedOrderIds || changedOrderIds.has(selectedId)) {
         setDetailReload((revision) => revision + 1)
       }
     },
@@ -77,7 +78,7 @@ export function useDashboardOrders({
   }, [])
 
   useEffect(() => {
-    if (!orderReadsReady) return
+    if (!ordersActive || selectedId || !orderReadsReady) return
     let active = true
     const resultRequest = filtered
       ? fetchOrderSearch(orderSearch, page, 10, filters, ordersReload)
@@ -119,10 +120,10 @@ export function useDashboardOrders({
     return () => {
       active = false
     }
-  }, [orderSearch, filters, filtered, isAdmin, orderReadsReady, ordersReload, page])
+  }, [orderSearch, filters, filtered, isAdmin, orderReadsReady, ordersActive, ordersReload, page, selectedId])
 
   useEffect(() => {
-    if (!orderReadsReady || !selectedId) return
+    if (!ordersActive || !orderReadsReady || !selectedId) return
 
     let active = true
     getOrder(selectedId, detailReload)
@@ -147,7 +148,7 @@ export function useDashboardOrders({
     return () => {
       active = false
     }
-  }, [detailReload, orderReadsReady, selectedId])
+  }, [detailReload, orderReadsReady, ordersActive, selectedId])
 
   const openOrder = useCallback((id: string) => {
     window.location.hash = `/orders/${encodeURIComponent(id)}`

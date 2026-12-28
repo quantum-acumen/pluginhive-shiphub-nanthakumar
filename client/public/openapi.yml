@@ -140,57 +140,6 @@ paths:
         '403': { $ref: '#/components/responses/Error' }
         '404': { $ref: '#/components/responses/Error' }
         '429': { $ref: '#/components/responses/Error' }
-  /service-availability:
-    post:
-      summary: Check eligible carrier services
-      description: Requires availability:read.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [origin, destination, senderCountryCode, receiverCountryCode, weightKg, dimensions]
-              properties:
-                origin: { type: string }
-                destination: { type: string }
-                senderCountryCode: { type: string }
-                receiverCountryCode: { type: string }
-                originPostalCode: { type: string }
-                destinationPostalCode: { type: string }
-                packageCount: { type: integer }
-                weightKg: { type: number }
-                shipmentType: { type: string, description: Shipment classification including historical orders }
-                productId: { type: string }
-                productQuantity: { type: integer, minimum: 1 }
-                dimensions: { $ref: '#/components/schemas/Dimensions' }
-            example:
-              origin: Chennai
-              destination: Bengaluru
-              senderCountryCode: IN
-              receiverCountryCode: IN
-              originPostalCode: '600001'
-              destinationPostalCode: '560001'
-              packageCount: 1
-              weightKg: 1.5
-              dimensions: { lengthCm: 20, widthCm: 10, heightCm: 10 }
-      responses:
-        '200':
-          description: Eligible services and any business restrictions.
-          content:
-            application/json:
-              example: { services: [], unavailableCarriers: [{ carrierCode: carrier, reason: unsupported_destination }] }
-              schema:
-                type: object
-                properties:
-                  services: { type: array, items: { type: object } }
-                  unavailableCarriers: { type: array, items: { type: object } }
-        '400': { $ref: '#/components/responses/Error' }
-        '401': { $ref: '#/components/responses/Error' }
-        '403': { $ref: '#/components/responses/Error' }
-        '409': { $ref: '#/components/responses/Error' }
-        '429': { $ref: '#/components/responses/Error' }
-        '503': { $ref: '#/components/responses/Error' }
 components:
   securitySchemes:
     sellerKey:

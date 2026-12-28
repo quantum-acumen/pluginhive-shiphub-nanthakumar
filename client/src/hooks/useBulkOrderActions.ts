@@ -1,11 +1,11 @@
 import { useEffect, useState } from 'react'
 import { getCarrierRates, getOrder } from '../api/orders'
-import { request } from '../api/request'
+import { read } from '../api/request'
 import type { OrderListRow, ShippingOrder } from '../types/order'
 import { errorMessage } from '../utils/errorHandler'
 import { defaultPackageDimensions } from '../utils/shipmentDraft'
 
-export function useBulkOrderActions(orders: OrderListRow[], isAdmin: boolean) {
+export function useBulkOrderActions(orders: OrderListRow[], isAdmin: boolean, featuresNeeded: boolean) {
   const [bulkOpen, setBulkOpen] = useState<'import' | 'labels'>()
   const [bulkSelection, setBulkSelection] = useState<Set<string>>(new Set())
   const [bulkLabelOrders, setBulkLabelOrders] = useState<ShippingOrder[]>([])
@@ -23,11 +23,17 @@ export function useBulkOrderActions(orders: OrderListRow[], isAdmin: boolean) {
   }[bulkStatus]
   const [webhookEnabled, setWebhookEnabled] = useState(false)
   useEffect(() => {
-    request<{ bulkJobs: boolean; outboundWebhooks: boolean }>('/api/v1/features').then(({ bulkJobs, outboundWebhooks }) => {
+    if (!featuresNeeded || bulkStatus !== 'checking') return
+    let active = true
+    read<{ bulkJobs: boolean; outboundWebhooks: boolean }>('/api/v1/features').then(({ bulkJobs, outboundWebhooks }) => {
+      if (!active) return
       setBulkStatus(bulkJobs ? 'available' : 'disabled')
       setWebhookEnabled(outboundWebhooks)
-    }).catch(() => setBulkStatus('unreachable'))
-  }, [])
+    }).catch(() => {
+      if (active) setBulkStatus('unreachable')
+    })
+    return () => { active = false }
+  }, [featuresNeeded, bulkStatus])
   const selectedRows = orders.filter(({ id }) => bulkSelection.has(id))
 
   async function checkBulkRates(reviewOnly: boolean) {

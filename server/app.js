@@ -23,7 +23,6 @@ import { randomUUID } from 'node:crypto'
 import { httpTracingMiddleware } from '../observability/tracing.js'
 import { logger } from './logger.js'
 import { createIntegrationRouter, createPublicRouter } from './routes/integrations.js'
-import { createAvailabilityHandler } from './controllers/availabilityController.js'
 import { createLoginCredentials } from './services/loginCredentials.js'
 import { createAuthRateLimiters } from './middleware/authRateLimit.js'
 
@@ -166,13 +165,9 @@ export function createApp({
     response.set('Cache-Control', 'private, no-store').json(await listDashboardOrders(request.query, sellerId))
   })
   const jwtAdminAuth = createAdminAuth(authService, null)
-  if (rateService?.availability) {
-    const availability = createAvailabilityHandler({ rateService, referenceService, userService })
-    app.post('/api/v1/service-availability', authenticate, availability)
-    if (integrationKeys) {
-      app.use('/api/v1/integrations', createIntegrationRouter(integrationKeys, authenticate, outboundWebhooks))
-      app.use('/public/v1', createPublicRouter({ keys: integrationKeys, orderService, shipmentService, availability, bulkJobs }))
-    }
+  if (integrationKeys) {
+    app.use('/api/v1/integrations', createIntegrationRouter(integrationKeys, authenticate, outboundWebhooks))
+    app.use('/public/v1', createPublicRouter({ keys: integrationKeys, orderService, shipmentService, bulkJobs }))
   }
   app.get('/api/v1/features', (_request, response) => response.json({ bulkJobs: Boolean(bulkJobs), outboundWebhooks: Boolean(outboundWebhooks) }))
   app.use('/api/v1/auth', createAuthRouter(authService, loginCredentials, authLimits))

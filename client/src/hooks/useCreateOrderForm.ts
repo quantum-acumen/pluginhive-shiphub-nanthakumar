@@ -2,7 +2,6 @@ import { useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { toast } from 'react-toastify'
 import { createOrder as createOrderRequest } from '../api/orders'
-import { request } from '../api/request'
 import type { CreateOrderInput, ShippingOrder } from '../types/order'
 import { ApiError, errorMessage, fieldErrorsFor } from '../utils/errorHandler'
 import { countriesDiffer, defaultPackageDimensions, domesticRouteMessage } from '../utils/shipmentDraft'
@@ -52,9 +51,6 @@ export function useCreateOrderForm(isAdmin: boolean, assignedSellerId: string, o
   const [createError, setCreateError] = useState<string | null>(null)
   const [formErrors, setFormErrors] = useState<OrderFieldErrors>({})
   const [form, setForm] = useState<CreateOrderInput>(emptyOrderForm)
-  const [availability, setAvailability] = useState<{ tone: 'ok' | 'error'; text: string }>()
-  const [checkingAvailability, setCheckingAvailability] = useState(false)
-  const availabilityRequest = useRef(0)
   const submissionKey = useRef<string | null>(null)
 
   function closeCreate() {
@@ -68,9 +64,6 @@ export function useCreateOrderForm(isAdmin: boolean, assignedSellerId: string, o
   }
 
   const updateForm = (changes: Partial<CreateOrderInput>) => {
-    availabilityRequest.current++
-    setAvailability(undefined)
-    setCheckingAvailability(false)
     setForm((current) => ({ ...current, ...changes }))
     setFormErrors((current) => {
       const changedFields = Object.keys(changes) as (keyof CreateOrderInput)[]
@@ -82,50 +75,6 @@ export function useCreateOrderForm(isAdmin: boolean, assignedSellerId: string, o
       return next
     })
     submissionKey.current = null
-  }
-
-  async function checkDraftAvailability() {
-    if (countriesDiffer(form)) {
-      setAvailability({ tone: 'error', text: domesticRouteMessage })
-      return
-    }
-    if (!form.senderAddress?.countryCode || !form.receiverAddress?.countryCode || !form.dimensions) {
-      setAvailability({ tone: 'error', text: 'Enter both addresses and package dimensions first.' })
-      return
-    }
-    const version = ++availabilityRequest.current
-    setCheckingAvailability(true)
-    setAvailability(undefined)
-    try {
-      const { services, unavailableCarriers } = await request<{
-        services: { carrierName: string; serviceName: string }[]
-        unavailableCarriers: { reason: string }[]
-      }>('/api/v1/service-availability', {
-        method: 'POST',
-        body: JSON.stringify({
-          origin: form.senderAddress.city, destination: form.receiverAddress.city,
-          senderCountryCode: form.senderAddress.countryCode, receiverCountryCode: form.receiverAddress.countryCode,
-          originPostalCode: form.senderAddress.postalCode || undefined, destinationPostalCode: form.receiverAddress.postalCode || undefined,
-          ...(isAdmin ? { sellerId: assignedSellerId } : {}),
-          productId: form.productId,
-          dimensions: form.dimensions, weightKg: form.weightKg, packageCount: form.packageCount, shipmentType: 'DOMESTIC',
-        }),
-      })
-      if (version !== availabilityRequest.current) return
-      const reasons: Record<string, string> = {
-        unsupported_origin: 'Unsupported origin.', unsupported_destination: 'Unsupported destination.',
-        unsupported_shipment_type: 'Unsupported shipment type.', unsupported_weight: 'The package exceeds the maximum weight.',
-        unsupported_dimensions: 'The package exceeds the maximum dimensions.', unavailable: 'A carrier is temporarily unavailable.',
-      }
-      const explanations = [...new Set(unavailableCarriers.flatMap(({ reason }) => reasons[reason] ? [reasons[reason]] : []))]
-      setAvailability(services.length
-        ? { tone: 'ok', text: [...new Set(services.map(({ carrierName, serviceName }) => `${carrierName} · ${serviceName}`))].join('; ') }
-        : { tone: 'error', text: explanations.join(' ') || 'No eligible carrier services.' })
-    } catch (cause) {
-      if (version === availabilityRequest.current) setAvailability({ tone: 'error', text: errorMessage(cause, 'Could not check service availability.') })
-    } finally {
-      if (version === availabilityRequest.current) setCheckingAvailability(false)
-    }
   }
 
   // Order Step 01 -> Submitting the create form runs this handler. The submit button is disabled while createLoading is true.
@@ -182,5 +131,5 @@ export function useCreateOrderForm(isAdmin: boolean, assignedSellerId: string, o
   }
 
   return { createOpen, createLoading, createError, setCreateOpen, setCreateError, closeCreate, toggleCreate,
-    formErrors, form,  availability, checkingAvailability, updateForm, checkDraftAvailability, submitOrder }
+    formErrors, form, updateForm, submitOrder }
 }

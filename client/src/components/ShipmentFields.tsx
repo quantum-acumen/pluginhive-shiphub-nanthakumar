@@ -83,7 +83,7 @@ export function ProductPicker({ sellerId, value, onChange, compact }: {
     if (!sellerId) return
     let active = true
     // Product Selection Step 01 -> Load the selected seller's catalog from GET /api/v1/products.
-    getSellerProducts(sellerId).then((items) => {
+    getSellerProducts(sellerId, revision).then((items) => {
       if (active) setProducts(items)
     }).catch((cause: unknown) => {
       if (active) setError(errorMessage(cause, 'Unable to load this seller’s products.'))

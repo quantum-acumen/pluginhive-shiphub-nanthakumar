@@ -5,9 +5,7 @@ interface DashboardLiveOptions {
   getAccessToken: () => string | null
   userId: string | undefined
   pollingEnabled: boolean
-  isAdmin: boolean
   selectedId: string | null
-  filtered: boolean
   onRefresh: (changedOrderIds?: ReadonlySet<string>) => void
 }
 
@@ -17,7 +15,7 @@ const shipmentRefreshMaxWaitMs = 400
 const dashboardPollMs = 3000
 
 export function useDashboardLiveUpdates({
-  getAccessToken, userId, pollingEnabled, isAdmin, selectedId, filtered, onRefresh,
+  getAccessToken, userId, pollingEnabled, selectedId, onRefresh,
 }: DashboardLiveOptions) {
   const [liveStatus, setLiveStatus] = useState<'connecting' | 'connected' | 'disconnected'>(
     () => getAccessToken() ? 'connecting' : 'disconnected',
@@ -30,13 +28,14 @@ export function useDashboardLiveUpdates({
     const refresh = () => {
       if (document.visibilityState === 'visible') refreshLiveOrders()
     }
-    const id = window.setInterval(refresh, liveStatus === 'connected' ? 15000 : dashboardPollMs)
+    const interval = liveStatus === 'connected' ? (selectedId ? 8000 : 15000) : dashboardPollMs
+    const id = window.setInterval(refresh, interval)
     document.addEventListener('visibilitychange', refresh)
     return () => {
       window.clearInterval(id)
       document.removeEventListener('visibilitychange', refresh)
     }
-  }, [pollingEnabled, isAdmin, selectedId, filtered, liveStatus])
+  }, [pollingEnabled, selectedId, liveStatus])
 
   useEffect(() => {
     const token = getAccessToken()

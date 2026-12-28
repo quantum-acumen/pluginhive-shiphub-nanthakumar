@@ -95,6 +95,10 @@ for (const role of ['seller', 'admin'] as const) {
       await page.setViewportSize({ width: 390, height: 844 })
       await page.emulateMedia({ colorScheme: 'dark' })
     }
+    let productReads = 0
+    page.on('request', (request) => {
+      if (new URL(request.url()).pathname === '/api/v1/products') productReads++
+    })
     await mockShippingApi(page, role)
     await page.goto('/')
     await page.getByLabel('Email').fill(`${role}@example.test`)
@@ -102,6 +106,7 @@ for (const role of ['seller', 'admin'] as const) {
     await page.getByRole('button', { name: 'Sign in' }).click()
 
     await page.getByRole('button', { name: 'Create order', exact: true }).click()
+    await expect(page.getByRole('button', { name: 'Check service availability' })).toHaveCount(0)
     if (role === 'admin') await expect(page.getByRole('combobox', { name: 'Seller', exact: true })).toHaveValue(seller.id)
     await page.getByRole('combobox', { name: 'Product', exact: true }).selectOption(product.id)
     await page.getByLabel('Customer name').fill(order.customerName)
@@ -151,7 +156,73 @@ for (const role of ['seller', 'admin'] as const) {
     await popup.getByRole('button', { name: 'Print label' }).click()
     await expect(popup.locator('body')).toHaveAttribute('data-printed', 'true')
     await expect(page.getByRole('button', { name: 'Open printable label' })).toBeVisible()
+    expect(productReads).toBe(1)
     await expect(page.getByRole('button', { name: 'Edit order' })).toBeDisabled()
     await expect(page.getByText('Order is locked', { exact: true })).toBeVisible()
   })
 }
+
+test('seller carrier cards load only their page data', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.clock.install()
+  await mockShippingApi(page, 'seller')
+  const carrierPath = '/api/v1/carriers/permitted'
+  const availabilityPath = '/api/v1/service-availability'
+  const counts = new Map<string, number>()
+  page.on('request', (request) => {
+    const path = new URL(request.url()).pathname
+    counts.set(path, (counts.get(path) ?? 0) + 1)
+  })
+
+  const carriers = [
+    { id: 'coastal', name: 'Coastal Cargo', code: 'coastal', isActive: true, hasRateIntegration: true,
+      services: [{ id: 'standard', name: 'Standard', minimumDeliveryDays: 3, maximumDeliveryDays: 5, maximumWeightKg: 25, currencies: ['USD'] }] },
+    { id: 'express', name: 'Mock Express', code: 'mock', isActive: true, hasRateIntegration: false, services: [] },
+  ]
+  let permittedRequests = 0
+  let resolveFirstRequest!: () => void
+  const firstRequest = new Promise<void>((resolve) => { resolveFirstRequest = resolve })
+  await page.route(`**${carrierPath}`, async (route) => {
+    expect(route.request().headers().authorization).toBe(`Bearer ${token}`)
+    if (++permittedRequests === 1) {
+      await firstRequest
+      return route.fulfill({ status: 500, json: {} })
+    }
+    return route.fulfill({ json: { data: permittedRequests === 2 ? carriers : [] } })
+  })
+  await page.goto('/')
+  await page.getByLabel('Email').fill('seller@example.test')
+  await page.getByLabel('Password').fill(password)
+  await page.getByRole('button', { name: 'Sign in' }).click()
+  await expect(page.getByText('No shipping orders yet.')).toBeVisible()
+  const orderReads = counts.get('/api/v1/dashboard/orders')
+  await page.getByRole('button', { name: 'Carriers', exact: true }).click()
+  await expect(page.getByText('Loading carriers…')).toBeVisible()
+  resolveFirstRequest()
+  await expect(page.getByRole('alert')).toBeVisible()
+  await page.getByRole('button', { name: 'Retry' }).click()
+  await expect(page.getByText('2 assigned carriers')).toBeVisible()
+  await expect(page.getByRole('button', { name: /add carrier|edit carrier|configure rates/i })).toHaveCount(0)
+
+  await page.getByRole('searchbox', { name: 'Search carriers' }).fill('coastal')
+  await expect(page.getByRole('heading', { name: 'Mock Express' })).toHaveCount(0)
+  await page.getByText('View services', { exact: true }).click()
+  const table = page.getByRole('table', { name: 'Coastal Cargo services' })
+  await expect(table.getByRole('row', { name: /Standard.*3–5 days.*25 kg.*USD/ })).toBeVisible()
+
+  await expect(page.getByText('Check domestic service availability', { exact: true })).toHaveCount(0)
+  await expect(page.getByText('Active', { exact: true })).toBeVisible()
+
+  await page.clock.runFor(3500)
+  expect(counts.get('/api/v1/dashboard/orders')).toBe(orderReads)
+  expect(counts.get('/api/v1/products') ?? 0).toBe(0)
+  expect(counts.get('/api/v1/features')).toBe(1)
+  expect(counts.get(carrierPath)).toBe(2)
+  expect(counts.get(availabilityPath) ?? 0).toBe(0)
+
+  await page.getByRole('button', { name: 'Orders', exact: true }).click()
+  await expect(page.getByText('No shipping orders yet.')).toBeVisible()
+  await page.getByRole('button', { name: 'Carriers', exact: true }).click()
+  await expect(page.getByText('No active carriers are assigned to your account.', { exact: false })).toBeVisible()
+  expect(counts.get(carrierPath)).toBe(3)
+})

@@ -822,7 +822,7 @@ The composite primary key prevents duplicate assignments. A partial index suppor
 | --- | --- |
 | `POST /api/v1/sellers`, `PATCH /api/v1/sellers/:id` | Admin can submit `carrierIds` as the full permission set. An empty array revokes all assignments. Omitting it leaves the set unchanged. |
 | `GET /api/v1/carriers`, `POST /api/v1/carriers`, `PATCH /api/v1/carriers/:id` | Admin lists, creates, and edits carrier records. `isActive` controls availability. The existing DELETE endpoint deactivates the record and preserves its references. New records require a unique code and an HTTPS tracking URL template containing `{trackingNumber}`. Live rates require a configured carrier integration. |
-| `GET /api/v1/carriers/permitted` | Seller receives active assigned carriers with their rate integration status. |
+| `GET /api/v1/carriers/permitted` | Seller receives active assigned carriers and summaries of active, effective domestic services. The authenticated session supplies the seller ID. |
 | `POST /api/v1/orders/:id/rates`, `POST /api/v1/orders/:id/rate` | Scope to the persisted order seller and recheck permissions before returning quotes or saving the selection. Only assigned carriers with a configured integration are queried for rates. |
 | `POST /api/v1/orders/:id/shipments/labels` | Recheck the selected carrier before requesting a new label. A saved label can still be opened or retried after permissions change. |
 | `PATCH /api/v1/orders/:id/status`, GraphQL `updateOrderStatus` | Admin cancellation requires a Pending unlabelled order with no unresolved label request. Conflict responses identify an in-progress request, a label that cannot be voided, or an ineligible order status. |
@@ -874,7 +874,6 @@ Carrier webhook processing validates the signature, stores events in shipment hi
 | --- | --- |
 | File imports | `POST /api/v1/orders/bulk`, `GET /api/v1/orders/bulk/:jobId`, `GET /api/v1/orders/bulk/:jobId/errors`, `POST /api/v1/orders/bulk/:jobId/confirm`, `POST /api/v1/orders/bulk/:jobId/retry` |
 | Bulk labels | `POST /api/v1/orders/labels/bulk`, `GET /api/v1/orders/labels/bulk/:jobId`, `POST /api/v1/orders/labels/bulk/:jobId/retry` |
-| Availability | `POST /api/v1/service-availability` and `POST /public/v1/service-availability` |
 | Public orders | `POST` and `GET /public/v1/orders`, `POST /public/v1/orders/bulk`, `GET /public/v1/orders/bulk/:jobId`, `GET /public/v1/orders/:orderId`, `GET /public/v1/orders/:orderId/tracking` |
 | Seller integration settings | `/api/v1/integrations/keys` and `/api/v1/integrations/webhooks` |
 

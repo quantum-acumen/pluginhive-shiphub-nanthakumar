@@ -25,7 +25,9 @@ bash infra/aws/deploy/lab.sh release
 node infra/aws/deploy/verification/verify.mjs
 ```
 
-`snapshot` hashes an archive of application inputs from the working tree. This supports verification of an uncommitted application snapshot. A clean commit still works with `IMAGE_SHA="$(git rev-parse HEAD)"`. The verifier checks the three recorded ECS revisions before making requests. Socket.IO uses long polling so the seller keeps a live subscription through either front door. The test submits each carrier milestone through the private carrier endpoint and waits for that status before submitting the next one.
+`snapshot` hashes an archive of application inputs from the working tree. This supports verification of an uncommitted application snapshot. A clean commit still works with `IMAGE_SHA="$(git rev-parse HEAD)"` when releasing that commit. For an existing deployment, use the SHA from the successful release. You can also run `env -u IMAGE_SHA node infra/aws/deploy/verification/verify.mjs` to detect it. Detection requires exactly one completed local release record whose three task definitions match ECS in the selected foundation and MongoDB binding. Keep `SHIPHUB_DEPLOY_STATE` and `SHIPHUB_TASK_MONGO_PARAMETER` set as they were during release. Fault drills require an explicit base `IMAGE_SHA`.
+
+Socket.IO uses long polling so the seller keeps a live subscription through either front door. The test submits each carrier milestone through the private carrier endpoint and waits for that status before submitting the next one.
 
 Save the verifier output, the named dashboard, and the X-Ray trace for the printed run ID before cleanup. Run drills below one at a time. Finish with `bash infra/aws/deploy/lab.sh destroy` and keep the Budget. Retain the teardown lines for zero ECS tasks/services, the deleted NAT gateway, released public IPv4 allocation, and absent ALB and RDS instance. The dashboard and log groups are removed with their stacks. If you created a MongoDB instance specifically for this lab, also verify removal with its provider.
 

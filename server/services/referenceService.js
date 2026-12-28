@@ -74,7 +74,13 @@ export function createReferenceService(repository, { quoteCache } = {}) {
       await quoteCache?.invalidate({ sellerId: id })
     },
     listCarriers: async () => (await repository.listCarriers()).map(carrierResponse),
-    listPermittedCarriers: async (id) => id ? (await repository.listPermittedCarriers(id)).map(carrierResponse) : [],
+    listPermittedCarriers: async (id, options) => {
+      if (!id) return []
+      const carriers = options?.includeServices
+        ? await repository.listPermittedCarriers(id, options)
+        : await repository.listPermittedCarriers(id)
+      return carriers.map(carrierResponse)
+    },
     async getCarrier(id) {
       validateId(id)
       const carrier = await repository.getCarrier(id)

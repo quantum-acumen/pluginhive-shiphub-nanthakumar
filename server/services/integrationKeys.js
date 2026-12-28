@@ -3,13 +3,14 @@ import mongoose from 'mongoose'
 import { HttpError, notFound } from '../errors.js'
 import { IntegrationKey } from '../models/IntegrationKey.js'
 
-export const integrationScopes = ['orders:read', 'orders:write', 'availability:read']
+export const integrationScopes = ['orders:read', 'orders:write']
 const limit = 90
 const hash = (credential) => createHash('sha256').update(credential).digest('hex')
 const unauthenticated = () => new HttpError(401, 'INVALID_API_KEY', 'A valid, active API key is required.')
 
 function keyResponse({ _id, name, prefix, scopes, expiresAt, revokedAt, rotatedAt, lastUsedAt, createdAt }) {
-  return { id: String(_id), name, prefix, scopes, expiresAt, revokedAt, rotatedAt, lastUsedAt, createdAt }
+  return { id: String(_id), name, prefix, scopes: scopes.filter((scope) => integrationScopes.includes(scope)),
+    expiresAt, revokedAt, rotatedAt, lastUsedAt, createdAt }
 }
 
 function newCredential() {

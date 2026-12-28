@@ -16,6 +16,7 @@ import DashboardOrderDetail from './DashboardOrderDetail'
 import DashboardOrderList from './DashboardOrderList'
 import IntegrationSettings from './IntegrationSettings'
 
+const SellerCarriersPanel = lazy(() => import('./SellerCarriersPanel'))
 const ReferenceManager = lazy(() => import('./ReferenceManager'))
 const AdminSellersPanel = lazy(() => import('./AdminSellersPanel'))
 
@@ -34,10 +35,10 @@ export default function SellerDashboard() {
   const sellersState = useDashboardSellers(isAdmin)
   const { activeSellers, assignedSellerId, setAssignedSellerId, refreshSellers, setSellers } = sellersState
   const { liveStatus, selectedId, list, detail, refreshOrders, addCreatedOrder } = useDashboardOrders({
-    isAdmin, pollingEnabled: activeSection === 'orders', getAccessToken, userId: user?.id, showOrders,
+    isAdmin, ordersActive: activeSection === 'orders', getAccessToken, userId: user?.id, showOrders,
   })
   const draft = useCreateOrderForm(isAdmin, assignedSellerId, addCreatedOrder)
-  const bulk = useBulkOrderActions(list.orders, isAdmin)
+  const bulk = useBulkOrderActions(list.orders, isAdmin, (activeSection === 'orders' && !selectedId) || integrationsOpen)
 
   function onCreateSellerChange(id: string) {
     setAssignedSellerId(id)
@@ -117,7 +118,7 @@ export default function SellerDashboard() {
         ) : activeSection === 'carriers' ? (
           <ErrorBoundary key={"carriers"} title="Carriers could not load.">
             <Suspense fallback={<p className="message" role="status">Loading carriers…</p>}>
-              <ReferenceManager kind={isAdmin ? 'carriers' : 'permitted'} />
+              {isAdmin ? <ReferenceManager kind="carriers" /> : <SellerCarriersPanel />}
             </Suspense>
           </ErrorBoundary>
         ) : selectedId ? (

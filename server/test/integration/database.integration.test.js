@@ -77,6 +77,90 @@ integration('database integration boundaries (dedicated test databases only)', (
     }
   })
 
+  test('seller carrier cards and bulk shipment validation share active assignments and domestic eligibility', async () => {
+    const carrierInput = (code, name) => ({ code, name, trackingUrlTemplate: 'https://example.test/{trackingNumber}' })
+    const owner = createReferenceService(references)
+    const assigned = await owner.createCarrier({
+      ...carrierInput('seller_cards_main', 'Card Carrier'),
+      shippingCapabilities: { shipmentTypes: ['DOMESTIC'], originCountries: ['US'], destinationCountries: ['US'],
+        services: ['Express', 'Archived', 'Future'], maximumWeightKg: 20 },
+    })
+    const hidden = await owner.createCarrier(carrierInput('seller_cards_hidden', 'Unassigned Carrier'))
+    const disabled = await owner.createCarrier(carrierInput('seller_cards_disabled', 'Disabled Carrier'))
+    const seller = await owner.createSeller({ name: 'Card Seller', email: `${randomUUID()}@example.test` }, 'admin')
+    const other = await owner.createSeller({ name: 'Other Card Seller', email: `${randomUUID()}@example.test` }, 'admin')
+    await owner.updateSeller(seller.id, { carrierIds: [assigned.id, disabled.id] }, 'admin')
+    await owner.updateSeller(other.id, { carrierIds: [hidden.id] }, 'admin')
+    await owner.updateCarrier(disabled.id, { isActive: false }, 'admin')
+
+    const catalog = createCarrierBaseRateService({ repository: createCarrierRateCatalogRepository(pool), referenceService: owner })
+    const saveService = (code, name, isActive = true) => catalog.saveService(assigned.id, { code, name, isActive })
+    const express = await saveService('express', 'Express')
+    const archived = await saveService('archived', 'Archived', false)
+    const future = await saveService('future', 'Future')
+    const excluded = await saveService('excluded', 'Excluded')
+    const saveRate = (service, changes = {}) => catalog.save(assigned.id, {
+      serviceId: service.id, zone: 'Domestic', currency: 'USD', pricingType: 'linear', basePrice: 10, pricePerKg: 1,
+      minimumWeightKg: 0, maximumWeightKg: 40, volumetricDivisor: 5000, roundingIncrementKg: 0.01,
+      deliveryDays: 2, effectiveStart: '2000-01-01', isActive: true, ...changes,
+    }, 'admin')
+    await saveRate(express)
+    await saveRate(express, { zone: 'Alternate', currency: 'CAD', deliveryDays: 4, origins: ['Boston'] })
+    await saveRate(archived)
+    await saveRate(future, { effectiveStart: '2099-01-01' })
+    await saveRate(excluded)
+
+    let carrierQueries = 0
+    const observedRepository = createReferenceRepository({ query(...args) { carrierQueries++; return pool.query(...args) } })
+    const referenceService = createReferenceService(observedRepository)
+    let reachable = true
+    const probes = []
+    const carrierClient = { async checkCarrierAvailability(shipment, code) {
+      probes.push(code)
+      if (!reachable) throw new HttpError(503, 'CARRIER_UNAVAILABLE', 'Unavailable')
+    } }
+    const rateService = createRateService({ orderService, carrierClient, listPermittedCarriers: referenceService.listPermittedCarriers, baseRates: catalog })
+    const api = request(createApp({
+      orderService, referenceService, baseRates: catalog, rateService,
+      authService: { async authenticate(header) {
+        if (header === 'Bearer card-seller') return { role: 'seller', sellerId: seller.id }
+        if (header === 'Bearer other-seller') return { role: 'seller', sellerId: other.id }
+        throw new HttpError(401, 'UNAUTHORIZED', 'Sign in.')
+      } },
+    }))
+    const sellerAuth = 'Bearer card-seller'
+    const permittedPath = '/api/v1/carriers/permitted'
+    const own = await api.get(permittedPath).query({ sellerId: other.id }).set('Authorization', sellerAuth).expect(200)
+    expect(carrierQueries).toBe(1)
+    expect(own.body.data).toMatchObject([{ id: assigned.id, isActive: true, services: [{
+      id: express.id, name: 'Express', minimumDeliveryDays: 2, maximumDeliveryDays: 4, maximumWeightKg: 20, currencies: ['CAD', 'USD'],
+    }] }])
+    const theirs = await api.get(permittedPath).set('Authorization', 'Bearer other-seller').expect(200)
+    expect(theirs.body.data).toMatchObject([{ id: hidden.id, services: [] }])
+    const assignedPath = `/api/v1/carriers/${assigned.id}`
+    await api.get(assignedPath + '/services').set('Authorization', sellerAuth).expect(403)
+    await api.get(`/api/v1/carriers/${hidden.id}/rate-card/configurations`).set('Authorization', sellerAuth).expect(403)
+
+    const shipment = {
+      senderCountryCode: 'US', receiverCountryCode: 'US', origin: 'Austin', destination: 'Dallas',
+      senderAddress: { postalCode: '78701' }, receiverAddress: { postalCode: '75201' }, weightKg: 2,
+      dimensions: { lengthCm: 10, widthCm: 10, heightCm: 10 },
+    }
+    await expect(rateService.requireAvailability({ ...shipment, receiverCountryCode: 'CA' }, seller.id))
+      .rejects.toMatchObject({ code: 'DOMESTIC_SHIPPING_ONLY' })
+    await expect(rateService.requireAvailability({ ...shipment, weightKg: 21 }, seller.id))
+      .rejects.toMatchObject({ code: 'NO_AVAILABLE_CARRIER_SERVICES' })
+    await expect(rateService.requireAvailability(shipment, seller.id)).resolves.toBeUndefined()
+    expect(probes).toEqual([assigned.code])
+    reachable = false
+    await expect(rateService.requireAvailability(shipment, seller.id))
+      .rejects.toMatchObject({ code: 'NO_AVAILABLE_CARRIER_SERVICES' })
+    expect(probes).toEqual([assigned.code, assigned.code, assigned.code])
+    await owner.updateSeller(seller.id, { carrierIds: [] }, 'admin')
+    expect((await api.get(permittedPath).set('Authorization', sellerAuth).expect(200)).body.data).toEqual([])
+    await expect(rateService.requireAvailability(shipment, seller.id)).rejects.toMatchObject({ code: 'NO_ACTIVE_CARRIERS' })
+  })
+
   test('admin-managed base rates protect overlapping zones and preserve a selected order quote', async () => {
     let seller
     const quoteCache = createRateCache({ client: redis })
@@ -626,7 +710,7 @@ integration('database integration boundaries (dedicated test databases only)', (
     })
     const indexedScopes = []
     const services = {
-      orderService, referenceService: {}, userService: {}, rateService: { availability() {} }, shipmentService: {},
+      orderService, referenceService: {}, userService: {}, rateService: {}, shipmentService: {},
       authService: { authenticate: async () => ({ role: 'seller', sellerId }) },
       integrationKeys: { authenticate: async () => ({ sellerId }) },
     }
@@ -667,6 +751,8 @@ integration('database integration boundaries (dedicated test databases only)', (
       .get(`/search/orders?customerName=Chris&sellerId=${otherSellerId}&${filters}`).expect(200)
     const restList = await withoutSearch.get('/api/v1/orders?customerName=Chris').expect(200)
     const publicList = await withoutSearch.get('/public/v1/orders?customerName=Chris').expect(200)
+    await withoutSearch.post('/api/v1/service-availability').send({}).expect(404)
+    await withoutSearch.post('/public/v1/service-availability').send({}).expect(404)
     const dashboard = await withoutSearch.get('/dashboard/orders?customerName=Chris').expect(200)
     const graph = await withoutSearch.post('/graphql').send({
       query: '{ orders(customerName: "Chris") { data { id customerName } pagination { totalRecords } } }',

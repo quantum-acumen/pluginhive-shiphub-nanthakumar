@@ -6,7 +6,7 @@ import Modal from './common/Modal'
 import ErrorMessage from './common/ErrorMessage'
 
 const root = '/api/v1/integrations'
-const scopes = ['orders:read', 'orders:write', 'availability:read']
+const scopes = ['orders:read', 'orders:write']
 const eventTypes = ['order.created', 'label.generated', 'shipment.status_updated', 'shipment.delivered', 'shipment.cancelled']
 
 interface Key {
