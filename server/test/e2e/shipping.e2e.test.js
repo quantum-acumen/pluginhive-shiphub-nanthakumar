@@ -26,8 +26,9 @@ function createMemoryRepositories() {
   let nextOrder = 0
   let nextShipment = 0
   const orderRepository = {
-    async findByIdempotencyKey(key) {
-      return [...data.orders.values()].find((order) => order.idempotencyKey === key) ?? null
+    async findByIdempotencyKey(key, owner) {
+      return [...data.orders.values()].find((order) =>
+        order.idempotencyKey === key && order.idempotencySellerId === owner) ?? null
     },
     async create(input) {
       const id = `65f1a2b3c4d5e6f7890a${String(++nextOrder).padStart(4, '0')}`

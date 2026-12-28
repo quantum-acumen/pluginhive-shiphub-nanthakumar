@@ -3,6 +3,15 @@ import { randomUUID } from 'node:crypto'
 import { webhookOutboxField } from '../db/webhookOutbox.js'
 import { dashboardEventFields } from '../db/dashboardEvents.js'
 
+export const sellerIdempotencyIndex = {
+  key: { idempotencyKey: 1, idempotencySellerId: 1 },
+  options: {
+    name: 'unique_seller_idempotency_key',
+    unique: true,
+    partialFilterExpression: { idempotencyKey: { $type: 'string' } },
+  },
+}
+
 const orderSchema = new mongoose.Schema(
   {
     ...dashboardEventFields,
@@ -83,17 +92,17 @@ const orderSchema = new mongoose.Schema(
       startedAt: Date,
     },
     generatedLabel: mongoose.Schema.Types.Mixed,
+    idempotencySellerId: {
+      type: String, select: false,
+      required() { return typeof this.idempotencyKey === 'string' },
+    },
     idempotencyKey: { type: String, select: false },
     requestHash: { type: String, select: false },
   },
   { timestamps: { createdAt: true, updatedAt: true } },
 )
 
-orderSchema.index(
-  { idempotencyKey: 1 },
-  // Idempotency Check -> MongoDB enforces one order per supplied key across sellers. Unkeyed orders may coexist.
-  { unique: true, sparse: true, name: 'unique_idempotency_key' },
-)
+orderSchema.index(sellerIdempotencyIndex.key, sellerIdempotencyIndex.options)
 orderSchema.index(
   { sellerId: 1, 'integration.platform': 1, 'integration.storeId': 1, 'integration.externalOrderId': 1 },
   { unique: true, partialFilterExpression: { 'integration.externalOrderId': { $type: 'string' } }, name: 'unique_external_order' },

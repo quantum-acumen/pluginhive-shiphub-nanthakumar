@@ -10,6 +10,7 @@ import { IntegrationKey } from '../../models/IntegrationKey.js'
 import { createBulkJobs } from '../../services/bulkJobs.js'
 import { createIntegrationKeys } from '../../services/integrationKeys.js'
 import * as orderService from '../../services/orderService.js'
+import { orderRepository } from '../../repositories/orderRepository.js'
 import { HttpError } from '../../errors.js'
 
 const integration = process.env.TEST_MONGODB_URI ? describe : describe.skip
@@ -25,7 +26,8 @@ integration('bulk jobs and integration keys with MongoDB', () => {
   beforeAll(() => connectMongo(process.env.TEST_MONGODB_URI))
   afterAll(async () => {
     if (mongoose.connection.readyState === 1) {
-      await Promise.all([Order.deleteMany({ sellerId: seller.sellerId }), BulkJob.deleteMany({ sellerId: seller.sellerId }),
+      await Promise.all([Order.deleteMany({ $or: [{ sellerId: seller.sellerId }, { idempotencySellerId: seller.sellerId }] }),
+        BulkJob.deleteMany({ sellerId: seller.sellerId }),
         IntegrationKey.deleteMany({ sellerId: seller.sellerId }), WebhookSubscription.deleteMany({ sellerId: seller.sellerId }),
         WebhookDelivery.deleteMany({ sellerId: seller.sellerId })])
     }
@@ -82,6 +84,24 @@ integration('bulk jobs and integration keys with MongoDB', () => {
     await jobs.process('labels', { jobId, generation: 2 }, async () => {})
     expect(await jobs.get('labels', jobId, seller)).toMatchObject({ successful: 2, failed: 1 })
     expect([...calls.values()]).toEqual([1, 4, 1])
+  })
+
+  test('a resumed import does not duplicate a row whose order was reassigned', async () => {
+    const jobs = tools()
+    const { jobId } = await jobs.create('import', seller, { format: 'json', content: JSON.stringify([order]) }, randomUUID())
+    await jobs.process('import', { jobId, generation: 1 }, async () => {})
+    await jobs.restart('import', jobId, seller, true)
+
+    const key = `bulk.${jobId}.0`
+    const created = await orderService.createOrder(order, key, orderRepository, seller.sellerId, { source: 'import' })
+    await orderService.assignOrder(created.order.id, randomUUID(), orderRepository)
+    await jobs.process('import', { jobId, generation: 2 }, async () => {})
+
+    expect(await jobs.get('import', jobId, seller)).toMatchObject({
+      failed: 1,
+      rows: [{ state: 'invalid', code: 'ORDER_REASSIGNED' }],
+    })
+    expect(await Order.countDocuments({ idempotencySellerId: seller.sellerId, idempotencyKey: key })).toBe(1)
   })
 
   test('leaves unprocessed rows available for the next delivery after graceful shutdown', async () => {

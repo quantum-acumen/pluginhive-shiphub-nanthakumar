@@ -179,7 +179,7 @@ export function createBulkJobs({ bucket, region, orderService, shipmentService, 
               const entry = source[index]
               if (!entry || entry.error) throw new HttpError(400, 'INVALID_ROW', entry?.error ?? 'Order row is missing.')
               const key = `bulk.${jobId}.${index}`
-              const previous = job.mode === 'execute' && await orderRepository.findByIdempotencyKey(key)
+              const previous = job.mode === 'execute' && await orderRepository.findByIdempotencyKey(key, job.sellerId)
               if (previous && previous.sellerId === job.sellerId) orderId = String(previous._id)
               else if (previous) throw new HttpError(409, 'ORDER_REASSIGNED', 'The previously imported order is assigned to another seller.')
               else {

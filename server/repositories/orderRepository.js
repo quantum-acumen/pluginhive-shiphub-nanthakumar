@@ -6,6 +6,7 @@ import { Shipment } from '../models/Shipment.js'
 import { webhookEvent } from '../db/webhookOutbox.js'
 import { escapeRegex } from '../utils/regex.js'
 import { dashboardEvent, withDashboardEvent } from '../db/dashboardEvents.js'
+import { findImportSeller } from '../db/orderIdempotency.js'
 
 const liveOrder = { dashboardDeleted: { $ne: true } }
 const searchSorts = {
@@ -47,7 +48,7 @@ export function shipmentSearchPipeline({ carrier, trackingNumber, shipmentStatus
       let: { shipmentSellerId: '$sellerId' },
       pipeline: [
         { $match: { ...orderFilter, $expr: { $eq: ['$sellerId', '$$shipmentSellerId'] } } },
-        { $unset: ['generatedLabel', 'requestHash', 'idempotencyKey'] },
+        { $unset: ['generatedLabel', 'requestHash', 'idempotencyKey', 'idempotencySellerId'] },
         { $set: { shippingLabelGenerated: true } },
       ],
       as: 'order',
@@ -149,14 +150,20 @@ export const orderRepository = {
       { selectedRate },
       { new: true, runValidators: true },
     ).lean(),
-  findByIdempotencyKey: (key) =>
-    Order.findOne({
-      idempotencyKey: key,
+  findByIdempotencyKey: (key, sellerId) => {
+    if (!sellerId) return null
+    return Order.findOne({
+      idempotencyKey: { $eq: key, $type: 'string' },
       ...liveOrder,
-      // ...(sellerId ? { sellerId } : {}),
+      $or: [
+        { idempotencySellerId: sellerId },
+        // Older workers can still write unscoped documents during a rolling upgrade.
+        { idempotencySellerId: { $exists: false }, sellerId },
+      ],
     })
       .select('+requestHash +idempotencyKey')
-      .lean(),
+      .lean()
+  },
   // Order Step 14 -> One MongoDB insert stores the order and its pending OrderCreated projection revision. Creation uses no SQS publish.
   create: (order) => Order.create({
     ...order, ...dashboardEvent('OrderCreated'), dashboardRevision: 1,
@@ -198,8 +205,11 @@ export const orderRepository = {
     ),
   assignSeller: async (id, sellerId, product) => {
     const eligible = { _id: id, ...liveOrder, status: 'Pending', productId: product?.expectedProductId ?? null, 'selectedRate.rateId': { $exists: false } }
-    const order = await Order.findOne(eligible).select('dashboardRevision').lean()
+    const order = await Order.findOne(eligible).select('sellerId dashboardRevision +idempotencyKey +idempotencySellerId').lean()
     if (!order) return null
+    const legacyScope = order.idempotencyKey && !order.idempotencySellerId
+      ? (await findImportSeller(order.idempotencyKey)) ?? order.sellerId
+      : undefined
 
     const revision = order.dashboardRevision ?? 0
     const version = { _id: order._id, dashboardRevision: order.dashboardRevision ?? { $exists: false } }
@@ -216,7 +226,11 @@ export const orderRepository = {
     try {
       assigned = await Order.findOneAndUpdate(
         { ...eligible, ...version },
-        withDashboardEvent('OrderAssigned', { $set: { sellerId, ...(product ? { productId: product.productId } : {}) } }),
+        withDashboardEvent('OrderAssigned', { $set: {
+          sellerId,
+          ...(product ? { productId: product.productId } : {}),
+          ...(legacyScope ? { idempotencySellerId: legacyScope } : {}),
+        } }),
         { returnDocument: 'after', runValidators: true },
       ).lean()
       return assigned
@@ -232,7 +246,7 @@ export const orderRepository = {
       { _id: id, ...liveOrder, status: 'Pending', 'selectedRate.rateId': { $exists: false } },
       withDashboardEvent('OrderDeleted', {
         $set: { dashboardDeleted: true },
-        $unset: { idempotencyKey: 1, requestHash: 1 },
+        $unset: { idempotencyKey: 1, idempotencySellerId: 1, requestHash: 1 },
       }),
       { returnDocument: 'after' },
     ).lean(),

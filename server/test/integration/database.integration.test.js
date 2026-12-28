@@ -4,6 +4,7 @@ import { createClient } from 'redis'
 import request from 'supertest'
 import { setTimeout as wait } from 'node:timers/promises'
 import { Order } from '../../models/Order.js'
+import { BulkJob } from '../../models/BulkJob.js'
 import { OrderStatusView } from '../../models/OrderStatusView.js'
 import { applyDashboardEvent, startDashboardProjection } from '../../services/dashboardProjection.js'
 import { HttpError } from '../../errors.js'
@@ -15,6 +16,7 @@ import { shipmentRepository } from '../../repositories/shipmentRepository.js'
 import { createReferenceRepository } from '../../repositories/referenceRepository.js'
 import { createCarrierRateCatalogRepository } from '../../repositories/carrierRateCatalogRepository.js'
 import { migrateCarrierRateCatalog } from '../../db/migrations/carrierRateCatalog.js'
+import { migrateOrderIdempotency } from '../../db/orderIdempotency.js'
 import { createCarrierBaseRateService } from '../../services/carrierBaseRateService.js'
 import { createShipmentService } from '../../services/shipmentService.js'
 import { createMockLabel } from '../../../carrier-mock/rates.js'
@@ -514,6 +516,97 @@ integration('database integration boundaries (dedicated test databases only)', (
       sellerId,
     })
     expect(await orderRepository.findById(created.order.id, randomUUID())).toBeNull()
+  })
+
+  describe('order idempotency by seller', () => {
+    const input = {
+      customerName: 'Idempotency customer',
+      origin: 'Austin, TX',
+      destination: 'Dallas, TX',
+      shipmentDate: '2026-12-10',
+      estimatedDelivery: '2026-12-12',
+      packageCount: 1,
+      weightKg: 2,
+    }
+
+    test('backfills legacy keys, keeps the old index during rollout, and can be finalized twice', async () => {
+      async function legacyOrder(sellerId, idempotencyKey) {
+        const order = await Order.create({ ...input, sellerId })
+        await Order.collection.updateOne({ _id: order._id }, { $set: { idempotencyKey } })
+        return { id: order.id, _id: order._id, idempotencyKey }
+      }
+
+      const oldIndex = 'unique_idempotency_key'
+      const owner = randomUUID()
+      const formerOwner = randomUUID()
+      const job = await BulkJob.create({ sellerId: formerOwner, kind: 'import', key: randomUUID(), fingerprint: 'fixture' })
+      const manual = await legacyOrder(owner, randomUUID())
+      const imported = await legacyOrder(owner, `bulk.${job.id}.0`)
+      await Order.collection.createIndex({ idempotencyKey: 1 }, { name: oldIndex, sparse: true, unique: true })
+
+      // The upgraded API can still find a legacy key for its current seller while rollout is in progress.
+      expect(await orderRepository.findByIdempotencyKey(manual.idempotencyKey, owner)).toMatchObject({ _id: manual._id })
+      expect(await orderRepository.findByIdempotencyKey(manual.idempotencyKey, formerOwner)).toBeNull()
+
+      await migrateOrderIdempotency()
+      expect((await Order.collection.indexes()).map(({ name }) => name)).toEqual(
+        expect.arrayContaining([oldIndex, 'unique_seller_idempotency_key']),
+      )
+      expect(await orderRepository.findByIdempotencyKey(imported.idempotencyKey, owner)).toBeNull()
+      expect(await orderRepository.findByIdempotencyKey(imported.idempotencyKey, formerOwner)).toMatchObject({ _id: imported._id })
+
+      const insertedDuringRollout = await legacyOrder(owner, randomUUID())
+      await Order.collection.updateOne({ _id: insertedDuringRollout._id }, { $unset: { sellerId: 1 } })
+      await expect(migrateOrderIdempotency({ finalize: true })).rejects.toThrow('no valid seller scope')
+      expect((await Order.collection.indexes()).map(({ name }) => name)).toContain(oldIndex)
+
+      await Order.collection.updateOne({ _id: insertedDuringRollout._id }, { $set: { sellerId: owner } })
+      await migrateOrderIdempotency({ finalize: true })
+      await migrateOrderIdempotency({ finalize: true })
+      expect((await Order.collection.indexes()).map(({ name }) => name)).not.toContain(oldIndex)
+      expect(await Order.findById(insertedDuringRollout.id).select('+idempotencySellerId').lean())
+        .toMatchObject({ idempotencySellerId: owner })
+    })
+
+    test('allows two sellers to create independently with the same key', async () => {
+      const key = randomUUID()
+      const firstSeller = randomUUID()
+      const secondSeller = randomUUID()
+      const first = await orderService.createOrder(input, key, orderRepository, firstSeller)
+      const second = await orderService.createOrder(input, key, orderRepository, secondSeller)
+
+      expect(first).toMatchObject({ replayed: false, order: { sellerId: firstSeller } })
+      expect(second).toMatchObject({ replayed: false, order: { sellerId: secondSeller } })
+      expect(second.order.id).not.toBe(first.order.id)
+    })
+
+    test('replays concurrent requests by one seller without duplicating the order', async () => {
+      const key = randomUUID()
+      const sellerId = randomUUID()
+      const results = await Promise.all([
+        orderService.createOrder(input, key, orderRepository, sellerId),
+        orderService.createOrder(input, key, orderRepository, sellerId),
+      ])
+
+      expect(results.map(({ replayed }) => replayed).sort()).toEqual([false, true])
+      expect(results[0].order.id).toBe(results[1].order.id)
+      expect(await Order.countDocuments({ sellerId, idempotencyKey: key })).toBe(1)
+    })
+
+    test('retains the original scope after an admin reassigns the order', async () => {
+      const key = randomUUID()
+      const originalSeller = randomUUID()
+      const assignedSeller = randomUUID()
+      const { order } = await orderService.createOrder(input, key, orderRepository, originalSeller)
+      await orderService.assignOrder(order.id, assignedSeller, orderRepository)
+
+      await expect(orderService.createOrder(input, key, orderRepository, originalSeller))
+        .rejects.toMatchObject({ status: 409, code: 'IDEMPOTENCY_CONFLICT' })
+      const independent = await orderService.createOrder(input, key, orderRepository, assignedSeller)
+      expect(independent).toMatchObject({ replayed: false, order: { sellerId: assignedSeller } })
+      expect(independent.order.id).not.toBe(order.id)
+      expect(await Order.countDocuments({ idempotencySellerId: originalSeller, idempotencyKey: key })).toBe(1)
+    })
   })
 
   test('filters shipments and validates ranked search hits against current order ownership', async () => {

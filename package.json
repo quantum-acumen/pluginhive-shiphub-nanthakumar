@@ -16,6 +16,7 @@
     "test:e2e": "npm test -- --runTestsByPath server/test/e2e/shipping.e2e.test.js",
     "test:tracking-integration": "npm test -- --runTestsByPath server/test/integration/trackingService.integration.test.js",
     "test:carrier": "node --test carrier-mock/test/*.test.js",
+    "migrate:order-idempotency": "node server/scripts/finalize-order-idempotency.js",
     "validate:migrations": "node server/scripts/validate-postgres-schema.js",
     "lint": "eslint server tracking-service observability"
   },

@@ -206,8 +206,8 @@ export async function createOrder(
   // Order Step 10 -> Fingerprint the normalized draft and effective seller so changed intent is detectable on retry.
   const hash = requestHash({ ...data, ...metadata, sellerId: sellerId ?? null })
   if (idempotencyKey) {
-    // Order Step 11 -> Look for a live order by key before inserting. The repository lookup is global.
-    const existing = await repository.findByIdempotencyKey(idempotencyKey)
+    // Order Step 11 -> Look for a live order in the seller's key scope before inserting.
+    const existing = await repository.findByIdempotencyKey(idempotencyKey, sellerId)
     if (existing) return replayResult(existing, hash, sellerId)
   }
 
@@ -218,7 +218,7 @@ export async function createOrder(
       ...metadata,
       ...(sellerId ? { sellerId } : {}),
       ...(idempotencyKey
-        ? { idempotencyKey, requestHash: hash }
+        ? { idempotencyKey, idempotencySellerId: sellerId, requestHash: hash }
         : {}),
     })
     // Order Step 15 -> Count only a successful insert. The stored order is the replay result.
@@ -229,6 +229,9 @@ export async function createOrder(
     if (error?.code === 11000 && idempotencyKey) {
       const existing = await repository.findByIdempotencyKey(idempotencyKey, sellerId)
       if (existing) return replayResult(existing, hash, sellerId)
+      if (error.keyPattern?.idempotencyKey && Object.keys(error.keyPattern).length === 1) {
+        throw new HttpError(409, 'IDEMPOTENCY_CONFLICT', 'This idempotency key is unavailable.')
+      }
     }
     if (error?.code === 11000 && metadata?.integration && error.keyPattern?.['integration.externalOrderId']) {
       throw new HttpError(409, 'EXTERNAL_ORDER_EXISTS', 'This external order already exists for this seller, platform, and store.')

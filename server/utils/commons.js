@@ -82,7 +82,7 @@ export function toOrderResponse(order, { includeShipmentDetails = true } = {}) {
 }
 
 export function replayResult(order, hash, sellerId) {
-  if (order.shipmentType && order.sellerId !== sellerId) {
+  if (order.sellerId !== sellerId) {
     throw new HttpError(409, 'IDEMPOTENCY_CONFLICT', 'This idempotency key is no longer available for this order.')
   }
   // Order Step 12A -> A reused key with different create details raises IDEMPOTENCY_CONFLICT.
@@ -93,7 +93,7 @@ export function replayResult(order, hash, sellerId) {
       'This idempotency key was already used with different order details.',
     )
   }
-  // Order Step 12B -> A match returns the current stored order. Structured orders also require the current seller to match.
+  // Order Step 12B -> A match returns the stored order only to its current seller.
   return { order: toOrderResponse(order), replayed: true }
 }
 
