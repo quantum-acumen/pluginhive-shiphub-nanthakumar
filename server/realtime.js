@@ -1,7 +1,9 @@
+import { createClient } from 'redis'
+import { logger } from './logger.js'
 import { Server as SocketIOServer } from 'socket.io'
 
 export function attachSocketServer(server, { clientOrigin, authService }) {
-  const io = new SocketIOServer(server, { cors: { origin: clientOrigin, credentials: false } })
+  const io = new SocketIOServer(server, { cors: { origin: clientOrigin, credentials: true } })
   io.use(async (socket, next) => {
     try {
       const token = socket.handshake.auth?.token
@@ -20,8 +22,69 @@ export function attachSocketServer(server, { clientOrigin, authService }) {
   return io
 }
 
+const deliveredEvents = new WeakMap()
+
 export function emitShipmentStatus(io, payload) {
-  // Tracking Step 06B -> During the carrier callback, notify the seller and Admin rooms via Socket.IO.
-  io.to(`seller:${payload.sellerId}`).emit('shipment:status', payload)
-  io.to('admins').emit('shipment:status', payload)
+  // A local notification can arrive again through Redis or a retried webhook.
+  if (!deliveredEvents.has(io)) deliveredEvents.set(io, new Map())
+  const recent = deliveredEvents.get(io)
+  if (payload.eventId) {
+    const key = JSON.stringify([payload.sellerId, payload.orderId, payload.eventId])
+    const now = Date.now()
+    for (const [id, expires] of recent) {
+      if (expires > now) break
+      recent.delete(id)
+    }
+    if (recent.has(key)) return
+    if (recent.size >= 10_000) recent.delete(recent.keys().next().value)
+    recent.set(key, now + 5 * 60 * 1000)
+  }
+  io.to(`seller:${payload.sellerId}`).to('admins').emit('shipment:status', payload)
+}
+
+const roomChannel = 'shiphub:realtime:v1'
+
+export function emitBulkProgress(io, payload) {
+  io.to(`seller:${payload.sellerId}`).to('admins').emit('bulk:progress', { jobId: payload.jobId })
+}
+
+export function connectRealtimeRedis(url, receive) {
+  if (!url) return undefined
+  const options = { url, disableOfflineQueue: true, socket: { connectTimeout: 1000 } }
+  const writer = createClient(options)
+  const reader = receive ? writer.duplicate() : undefined
+  const connections = [writer, reader].filter(Boolean).map((client) => {
+    client.on('error', (error) => logger.warn('Redis realtime connection error', { code: error.code ?? error.name }))
+    return client.connect().then(async () => {
+      if (client !== reader) return
+      await reader.subscribe(roomChannel, (message) => {
+        try {
+          const { type, payload } = JSON.parse(message)
+          if (['shipment', 'bulk'].includes(type) && typeof payload?.sellerId === 'string' && payload.sellerId) receive(type, payload)
+        } catch {
+          logger.warn('Invalid Redis realtime message')
+        }
+      })
+    }).catch((error) => {
+      logger.warn('Redis realtime connection could not start', { code: error.code ?? error.name })
+      return false
+    })
+  })
+  return {
+    ready: Promise.all(connections).then((results) => results.every((result) => result !== false)),
+    async publish(type, payload) {
+      if (!writer.isReady) return false
+      try {
+        await writer.withCommandOptions({ abortSignal: AbortSignal.timeout(500) }).publish(roomChannel, JSON.stringify({ type, payload }))
+        return true
+      } catch {
+        return false
+      }
+    },
+    close() {
+      for (const client of [writer, reader].filter(Boolean)) {
+        if (client.isOpen) client.destroy()
+      }
+    },
+  }
 }

@@ -38,6 +38,12 @@ export function toOrderResponse(order, { includeShipmentDetails = true } = {}) {
   return {
     id: String(order._id ?? order.id),
     orderNumber: order.orderNumber,
+    source: order.source ?? 'manual',
+    ...(order.integration?.externalOrderId ? {
+      externalOrderId: order.integration.externalOrderId,
+      externalStoreId: order.integration.storeId,
+      platform: order.integration.platform,
+    } : {}),
     customerName: order.customerName,
     ...(order.productName ? { productName: order.productName } : {}),
     ...(order.productCategory ? { productCategory: order.productCategory } : {}),
@@ -48,7 +54,6 @@ export function toOrderResponse(order, { includeShipmentDetails = true } = {}) {
       ...(includeShipmentDetails ? {
         senderAddress: order.senderAddress,
         receiverAddress: order.receiverAddress,
-        customs: order.customs,
         dimensions: order.dimensions,
       } : {}),
       productId: order.productId,
@@ -76,7 +81,7 @@ export function toOrderResponse(order, { includeShipmentDetails = true } = {}) {
 }
 
 export function replayResult(order, hash, sellerId) {
-  if (order.shipmentType && order.sellerId !== sellerId) {
+  if (order.sellerId !== sellerId) {
     throw new HttpError(409, 'IDEMPOTENCY_CONFLICT', 'This idempotency key is no longer available for this order.')
   }
   // Order Step 12A -> A reused key with different create details raises IDEMPOTENCY_CONFLICT.
@@ -87,7 +92,7 @@ export function replayResult(order, hash, sellerId) {
       'This idempotency key was already used with different order details.',
     )
   }
-  // Order Step 12B -> A match returns the current stored order. Structured orders also require the current seller to match.
+  // Order Step 12B -> A match returns the stored order only to its current seller.
   return { order: toOrderResponse(order), replayed: true }
 }
 
@@ -142,7 +147,6 @@ export function toResponse(shipment) {
     trackingNumber: shipment.trackingNumber,
     labelReference: shipment.labelReference,
     manifestReference: shipment.manifestReference ?? null,
-    ...(shipment.customsDocuments?.length ? { customsDocuments: shipment.customsDocuments.map(({ type, title }) => ({ type, title })) } : {}),
     manifestCreatedAt: shipment.manifestCreatedAt
       ? new Date(shipment.manifestCreatedAt).toISOString()
       : null,
@@ -153,6 +157,7 @@ export function toResponse(shipment) {
       status: event.status,
       occurredAt: new Date(event.occurredAt).toISOString(),
       message: event.message ?? null,
+      ...(event.historical ? { historical: true } : {}),
     })),
     createdAt: new Date(shipment.createdAt).toISOString(),
     updatedAt: new Date(shipment.updatedAt).toISOString(),

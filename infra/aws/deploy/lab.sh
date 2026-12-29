@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Parse the full script before starting any deployment work.
+{
 set -Eeuo pipefail
 umask 077
 
@@ -6,6 +8,7 @@ usage='Usage: lab.sh snapshot | bootstrap | preflight | foundation | release | a
 action=${1:?$usage}
 cd "$(git rev-parse --show-toplevel)"
 deploy_dir=infra/aws/deploy
+source "$deploy_dir/lab-env.sh"
 lab=shiphub-lab
 foundation_stack=shiphub-lab-foundation
 events=shiphub-lab-events
@@ -13,8 +16,16 @@ runtime=shiphub-lab-runtime
 services=shiphub-lab-services
 observability=shiphub-lab-observability
 prefix=/shiphub-lab/runtime
-export AWS_REGION=${AWS_REGION:?Set AWS_REGION}
 export AWS_PAGER=""
+AWS_REGION=${AWS_REGION:-${AWS_DEFAULT_REGION:-}}
+if [[ -z "$AWS_REGION" ]]; then
+  AWS_REGION=$(aws configure get region) || AWS_REGION=
+fi
+if [[ -z "$AWS_REGION" ]]; then
+  echo 'Set AWS_REGION or configure a default region for the selected AWS CLI profile.' >&2
+  exit 1
+fi
+export AWS_REGION
 account=$(aws sts get-caller-identity --query Account --output text)
 state=${SHIPHUB_DEPLOY_STATE:-/tmp/$lab-$UID-$account-$AWS_REGION}
 mkdir -p "$state"
@@ -25,6 +36,7 @@ if [[ -f "$state/lab-profile" && $(<"$state/lab-profile") != standard ]]; then
 fi
 bucket="$lab-$account-$AWS_REGION"
 hosting_mode=${HOSTING_MODE:-cloudfront}
+MONGO_PARAMETER_NAME=${MONGO_PARAMETER_NAME:-/shiphub/lab/mongodb-uri}
 target_names=("$lab-api" "$lab-tracking" "$lab-carrier")
 
 deploy_stack() {
@@ -65,12 +77,39 @@ check_stack_name() {
 get_parameter() { aws ssm get-parameter --name "$1" --with-decryption --query Parameter.Value --output text; }
 
 put_parameter() (
-  local name=$1 input
+  local name=$1 overwrite=${2:-true} input
   input=$(mktemp)
   trap 'rm -f "$input"' EXIT
-  jq -Rs --arg name "$name" '{Name:$name,Value:.,Type:"SecureString",Overwrite:true}' > "$input"
+  jq -Rs --arg name "$name" --argjson overwrite "$overwrite" '{Name:$name,Value:.,Type:"SecureString",Overwrite:$overwrite}' > "$input"
   aws ssm put-parameter --cli-input-json "file://$input" --query Version --output text
 )
+
+check_auth_redis() {
+  local name="$prefix/api/redis-url"
+  [[ $(aws ssm get-parameter --name "$name" --query Parameter.Type --output text) == SecureString ]] ||
+    { echo "Configure the Redis connection URL as a SecureString at $name." >&2; return 1; }
+}
+
+ensure_login_key() {
+  local name="$prefix/api/login-private-key" result
+  if result=$(aws ssm get-parameter --name "$name" --query Parameter.Type --output text 2>&1); then
+    [[ $result == SecureString ]] || { echo 'The shared login key must be a SecureString.' >&2; return 1; }
+  elif [[ $result == *ParameterNotFound* ]]; then
+    if result=$(openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 2>/dev/null |
+      put_parameter "$name" false 2>&1); then
+      return 0
+    fi
+    if [[ $result == *ParameterAlreadyExists* ]]; then
+      [[ $(aws ssm get-parameter --name "$name" --query Parameter.Type --output text) == SecureString ]]
+    else
+      echo 'Could not create the shared login key in Parameter Store.' >&2
+      return 1
+    fi
+  else
+    printf '%s\n' "$result" >&2
+    return 1
+  fi
+}
 
 ensure_random() {
   local name="$prefix/$1" result
@@ -108,17 +147,23 @@ bootstrap() {
 
 check_release_inputs() {
   local rc=0
+  IMAGE_SHA=${IMAGE_SHA:-$(git rev-parse HEAD)}
+  export IMAGE_SHA
   if [[ ! ${ADMIN_EMAIL:-} =~ ^[^[:space:]@]+@[^[:space:]@]+$ ]]; then
-    echo 'Set ADMIN_EMAIL to the ShipHub administrator email.' >&2
+    echo 'Export ADMIN_EMAIL with the email that should receive ShipHub admin access.' >&2
     rc=1
   fi
-  if [[ ${IMAGE_SHA:-} =~ ^[a-f0-9]{40}$ && -f "$state/sources/$IMAGE_SHA.tar" ]] &&
-    [[ $(sha256sum "$state/sources/$IMAGE_SHA.tar" | cut -c1-40) == "$IMAGE_SHA" ]]; then
-    return "$rc"
-  fi
-  if [[ ! ${IMAGE_SHA:-} =~ ^[a-f0-9]{40}$ || $(git rev-parse HEAD) != "$IMAGE_SHA" ]] ||
-    [[ -n $(git status --porcelain -- Dockerfile .dockerignore package.json package-lock.json client server tracking-service carrier-mock observability) ]]; then
-    echo 'Set IMAGE_SHA to the tested commit at HEAD and keep the application image inputs clean.' >&2
+  if [[ ${IMAGE_SHA:-} =~ ^[a-f0-9]{40}$ && -f "$state/sources/$IMAGE_SHA.tar" ]]; then
+    if [[ $(sha256sum "$state/sources/$IMAGE_SHA.tar" | cut -c1-40) != "$IMAGE_SHA" ]]; then
+      echo 'The source snapshot does not match IMAGE_SHA. Create a new snapshot before retrying.' >&2
+      rc=1
+    fi
+  elif [[ ! ${IMAGE_SHA:-} =~ ^[a-f0-9]{40}$ || $(git rev-parse HEAD) != "$IMAGE_SHA" ]]; then
+    echo 'From the tested checkout, run: export IMAGE_SHA="$(git rev-parse HEAD)"' >&2
+    rc=1
+  elif [[ -n $(git status --porcelain -- Dockerfile .dockerignore package.json package-lock.json client server tracking-service carrier-mock observability) ]]; then
+    echo 'Application image inputs have local changes. Commit and test them, or run this from the tested working tree:' >&2
+    echo '  export IMAGE_SHA="$(bash infra/aws/deploy/lab.sh snapshot)"' >&2
     rc=1
   fi
   return "$rc"
@@ -130,9 +175,8 @@ cloudfront_prefix_list() {
 }
 
 preflight() {
-  check
   local rc=0 setting stack
-  local required=(MONGO_PARAMETER_NAME)
+  local required=()
   case "$hosting_mode" in
     cloudfront) ;;
     alb) required+=(PUBLIC_HOSTNAME ACM_CERTIFICATE_ARN HOSTED_ZONE_ID) ;;
@@ -141,7 +185,7 @@ preflight() {
   check_release_inputs || rc=1
   for setting in "${required[@]}"; do
     if [[ -z ${!setting:-} ]]; then
-      echo "Set $setting before provisioning." >&2
+      echo "Export $setting before provisioning." >&2
       rc=1
     fi
   done
@@ -150,6 +194,7 @@ preflight() {
     echo 'Use an absolute MongoDB SSM parameter name outside the lab namespace.' >&2
     return 1
   fi
+  check
   if [[ $hosting_mode == alb ]]; then
     [[ $PUBLIC_HOSTNAME =~ ^[A-Za-z0-9][A-Za-z0-9.-]+[A-Za-z0-9]$ ]] ||
       { echo 'Set PUBLIC_HOSTNAME to a public DNS hostname.' >&2; return 1; }
@@ -170,7 +215,8 @@ preflight() {
   fi
   for stack in "$foundation_stack" "$events" "$runtime" "$services" "$observability"; do check_stack_name "$stack"; done
   [[ $(aws ssm get-parameter --name "$MONGO_PARAMETER_NAME" --query Parameter.Type --output text) == SecureString ]] ||
-    { echo 'MONGO_PARAMETER_NAME must point to a SecureString in the deployment region.' >&2; return 1; }
+    { echo "Create a SecureString at $MONGO_PARAMETER_NAME in $AWS_REGION or set MONGO_PARAMETER_NAME to another path." >&2; return 1; }
+  check_auth_redis
   echo 'ShipHub deployment preflight passed.'
 }
 
@@ -294,6 +340,7 @@ settings() {
       AWS_REGION:$region,AWS_ACCOUNT_ID:$account,APP_REPOSITORY:$f.AppRepository,CARRIER_REPOSITORY:$f.CarrierRepository,
       ECS_CLUSTER:$f.Cluster,API_SERVICE:($prefix + "-api"),TRACKING_SERVICE:($prefix + "-tracking"),
       CARRIER_SERVICE:($prefix + "-carrier"),MIGRATION_NETWORK_CONFIGURATION:$net,CLIENT_ORIGIN:$origin,ADMIN_EMAIL:$email,
+      TRUST_PROXY_HOPS:(if $f.DistributionId then "2" else "1" end),
       CARRIER_API_URL:("http://carrier." + $dns + ":4010"),TRACKING_SERVICE_INTERNAL_URL:("http://tracking." + $dns + ":4008"),
       ORDER_SERVICE_INTERNAL_URL:("http://api." + $dns + ":4007"),
       SHIPHUB_WEBHOOK_URL:("http://api." + $dns + ":4000/api/v1/webhooks/carriers"),
@@ -382,22 +429,24 @@ release_directory() {
 }
 
 release() {
-  check
   check_release_inputs
   if [[ ! -s "$state/foundation.json" || ! -s "$state/events.json" || ! -s "$state/runtime.json" || ! -s "$state/hostname" ]]; then
     echo 'Run the foundation phase successfully in this account and region before release.' >&2
     return 1
   fi
+  check
+  check_auth_redis
+  require_owned_stack "$foundation_stack"
+  check_stack_name "$runtime"
   if [[ -n ${SHIPHUB_TASK_MONGO_PARAMETER:-} ]]; then
     [[ $(aws ssm get-parameter --name "$SHIPHUB_TASK_MONGO_PARAMETER" --query Parameter.Type --output text) == SecureString ]] ||
       { echo 'The isolated MongoDB parameter must be a SecureString.' >&2; return 1; }
-    check_stack_name "$runtime"
-    deploy_runtime
   fi
+  ensure_login_key
+  deploy_runtime
 
   local dir registry="$account.dkr.ecr.$AWS_REGION.amazonaws.com"
   local name cluster task_arn termination deploy_settings migration_token unauthorized attempt=1 started=$SECONDS
-  require_owned_stack "$foundation_stack"
   dir=$(release_directory)
   cluster=$(out foundation Cluster)
   mkdir -p "$dir"
@@ -696,3 +745,5 @@ case "$action" in
   destroy) destroy ;;
   *) echo "$usage" >&2; exit 2 ;;
 esac
+exit
+}

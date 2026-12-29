@@ -418,8 +418,8 @@ describe('order service', () => {
         )
         return index < 0 ? null : orders.splice(index, 1)[0]
       },
-      findByIdempotencyKey: async (key) =>
-        orders.find((item) => item.idempotencyKey === key) ?? null,
+      findByIdempotencyKey: async (key, sellerId) =>
+        orders.find((item) => item.idempotencyKey === key && item.idempotencySellerId === sellerId) ?? null,
       create: async (data) => {
         const orderDocument = {
           _id: `65f1a2b3c4d5e6f7890a${String(nextId++).padStart(4, '0')}`,
@@ -529,7 +529,8 @@ describe('order service', () => {
     const repository = fakeRepository()
     const create = repository.create
     repository.create = async (data) => {
-      if (repository.orders.some((item) => item.idempotencyKey === data.idempotencyKey)) {
+      if (repository.orders.some((item) => item.idempotencyKey === data.idempotencyKey &&
+        item.idempotencySellerId === data.idempotencySellerId)) {
         const error = new Error('duplicate key')
         error.code = 11000
         throw error

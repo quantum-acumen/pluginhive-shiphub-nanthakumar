@@ -80,8 +80,21 @@ jobs:
       - name: Lint server code
         run: npm run lint
 
+      - name: Lint frontend code
+        run: npm run lint --prefix client
+
       - name: Build frontend
         run: npm run build
+
+      - name: Run frontend component tests
+        run: npm test --prefix client
+
+      - name: Install Chromium for frontend browser tests
+        working-directory: client
+        run: npx playwright install --with-deps chromium
+
+      - name: Run frontend browser tests
+        run: npm run test:e2e --prefix client
 
       - name: Check the deployment plans offline
         run: |

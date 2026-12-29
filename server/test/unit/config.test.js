@@ -32,10 +32,18 @@ test('loads environment-specific defaults without exposing credentials', () => {
     internalApiHost: '127.0.0.1',
     internalApiPort: 4007,
     clientOrigin: 'http://localhost:5173',
+    trustProxyHops: 0,
     carrierTimeoutMs: 3000,
     databaseConnectAttempts: 12,
   })
   expect(config.jwtSecret).toBe('j'.repeat(32))
+})
+
+test('accepts an exact proxy hop count and rejects a boolean setting', () => {
+  expect(loadConfig({ ...requiredEnvironment, TRUST_PROXY_HOPS: '1' }).trustProxyHops).toBe(1)
+  expect(loadConfig({ ...requiredEnvironment, TRUST_PROXY_HOPS: '2' }).trustProxyHops).toBe(2)
+  expect(() => loadConfig({ ...requiredEnvironment, TRUST_PROXY_HOPS: 'true' })).toThrow('TRUST_PROXY_HOPS')
+  expect(() => loadConfig({ ...requiredEnvironment, TRUST_PROXY_HOPS: '' })).toThrow('TRUST_PROXY_HOPS')
 })
 
 test('loads the private Tracking Service URL for signed document requests', () => {
@@ -64,6 +72,13 @@ test('requires an admin API key and explicit client origin in production', () =>
       USER_ADMIN_API_KEY: 'a'.repeat(32),
     }),
   ).toThrow('CLIENT_ORIGIN is required.')
+})
+
+test('allows the development admin override only on a loopback listener', () => {
+  const development = { ...requiredEnvironment, NODE_ENV: 'development', DEV_ADMIN_PASSWORD: 'dev-only' }
+  expect(loadConfig({ ...development, HOST: '127.0.0.1' }).adminPassword).toBe('dev-only')
+  expect(() => loadConfig(development)).toThrow('DEV_ADMIN_PASSWORD requires HOST to be a loopback address.')
+  expect(loadConfig({ ...development, NODE_ENV: 'test' }).adminPassword).toBe(requiredEnvironment.ADMIN_PASSWORD)
 })
 
 test('requires a valid bootstrap admin email and password in production', () => {
@@ -107,6 +122,10 @@ test('requires a valid bootstrap admin email and password in production', () => 
     adminEmail: 'admin@example.test',
     adminName: 'ShipHub Admin',
   })
+  const hosted = { ...production, TRUST_PROXY_HOPS: '2' }
+  expect(() => loadConfig(hosted)).toThrow('LOGIN_PRIVATE_KEY is required.')
+  expect(() => loadConfig({ ...hosted, LOGIN_PRIVATE_KEY: 'fixture-key-material'.repeat(2) }))
+    .toThrow('REDIS_URL is required for hosted login replay protection.')
 })
 
 test.each(['DATABASE_URL', 'TRACKING_DATABASE_URL'])('%s requires verified PostgreSQL TLS in production', (name) => {

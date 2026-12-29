@@ -1,9 +1,27 @@
+import { webhookEvent } from '../db/webhookOutbox.js'
 import { Shipment } from '../models/Shipment.js'
 import { dashboardEvent, withDashboardEvent } from '../db/dashboardEvents.js'
 
+function statusOutbox(status) {
+  if (!process.env.OUTBOUND_WEBHOOK_KEY) return {}
+  const types = ['shipment.status_updated']
+  if (status === 'Delivered') types.push('shipment.delivered')
+  if (status === 'Cancelled') types.push('shipment.cancelled')
+  return { webhookOutbox: { $each: types.map((type) => webhookEvent(type, undefined, status)) } }
+}
+
+function newShipment(shipment) {
+  return {
+    ...shipment, ...dashboardEvent('ShipmentLabelCreated'), dashboardRevision: 1,
+    ...(process.env.OUTBOUND_WEBHOOK_KEY ? {
+      webhookOutbox: [webhookEvent('label.generated', shipment.sellerId, shipment.status)],
+    } : {}),
+  }
+}
+
 async function applyShipmentEvent(shipmentFilter, allowedStatuses, event) {
   // Tracking Step 06.1 -> Guard the MongoDB transition against duplicate event IDs and older milestones.
-  const newerStatusEvent = { occurredAt: { $gt: event.occurredAt }, eventType: { $ne: 'MANIFESTED' } }
+  const newerStatusEvent = { occurredAt: { $gt: event.occurredAt }, eventType: { $ne: 'MANIFESTED' }, historical: { $ne: true } }
   const shipment = await Shipment.findOneAndUpdate(
     {
       ...shipmentFilter,
@@ -13,7 +31,7 @@ async function applyShipmentEvent(shipmentFilter, allowedStatuses, event) {
     },
     withDashboardEvent('ShipmentStatusChanged', {
       $set: { status: event.status },
-      $push: { events: event },
+      $push: { events: event, ...statusOutbox(event.status) },
     }),
     { new: true, runValidators: true },
   ).lean()
@@ -21,21 +39,28 @@ async function applyShipmentEvent(shipmentFilter, allowedStatuses, event) {
 
   const existing = await Shipment.findOne(shipmentFilter).lean()
   if (!existing) return null
-  const duplicate = existing.events.some((item) => item.eventId === event.eventId ||
-    (item.eventType !== 'MANIFESTED' && item.occurredAt > event.occurredAt))
-  return duplicate ? { shipment: existing, duplicate } : { shipment: existing, rejected: true }
+  if (existing.events.some((item) => item.eventId === event.eventId)) return { shipment: existing, duplicate: true, ...(existing.events.some((item) => item.eventId === event.eventId && item.historical) ? { historical: true } : {}) }
+  if (existing.events.some((item) => !item.historical && item.occurredAt > event.occurredAt && item.eventType !== 'MANIFESTED')) {
+    // Preserve delayed carrier history without applying an older event to the current status.
+    const historical = await Shipment.findOneAndUpdate(
+      { _id: existing._id, 'events.eventId': { $ne: event.eventId } }, { $push: { events: { ...event, historical: true } } },
+      { returnDocument: 'after', runValidators: true },
+    ).lean()
+    return { shipment: historical ?? existing, duplicate: true, historical: true }
+  }
+  return { shipment: existing, rejected: true }
 }
 
 export const shipmentRepository = {
   findByOrder: (orderId) => Shipment.findOne({ orderId }).lean(),
   findByTrackingNumber: (trackingNumber) =>
     Shipment.findOne({ trackingNumber }).lean(),
-  create: (shipment) => Shipment.create({ ...shipment, ...dashboardEvent('ShipmentLabelCreated'), dashboardRevision: 1 }),
+  create: (shipment) => Shipment.create(newShipment(shipment)),
   createIfMissingForOrder: async (shipment) => {
     try {
       const result = await Shipment.findOneAndUpdate(
         { orderId: shipment.orderId },
-        { $setOnInsert: { ...shipment, ...dashboardEvent('ShipmentLabelCreated'), dashboardRevision: 1 } },
+        { $setOnInsert: newShipment(shipment) },
         {
           upsert: true,
           new: true,
@@ -63,7 +88,7 @@ export const shipmentRepository = {
           manifestReference,
           manifestCreatedAt,
         },
-        $push: { events: event },
+        $push: { events: event, ...statusOutbox(event.status) },
       }),
       { new: true, runValidators: true },
     ).lean(),

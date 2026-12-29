@@ -114,10 +114,11 @@ function writeDocument(
       </head>
       <body class="${view}">
         ${content}
-        <button class="print" type="button" onclick="window.print()">${printLabel}</button>
+        <button class="print" type="button">${printLabel}</button>
       </body>
     </html>`)
   document.close()
+  document.querySelector('.print')?.addEventListener('click', () => tab.print())
   tab.focus()
 }
 

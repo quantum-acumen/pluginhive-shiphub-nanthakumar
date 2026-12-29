@@ -11,6 +11,7 @@ export function createWebhookRouter(
   shipmentService,
   authenticate = createCarrierWebhookAuth(),
   enqueueCarrierEvent,
+  processCarrierEvent = (event, carrierCode) => shipmentService.processCarrierEvent(event, carrierCode),
 ) {
   const router = Router()
   const eventLimiter = createRateLimiter({ limit: 120, windowMs: 60 * 1000 })
@@ -21,16 +22,19 @@ export function createWebhookRouter(
     asyncHandler(async (request, response) => {
       // Tracking Step 02 -> After webhook authentication, validate and enqueue the carrier event when SQS is configured.
       if (enqueueCarrierEvent) {
-        const event = request.body
+        const event = request.body && typeof request.body === 'object' && !Array.isArray(request.body)
+          ? { ...request.body, eventType: typeof request.body.eventType === 'string' ? request.body.eventType.trim().toUpperCase() : undefined }
+          : null
         if (
           !event || typeof event !== 'object' || Array.isArray(event) ||
           !/^[a-z0-9_-]{1,40}$/i.test(request.params.carrierCode) ||
           typeof event.eventId !== 'string' || !event.eventId.trim() || event.eventId.length > 128 ||
           typeof event.trackingNumber !== 'string' || !event.trackingNumber.trim() || event.trackingNumber.length > 80 ||
           !Object.hasOwn(eventStatuses, event.eventType) ||
-          typeof event.occurredAt !== 'string' || !Number.isFinite(Date.parse(event.occurredAt)) ||
+          typeof event.occurredAt !== 'string' || !/^\d{4}-\d{2}-\d{2}T.*(?:Z|[+-]\d{2}:\d{2})$/i.test(event.occurredAt) ||
+          !Number.isFinite(Date.parse(event.occurredAt)) ||
           Date.parse(event.occurredAt) > Date.now() + 5 * 60 * 1000 ||
-          (event.message !== undefined && (typeof event.message !== 'string' || event.message.length > 240))
+          (event.message !== undefined && (typeof event.message !== 'string' || !event.message.trim() || event.message.length > 240))
         ) {
           throw new HttpError(400, 'INVALID_CARRIER_EVENT', 'Carrier tracking event is invalid.')
         }
@@ -42,7 +46,7 @@ export function createWebhookRouter(
         try {
           queued = await enqueueCarrierEvent(
             event,
-            request.params.carrierCode,
+            request.params.carrierCode.toLowerCase(),
             safeCorrelationId,
           )
         } catch (error) {
@@ -71,7 +75,7 @@ export function createWebhookRouter(
         return
       }
       // Tracking Step 02B -> Without a queue, apply the carrier event synchronously and return its result.
-      const result = await shipmentService.processCarrierEvent(
+      const result = await processCarrierEvent(
         request.body,
         request.params.carrierCode,
       )

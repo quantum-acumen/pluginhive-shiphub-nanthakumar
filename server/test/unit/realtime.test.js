@@ -14,6 +14,7 @@ test('rejects invalid JWTs and isolates live status events to the owning seller'
   const identities = new Map([
     ['seller-one-token', { role: 'seller', sellerId: 'seller-one' }],
     ['seller-two-token', { role: 'seller', sellerId: 'seller-two' }],
+    ['admin-token', { role: 'admin' }],
   ])
   const authService = {
     async authenticate(header) {
@@ -28,24 +29,41 @@ test('rejects invalid JWTs and isolates live status events to the owning seller'
   const baseUrl = `http://127.0.0.1:${address.port}`
   const sellerOne = connectSocket(baseUrl, { auth: { token: 'seller-one-token' }, transports: ['websocket'] })
   const sellerTwo = connectSocket(baseUrl, { auth: { token: 'seller-two-token' }, transports: ['websocket'] })
+  const admin = connectSocket(baseUrl, { auth: { token: 'admin-token' }, transports: ['websocket'] })
   const invalid = connectSocket(baseUrl, { auth: { token: 'invalid-token' }, transports: ['websocket'], reconnection: false })
   const invalidError = once(invalid, 'connect_error')
   const oneUpdates = []
   const twoUpdates = []
+  const adminUpdates = []
+  admin.on('shipment:status', (event) => adminUpdates.push(event))
   sellerOne.on('shipment:status', (event) => oneUpdates.push(event))
   sellerTwo.on('shipment:status', (event) => twoUpdates.push(event))
   try {
-    await Promise.all([once(sellerOne, 'connect'), once(sellerTwo, 'connect')])
+    await Promise.all([once(sellerOne, 'connect'), once(sellerTwo, 'connect'), once(admin, 'connect')])
     await invalidError
     const payload = { sellerId: 'seller-one', orderId: 'order-1', orderStatus: 'In Transit', shipmentStatus: 'PickedUp', eventId: 'event-1', occurredAt: new Date().toISOString() }
+    const firstEvent = Promise.all([once(sellerOne, 'shipment:status'), once(admin, 'shipment:status')])
     emitShipmentStatus(ioServer, payload)
+    emitShipmentStatus(ioServer, payload)
+    await firstEvent
     await new Promise((resolve) => setTimeout(resolve, 50))
     expect(oneUpdates).toEqual([payload])
     expect(twoUpdates).toEqual([])
+    expect(adminUpdates).toEqual([payload])
+
+    sellerOne.disconnect()
+    const reconnected = once(sellerOne, 'connect')
+    sellerOne.connect()
+    await reconnected
+    const nextEvent = once(sellerOne, 'shipment:status')
+    emitShipmentStatus(ioServer, { ...payload, eventId: 'event-2' })
+    expect(await nextEvent).toMatchObject({ eventId: 'event-2' })
+    expect(oneUpdates).toHaveLength(2)
   } finally {
     sellerOne.disconnect()
     sellerTwo.disconnect()
     invalid.disconnect()
+    admin.disconnect()
     await new Promise((resolve) => ioServer.close(resolve))
   }
 })

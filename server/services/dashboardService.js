@@ -14,7 +14,7 @@ export async function listDashboardOrders(query, sellerId) {
 
   const [rows, totalRecords] = await Promise.all([
     OrderStatusView.find(filter)
-      .select('orderNumber customerName shipmentType origin destination shipmentDate estimatedDelivery orderStatus shipmentStatus carrierCode carrierName trackingNumber')
+      .select('orderNumber customerName source shipmentType origin destination shipmentDate estimatedDelivery orderStatus shipmentStatus carrierCode carrierName trackingNumber')
       .sort({ createdAt: -1, _id: -1 })
       .skip((page - 1) * pageSize)
       .limit(pageSize)

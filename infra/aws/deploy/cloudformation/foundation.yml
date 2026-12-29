@@ -360,6 +360,10 @@ Resources:
       Matcher: {HttpCode: '200'}
       TargetGroupAttributes:
         - {Key: deregistration_delay.timeout_seconds, Value: '15'}
+        # Engine.IO polling requests must stay on the API task that opened the connection.
+        - {Key: stickiness.enabled, Value: 'true'}
+        - {Key: stickiness.type, Value: lb_cookie}
+        - {Key: stickiness.lb_cookie.duration_seconds, Value: '300'}
   HttpsListener:
     Type: AWS::ElasticLoadBalancingV2::Listener
     Condition: DirectAlbHosting

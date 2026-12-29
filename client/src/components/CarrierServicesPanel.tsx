@@ -1,3 +1,4 @@
+import IconButton from './common/IconButton'
 import { useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
 import { listCarrierServices, saveCarrierService } from '../api/rateConfigurations'
@@ -60,14 +61,17 @@ export default function CarrierServicesPanel({ carrierId, onChange }: { carrierI
     {!!services?.length && <ul>
       {services.map((service) => <li key={service.id}>
         {service.name} ({service.code}) · {service.isActive ? 'Active' : 'Inactive'}{' '}
-        <button type="button" className="secondary-button" disabled={busy} onClick={() => {
+        <IconButton icon="pencil" label={`Edit ${service.name}`} disabled={busy} onClick={() => {
           setEditing(service.id)
           setForm({ code: service.code, name: service.name })
-        }}>Edit</button>{' '}
-        <button type="button" className="secondary-button" disabled={busy}
-          onClick={() => void persist({ isActive: !service.isActive }, service.id)}>
-          {service.isActive ? 'Deactivate' : 'Activate'}
-        </button>
+        }} />{' '}
+        {service.isActive ? (
+          <IconButton icon="trash" label={`Deactivate ${service.name}`} disabled={busy}
+            onClick={() => void persist({ isActive: false }, service.id)} />
+        ) : (
+          <IconButton icon="reactivate" label={`Activate ${service.name}`} disabled={busy}
+            onClick={() => void persist({ isActive: true }, service.id)} />
+        )}
       </li>)}
     </ul>}
     <form onSubmit={submit}>

@@ -1,4 +1,5 @@
 import express from 'express'
+import helmet from 'helmet'
 import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -17,11 +18,13 @@ import { createWebhookRouter } from './routes/webhooks.js'
 import { createSellerAuth } from './middleware/sellerAuth.js'
 import { createAdminAuth } from './middleware/adminAuth.js'
 import { createCarrierWebhookAuth } from './middleware/carrierWebhookAuth.js'
-import { loopbackAddresses, renderMetrics, recordHttpError, recordHttpRequest } from '../observability/metrics.js'
+import { loopbackAddresses, renderMetrics, recordHttpError, recordHttpRequest, observeHttpDuration } from '../observability/metrics.js'
 import { randomUUID } from 'node:crypto'
 import { httpTracingMiddleware } from '../observability/tracing.js'
 import { logger } from './logger.js'
+import { createIntegrationRouter, createPublicRouter } from './routes/integrations.js'
 import { createLoginCredentials } from './services/loginCredentials.js'
+import { createAuthRateLimiters } from './middleware/authRateLimit.js'
 
 const projectDirectory = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -36,31 +39,55 @@ export function createApp({
   rateService,
   baseRates,
   quoteCache,
+  bulkJobs,
+  integrationKeys,
+  outboundWebhooks,
   shipmentService,
   trackingClient,
   searchIndex,
+  authRedis,
+  trustProxyHops = 0,
+  loginPrivateKey,
   clientOrigin = 'http://localhost:5173',
+  clientBuildDirectory = path.join(projectDirectory, 'client', 'dist'),
   userAdminApiKey = process.env.USER_ADMIN_API_KEY,
   carrierWebhookSecret,
   enqueueCarrierEvent,
+  processCarrierEvent,
   enqueueTrackingEvent,
   readinessChecks = {},
 }) {
   const app = express()
-  const loginCredentials = createLoginCredentials()
+  app.set('trust proxy', trustProxyHops)
+  const socketOrigin = new URL(clientOrigin)
+  const https = socketOrigin.protocol === 'https:'
+  socketOrigin.protocol = https ? 'wss:' : 'ws:'
+  app.use(helmet({
+    contentSecurityPolicy: {
+      directives: {
+        connectSrc: ["'self'", socketOrigin.origin],
+        ...(https ? {} : { upgradeInsecureRequests: null }),
+      },
+    },
+    ...(https ? {} : { strictTransportSecurity: false }),
+  }))
+  const loginCredentials = createLoginCredentials({ privateKeyPem: loginPrivateKey, redis: authRedis })
+  const authLimits = createAuthRateLimiters(authRedis)
   app.use((request, response, next) => {
     const incoming = request.get('X-Correlation-ID')
     request.correlationId = typeof incoming === 'string' && /^[a-zA-Z0-9._:-]{1,128}$/.test(incoming) ? incoming : randomUUID()
     response.setHeader('X-Correlation-ID', request.correlationId)
     const started = process.hrtime.bigint()
     response.once('finish', () => {
+      const duration = Number(process.hrtime.bigint() - started) / 1e9
+      observeHttpDuration('order-service', duration)
       logger.info('HTTP request completed', {
         correlationId: request.correlationId,
         ...(request.traceContext ?? {}),
         method: request.method,
         route: request.route?.path ?? request.path,
         statusCode: response.statusCode,
-        durationMs: Number(process.hrtime.bigint() - started) / 1e6,
+        durationMs: duration * 1000,
       })
     })
     next()
@@ -138,7 +165,12 @@ export function createApp({
     response.set('Cache-Control', 'private, no-store').json(await listDashboardOrders(request.query, sellerId))
   })
   const jwtAdminAuth = createAdminAuth(authService, null)
-  app.use('/api/v1/auth', createAuthRouter(authService, loginCredentials))
+  if (integrationKeys) {
+    app.use('/api/v1/integrations', createIntegrationRouter(integrationKeys, authenticate, outboundWebhooks))
+    app.use('/public/v1', createPublicRouter({ keys: integrationKeys, orderService, shipmentService, bulkJobs }))
+  }
+  app.get('/api/v1/features', (_request, response) => response.json({ bulkJobs: Boolean(bulkJobs), outboundWebhooks: Boolean(outboundWebhooks) }))
+  app.use('/api/v1/auth', createAuthRouter(authService, loginCredentials, authLimits))
   app.use(
     '/api/v1/orders',
     createOrdersRouter({
@@ -151,12 +183,13 @@ export function createApp({
       authenticate,
       searchIndex,
       quoteCache,
+      bulkJobs,
     }),
   )
-  app.use('/api/v1/webhooks', createWebhookRouter(shipmentService, webhookAuth, enqueueCarrierEvent ?? enqueueTrackingEvent))
+  app.use('/api/v1/webhooks', createWebhookRouter(shipmentService, webhookAuth, enqueueCarrierEvent ?? enqueueTrackingEvent, processCarrierEvent))
   app.use(
     '/api/v1/sellers',
-    createSellersRouter(referenceService, adminAuth, { userService, authService }),
+    createSellersRouter(referenceService, adminAuth, { userService, authService, registrationLimit: authLimits.register }),
   )
   app.use('/api/v1/products', createProductsRouter(authenticate, referenceService))
   app.use('/api/v1/carriers', createCarriersRouter(referenceService, adminAuth, authenticate, jwtAdminAuth, baseRates))
@@ -165,7 +198,6 @@ export function createApp({
     next(new HttpError(404, 'ENDPOINT_NOT_FOUND', 'API endpoint not found.'))
   })
 
-  const clientBuildDirectory = path.join(projectDirectory, 'client', 'dist')
   app.head('/', async (_request, response) => {
     response.set('Cache-Control', 'no-store')
     response.set('X-ShipHub-Login-Key', await loginCredentials.publicKey())

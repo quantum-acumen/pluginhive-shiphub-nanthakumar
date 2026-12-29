@@ -231,6 +231,18 @@ For an alarm-only change on an existing lab, verify the current release first, t
 bash infra/aws/deploy/lab.sh alarms
 ```
 
+### Activate seller-scoped order idempotency on an existing MongoDB database
+
+1. Deploy the new API and all order-writing workers. The deployment migration prepares the compound unique index and backfills existing keys while the legacy global index continues enforcing uniqueness. The backfill uses the original seller recorded on an existing import job. When the original seller is unavailable, it uses the order's current seller.
+2. Verify that all API and bulk import revisions that write to the same database are running the upgraded code and that older tasks have stopped. Keep the global index in place while any old writer is active.
+3. In the upgraded application runtime with access to the database, run the finalization command with `MONGODB_URI` supplied by the deployment's secret configuration. It picks up orders created during rollout, checks their seller scopes, and drops the legacy index. The command can be rerun after an interruption.
+
+```bash
+npm run migrate:order-idempotency
+```
+
+Verify that two test sellers can each create an order with the same idempotency key and that retrying either request replays its own order. After finalization, use a release that understands seller scopes for rollbacks. Once sellers reuse a key, recreating the global index requires resolving those duplicates. New databases use the compound index from their first deployment.
+
 ### Roll back an application release
 
 1. Identify the last verified immutable release and confirm it works with the current schema. Set `IMAGE_SHA` to its saved snapshot and retain the matching state. Record the starting revision.

@@ -1,3 +1,11 @@
+export const SHIPMENT_STATUSES = ['LabelCreated', 'Manifested', 'PickedUp', 'InTransit', 'OutForDelivery', 'Delivered', 'Exception', 'Cancelled'] as const
+
+export interface OrderFilters {
+  status?: OrderStatus
+  shipmentStatus?: ShipmentStatus
+  source?: OrderSource
+}
+
 export const ORDER_STATUSES = [
   'Pending',
   'In Transit',
@@ -13,7 +21,6 @@ export interface PackageDimensions {
 }
 
 export type ShipmentType = 'DOMESTIC' | 'INTERNATIONAL'
-export type CustomsDocumentType = 'commercial-invoice' | 'customs-declaration'
 
 export interface ShippingAddress {
   name: string
@@ -24,26 +31,12 @@ export interface ShippingAddress {
   countryCode: string
 }
 
-export interface CustomsDeclaration {
-  description: string
-  hsCode: string
-  countryOfOrigin: string
-  declaredValue: number
-  currency: string
-  purpose: string
-  incoterm?: string
-  senderTaxId?: string
-  receiverTaxId?: string
-  customsReference?: string
-}
-
 interface StructuredShipment {
   senderAddress?: ShippingAddress | null
   receiverAddress?: ShippingAddress | null
   productId?: string
   productQuantity?: number
   dimensions?: PackageDimensions
-  customs?: CustomsDeclaration | null
 }
 
 export interface CarrierRate {
@@ -63,23 +56,13 @@ export interface CarrierRate {
     pricingType?: 'linear' | 'slab'
     baseRate: number
     surcharge?: number | null
-    customsProcessingFee?: number | null
-    estimatedDutiesAndTaxes?: number | null
     chargeableWeightKg?: number
     volumetricWeightKg?: number
     total: number
   } | null
 }
 
-export type ShipmentStatus =
-  | 'Manifested'
-  | 'LabelCreated'
-  | 'PickedUp'
-  | 'InTransit'
-  | 'OutForDelivery'
-  | 'Delivered'
-  | 'Exception'
-  | 'Cancelled'
+export type ShipmentStatus = typeof SHIPMENT_STATUSES[number]
 
 export interface ShipmentEvent {
   eventId: string
@@ -87,6 +70,7 @@ export interface ShipmentEvent {
   status: ShipmentStatus
   occurredAt: string
   message: string | null
+  historical?: boolean
 }
 
 export interface ShippingShipment {
@@ -100,7 +84,6 @@ export interface ShippingShipment {
   currency: string
   trackingNumber: string
   labelReference: string
-  customsDocuments?: { type: CustomsDocumentType; title: string }[]
   manifestReference: string | null
   manifestCreatedAt: string | null
   status: ShipmentStatus
@@ -109,6 +92,8 @@ export interface ShippingShipment {
   updatedAt: string
 }
 
+export type OrderSource = 'manual' | 'import' | 'external'
+
 export interface ShippingOrder extends StructuredShipment {
   shipmentType?: ShipmentType | null
   productName?: string
@@ -116,6 +101,7 @@ export interface ShippingOrder extends StructuredShipment {
   receiverCountryCode?: string
   id: string
   orderNumber: string
+  source?: OrderSource
   customerName: string
   productCategory?: string
   origin: string
@@ -133,6 +119,7 @@ export interface ShippingOrder extends StructuredShipment {
 
 export type OrderListRow = Pick<ShippingOrder,
   'id' | 'orderNumber' | 'customerName' | 'origin' | 'destination' | 'status' | 'shipmentDate' | 'estimatedDelivery' | 'shipmentType'
+  | 'source' | 'shippingLabelGenerated'
 > & {
   productName?: string
   shipmentStatus?: ShipmentStatus | null

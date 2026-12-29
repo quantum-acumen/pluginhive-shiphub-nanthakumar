@@ -12,8 +12,8 @@ interface RequestOptions extends RequestInit {
 
 const pendingReads = new Map<string, Promise<unknown>>()
 
-export function read<T>(path: string): Promise<T> {
-  const key = JSON.stringify([getAccessToken(), path])
+export function read<T>(path: string, revision = 0): Promise<T> {
+  const key = JSON.stringify([getAccessToken(), path, revision])
   const pending = pendingReads.get(key)
   if (pending) return pending as Promise<T>
 

@@ -39,6 +39,10 @@
           "value": "0.0.0.0"
         },
         {
+          "name": "TRUST_PROXY_HOPS",
+          "value": "${TRUST_PROXY_HOPS}"
+        },
+        {
           "name": "INTERNAL_API_PORT",
           "value": "4007"
         },
@@ -95,6 +99,14 @@
         {
           "name": "JWT_SECRET",
           "valueFrom": "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter/shiphub/prod/api/jwt-secret"
+        },
+        {
+          "name": "LOGIN_PRIVATE_KEY",
+          "valueFrom": "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter/shiphub/prod/api/login-private-key"
+        },
+        {
+          "name": "REDIS_URL",
+          "valueFrom": "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter/shiphub/prod/api/redis-url"
         },
         {
           "name": "ADMIN_PASSWORD",

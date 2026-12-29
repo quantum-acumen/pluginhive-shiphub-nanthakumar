@@ -8,6 +8,7 @@ const schema = new mongoose.Schema({
   customerName: String,
   productName: String,
   shipmentType: String,
+  source: String,
   origin: String,
   destination: String,
   shipmentDate: Date,

@@ -21,18 +21,25 @@ export interface PermittedCarrier {
   name: string
   code: string
   hasRateIntegration: boolean
+  isActive: boolean
+  services: {
+    id: string
+    name: string
+    minimumDeliveryDays: number
+    maximumDeliveryDays: number
+    maximumWeightKg: number
+    currencies: string[]
+  }[]
 }
 
 export interface CarrierCapabilities {
-  shipmentTypes: ('DOMESTIC' | 'INTERNATIONAL')[]
+  shipmentTypes: 'DOMESTIC'[]
   originCountries: string[]
   destinationCountries: string[]
   services: string[]
   maximumWeightKg: number | null
   maximumDimensions: { lengthCm: number; widthCm: number; heightCm: number } | null
   restrictedProductCategories: string[]
-  restrictedHsPrefixes: string[]
-  destinationRules: Record<string, { requiredFields: string[]; documents: string[] }>
 }
 
 export interface Carrier {
@@ -133,8 +140,8 @@ export async function getCarriers(): Promise<Carrier[]> {
   return result.data
 }
 
-export async function getPermittedCarriers(): Promise<PermittedCarrier[]> {
-  const result = await read<ListResponse<PermittedCarrier>>('/api/v1/carriers/permitted')
+export async function getPermittedCarriers(revision = 0): Promise<PermittedCarrier[]> {
+  const result = await read<ListResponse<PermittedCarrier>>('/api/v1/carriers/permitted', revision)
   return result.data
 }
 

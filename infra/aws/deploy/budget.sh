@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+source "$(dirname -- "${BASH_SOURCE[0]}")/lab-env.sh"
 
 name=${SHIPHUB_BUDGET_NAME:-shiphub-budget-monthly}
 recipient=${BUDGET_EMAIL:?Set BUDGET_EMAIL to the approved recipient}

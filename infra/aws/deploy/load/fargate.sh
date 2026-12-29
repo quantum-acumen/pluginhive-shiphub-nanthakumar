@@ -3,6 +3,7 @@ set -Eeuo pipefail
 umask 077
 
 cd "$(git rev-parse --show-toplevel)"
+source infra/aws/deploy/lab-env.sh
 : "${AWS_REGION:?Set AWS_REGION}"
 export AWS_PAGER=""
 directory=infra/aws/deploy/load

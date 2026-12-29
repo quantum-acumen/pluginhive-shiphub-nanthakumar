@@ -114,27 +114,48 @@ Use a dedicated MongoDB `SecureString` with TLS enabled and valid certificate ve
 
 1. Run the CI checks from [the CI workflow](../../../../.github/workflows/ci.yml) locally, including the isolated PostgreSQL and MongoDB integrations. Check out the tested commit and keep the application image inputs clean. The release builds each missing image from `git archive` with `linux/amd64`. ECR rejects tag overwrites.
 
-2. Verify the existing Budget before provisioning. The budget applies to account-wide monthly cost.
+2. Save the lab settings once in `.env.deploy` at the repository root. Git ignores this file. The lab, budget, and verification commands load it automatically. Use one `NAME=value` entry per line with unquoted values. The budget applies to account-wide monthly cost.
 
    ```bash
-   export AWS_PROFILE=shiphub-admin AWS_REGION=ap-southeast-2
-   export BUDGET_EMAIL="$(git config user.email)" BUDGET_LIMIT_USD=5
+   # .env.deploy
+   AWS_PROFILE=shiphub-admin
+   AWS_REGION=ap-southeast-2
+   BUDGET_EMAIL=your-budget-email@example.com
+   BUDGET_LIMIT_USD=5
+   ADMIN_EMAIL=your-admin-email@example.com
+   ```
+
+   Verify the account and budget before provisioning. Use the profile named in your file for the standalone AWS CLI command.
+
+   ```bash
+   aws sts get-caller-identity --profile shiphub-admin
    bash infra/aws/deploy/budget.sh verify
    ```
 
-3. Set `MONGO_PARAMETER_NAME` and `ADMIN_EMAIL`. CloudFront assigns the public hostname and supplies the viewer certificate in the default mode. For `HOSTING_MODE=alb`, also set `PUBLIC_HOSTNAME`, `ACM_CERTIFICATE_ARN`, and `HOSTED_ZONE_ID`. The lab generates credentials in Parameter Store. Record the UTC start of the billable window and time each phase. If a phase fails, capture the applicable CloudFormation or ECS event and run teardown the same day.
+3. Before preflight, create a MongoDB SecureString at `/shiphub/lab/mongodb-uri` and a Redis SecureString at `/shiphub-lab/runtime/api/redis-url`. Set `MONGO_PARAMETER_NAME` in `.env.deploy` if you use a different MongoDB parameter path. The Redis service must be reachable by the API tasks. Release creates the shared login key at `/shiphub-lab/runtime/api/login-private-key` when needed, and subsequent API revisions reuse it. For a deployment outside the lab, provide both SecureStrings at `/shiphub/prod/api/redis-url` and `/shiphub/prod/api/login-private-key` and apply the API execution-role policy before releasing. The key must be a 3072-bit RSA private key in PEM format.
+
+   CloudFront assigns the public hostname and supplies the viewer certificate in the default mode. For `HOSTING_MODE=alb`, also set `PUBLIC_HOSTNAME`, `ACM_CERTIFICATE_ARN`, and `HOSTED_ZONE_ID`. Record the UTC start of the billable window and time each phase. If a phase fails, capture the applicable CloudFormation or ECS event and run teardown the same day.
+
+   Preflight and release use the checked-out commit by default. Stay on the same tested commit through release. For a tested working tree with local application changes, set `IMAGE_SHA` from `lab.sh snapshot` before preflight. The default state directory is `/tmp/shiphub-lab-<uid>-<account>-<region>`. If the lab was started with a custom `SHIPHUB_DEPLOY_STATE`, keep using that directory through teardown.
 
    ```bash
-   # Choose a new state directory only for a fresh deployment.
-   export SHIPHUB_DEPLOY_STATE="$(mktemp -d /tmp/shiphub-lab.XXXXXX)"
-   export HOSTING_MODE=cloudfront IMAGE_SHA="$(git rev-parse HEAD)"
    bash infra/aws/deploy/lab.sh preflight
+   ```
+
+   After preflight prints `ShipHub deployment preflight passed.`, start the billable window and run foundation.
+
+   ```bash
    export START_TIME="$(date -u +%FT%TZ)"
    time bash infra/aws/deploy/lab.sh foundation
+   ```
+
+   After foundation succeeds, allow its printed MongoDB egress IP as a `/32` at the provider if the provider restricts source IPs. You can also find the address under the foundation stack's `NatAddress` output.
+
+   ```bash
    time bash infra/aws/deploy/lab.sh release
    ```
 
-   Preflight checks AWS and the checkout without provisioning. Foundation repeats these checks before creating resources and prints the address used for MongoDB egress. You can also find it under the foundation stack's `NatAddress` output. Allow that IP as a `/32` at the provider before running the release if the provider restricts source IPs. Release reruns the offline plan checks, registers the four definitions, waits for the one-off migration to stop, and requires exit code 0 before applying the services stack. A recorded successful migration is reused within the same foundation, MongoDB parameter binding and release SHA. Recreating the foundation requires a fresh migration even when the image SHA is unchanged. ECS circuit breaker and rollback are enabled on all three services.
+   Preflight checks AWS and the checkout without provisioning. Foundation repeats these checks before creating resources. Release reruns the offline plan checks, registers the four definitions, waits for the one-off migration to stop, and requires exit code 0 before applying the services stack. A recorded successful migration is reused within the same foundation, MongoDB parameter binding and release SHA. Recreating the foundation requires a fresh migration even when the image SHA is unchanged. ECS circuit breaker and rollback are enabled on all three services.
 
 4. Capture rollout, target health, public readiness and private readiness. The public check requires a 404 for the internal callback and document paths. The in-VPC probe records the worker’s PostgreSQL and SQS readiness, checks Carrier Mock liveness, and shows the negotiated TLS version for each PostgreSQL connection.
 
@@ -146,15 +167,14 @@ Use a dedicated MongoDB `SecureString` with TLS enabled and valid certificate ve
 5. Run the journey over HTTPS and use a private ECS task to submit the carrier event. Reuse the same ID for the order, label, carrier webhook, API callback and worker. The final check reads the label document through the API and verifies the shipment reached `PickedUp`.
 
    ```bash
-   export SHIPHUB_ORIGIN="https://$(aws cloudformation describe-stacks \
-     --stack-name shiphub-lab-foundation \
-     --query 'Stacks[0].Outputs[?OutputKey==`PublicHostname`].OutputValue | [0]' --output text)"
-   journey="$(node infra/aws/deploy/verification/journey.mjs order)"
+   read -r -p 'Public HTTPS endpoint printed by foundation: ' SHIPHUB_ORIGIN
+   export SHIPHUB_ORIGIN
+   journey="$(node --env-file-if-exists=.env.deploy infra/aws/deploy/verification/journey.mjs order)"
    correlation="$(jq -er .correlationId <<<"$journey")"
    order="$(jq -er .orderId <<<"$journey")"
    time bash infra/aws/deploy/lab.sh event "$correlation" \
      "$(jq -er .carrierCode <<<"$journey")" "$(jq -er .trackingNumber <<<"$journey")"
-   time node infra/aws/deploy/verification/journey.mjs check "$correlation" "$order"
+   time node --env-file-if-exists=.env.deploy infra/aws/deploy/verification/journey.mjs check "$correlation" "$order"
    time bash infra/aws/deploy/telemetry.sh logs "$correlation"
    time bash infra/aws/deploy/telemetry.sh metrics
    ```

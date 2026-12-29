@@ -23,11 +23,11 @@ This document follows the current checkout. The [module architecture](architectu
 | Existing | Shared Admin/Seller login, temporary-password setup, role controls, order management, carrier administration, seller carrier assignments, and scoped rate shopping |
 | Existing | Carrier Mock quotes, label creation, and simulated tracking events. MongoDB-backed manifest generation, manual pickup confirmation, and manual shipment milestones |
 | Existing | Optional SQS processing, Tracking PostgreSQL ledger, private S3 documents, seller-scoped Socket.IO, and the CQRS seller order list |
-| Partially implemented | Admin provisioning is the browser flow. The public registration API also provisions sellers. See sections 5 and 15 |
+| Implemented | Admin authorization is required to provision sellers. See section 5 |
 | Partially implemented | `hasRateIntegration` identifies a supported code. Carrier CRUD validates metadata and does not test a connection to a carrier |
 | Partially implemented | Projection lag is exported and traced. The provisioned Grafana dashboard has no projection-lag panel |
 | Not implemented | Live third-party carrier adapters, carrier pickup booking, carrier label voiding, a returned-shipment workflow, React Router, and GraphQL subscriptions |
-| Proposed | Close public self-registration if Admin-only onboarding is required, add production carrier adapters, and extend operational monitoring. Dashed purple boxes in the master diagram identify proposed work |
+| Proposed | Add production carrier adapters, and extend operational monitoring. Dashed purple boxes in the master diagram identify proposed work |
 
 ## 4. Single master end-to-end architecture and flowchart
 
@@ -351,10 +351,8 @@ flowchart TD
     ReferenceRows --> Users
 
     subgraph FUTURE["Proposed extensions"]
-        Enforce["Enforce Admin-only seller provisioning"]
         RealCarrier["Production carrier adapter<br/>Pickup booking and carrier void support"]
     end
-    Role -.-> Enforce
     CarrierAPI -.-> RealCarrier
 
     class Start,Credentials,Encrypt,Temp,Session,Admin,AdminOrders,Seller,SellerList,SellerOrders,SellerForm,CarrierForm,Client,Refresh browser
@@ -362,7 +360,7 @@ flowchart TD
     class Main,Bucket,DLQ aws
     class Observation,Watch monitor
     class Denied,APIError,Fix,Rollback,RecoverRate,RecoverLabel,Retry,Operator,RetryProducer,RateError danger
-    class Enforce,RealCarrier proposed
+    class RealCarrier proposed
     classDef browser fill:#dbeafe,stroke:#2563eb,color:#172554
     classDef data fill:#ede9fe,stroke:#7c3aed,color:#2e1065
     classDef aws fill:#fef3c7,stroke:#b45309,color:#451a03
@@ -383,11 +381,11 @@ flowchart TD
 ## 5. Authentication and authorization explanation
 
 1. `SellerLogin` handles both roles. `useAuth()` reads `AuthContext` through React's `useContext`. `main.tsx` mounts `AuthProvider`, whose memoized value exposes login, logout, role, session state, and password change. `App.tsx` renders the login, password-setup, or authenticated dashboard screen. The dashboard uses the role to show Admin navigation. Order detail navigation uses the URL hash and a `hashchange` listener.
-2. `loginSeller` reads the RSA public key from the served HTML and sends `POST /api/v1/auth/login` with `{email,sentAt,encryptedPassword}`. Express serves the key in the login page, and the development Vite plugin forwards it from the API's `HEAD /` response. Client Web Crypto uses RSA-OAEP/SHA-256 with the timestamp and email as a label. `createAuthController.login` calls `loginCredentials.decrypt`, which checks input shape, timestamp freshness, decryption, and an in-memory replay window, then calls `authService.login`.
-3. The service normalizes the email, looks up credentials in MongoDB, verifies the password and active role, and checks the linked seller reference in PostgreSQL for seller logins. Password writes use bcrypt with cost 12 over a SHA-256-derived input. The verifier accommodates older hashes. An invalid credential or envelope returns `401`. The auth router shares an in-memory limit of ten requests per IP per 15 minutes across login, registration, and password change. Once exhausted, it returns `429` with `Retry-After`.
+2. `loginSeller` reads the RSA public key from the served HTML and sends `POST /api/v1/auth/login` with `{email,sentAt,encryptedPassword}`. Express serves the key in the login page, and the development Vite plugin forwards it from the API's `HEAD /` response. Client Web Crypto uses RSA-OAEP/SHA-256 with the timestamp and email as a label. Hosted instances decrypt with the shared private key and use Redis to claim each envelope before calling `authService.login`. A single local API can keep the replay window in memory.
+3. The service normalizes the email, looks up credentials in MongoDB, verifies the password and active role, and checks the linked seller reference in PostgreSQL for seller logins. Password writes use bcrypt with cost 12 over a SHA-256-derived input. The verifier accommodates older hashes. An invalid credential or envelope returns `401`. Login allows ten attempts per normalized email and one hundred per client IP in fifteen minutes. Password changes and admin seller creation have independent limits. Redis shares counters across instances when available. A request that exceeds a limit returns `429` with `Retry-After`.
 4. Successful normal login returns `{user,token}`. `createAccessToken` signs an HS256 JWT valid for one hour. REST and GraphQL clients attach it as a Bearer token, and Socket.IO supplies it in the handshake. The server checks signature, issuer, audience, expiry, account identity and role, and seller linkage and password version where applicable. `AuthProvider` stores the token in `sessionStorage`, restores through `GET /api/v1/auth/me`, and clears the session on expiry, a matching unauthorized response, or logout.
 5. An Admin-provisioned seller with `mustChangePassword` receives `{user,passwordChangeToken}`. This 15-minute token has a separate audience and only authorizes setup. `SetSellerPassword` calls `changeSellerPassword`, which sends two separately encrypted fields, `encryptedPassword` and `encryptedConfirmation`, plus the Bearer setup token to `POST /api/v1/auth/password/change`. The API validates the token, matching passwords, a minimum of 15 trimmed characters and a maximum length of 128, predictable-password checks, and that the password differs from the temporary password. A conditional MongoDB update saves the hash, clears the setup flag, and rotates `passwordVersion`. On `204` the browser clears the session and returns to login. Validation errors allow correction, invalid or expired setup sessions require sign-in again, and a database failure keeps the change from being reported as successful.
-6. **Implementation gap.** The supported Admin UI uses authenticated `POST /api/v1/sellers`, but the legacy `POST /api/v1/auth/register` route has a rate limiter and no Admin guard. It accepts the registration payload including `password` and reaches `authService.registerSeller`. The legacy API makes seller self-registration possible. Admin-only onboarding is therefore only partially implemented.
+6. **Seller provisioning.** The Admin UI uses authenticated `POST /api/v1/sellers`. The API requires admin authorization before provisioning a seller and a linked login.
 
 Sources. [Browser auth API](../client/src/api/auth.ts), [AuthProvider](../client/src/auth/AuthProvider.tsx), [session storage](../client/src/auth/session.ts), [auth routes](../server/routes/auth.js), [auth controller](../server/controllers/authController.js), [credential envelope](../server/services/loginCredentials.js), [auth service](../server/services/authService.js), [JWT implementation](../server/utils/jwt.js), [user service](../server/services/userService.js).
 
@@ -565,7 +563,6 @@ Sources. [Tracing instrumentation](../observability/tracing.js), [metrics implem
 
 | Finding | Impact and evidence |
 | --- | --- |
-| Public legacy registration route | A caller can reach `POST /api/v1/auth/register` directly without an Admin JWT. Admin-only seller creation is a UI convention for normal onboarding, not the sole backend path. See [auth router](../server/routes/auth.js) |
 | Mock lifecycle and document boundaries | Production quotes, provider pickup booking, voiding, carrier address validation and return-to-sender workflows have no current adapters. Manual milestones and local manifests support the demo. Without a queue, automatic S3 document jobs are skipped. See [carrier mock](../carrier-mock/server.js) and [shipment service](../server/services/shipmentService.js) |
 | Cross-store and queue consistency | Seller creation has compensation rather than a distributed transaction. Seller update can commit one store before a second fails. Order and shipment updates or document publication can fail between writes. Completed worker-event deduplication and conditional writes support retries; concurrent processing is not an exactly-once transaction. See [seller router](../server/routes/sellers.js), [shipment service](../server/services/shipmentService.js), and [tracking ledger](../tracking-service/db.js) |
 | Real-time delivery and telemetry gaps | Socket.IO notifications come from the internal carrier callback. Manual updates and synchronous fallback do not emit through that callback; clients use detail updates or polling. Grafana lacks provisioned projection lag/general API latency panels, and CloudWatch lacks notification actions. See [internal events](../server/internalEventsApp.js), [seller dashboard](../client/src/components/SellerDashboard.tsx), and [Grafana dashboard](../observability/grafana/dashboards/shiphub-overview.json) |
@@ -573,12 +570,11 @@ Sources. [Tracing instrumentation](../observability/tracing.js), [metrics implem
 
 ## 16. Recommended improvements
 
-1. Put the legacy registration route behind Admin authorization or retire it, then test direct REST access as unauthenticated, Seller, and Admin. Review already-created accounts against the intended provisioning policy.
-2. Use one carrier-code validation contract across registry, simulator, and queued webhook intake. Cover `abc_post` end to end with an actual queued event and normalize supported codes consistently.
-3. Add provider adapters and capability flags for live quotes, label creation, pickups, voids, address validation, and returned shipments. Surface provider capability in the UI and confirm upstream results before advancing statuses.
-4. Put document publishing behind a durable outbox and automate reconciliation of PostgreSQL/MongoDB seller records. Consider worker concurrency controls and clarify redrive ownership.
-5. Add a projection-lag panel and alert, API duration histograms, an operator-facing failed-event report, and explicit CloudWatch notification actions. Test those alerts with controlled local or sandbox failures.
-6. Add ongoing Socket.IO session revalidation and connect manual and queue-disabled status updates to a common authorized notification path. Instrument the internal callback explicitly where trace coverage is needed.
+1. Use one carrier-code validation contract across registry, simulator, and queued webhook intake. Cover `abc_post` end to end with an actual queued event and normalize supported codes consistently.
+2. Add provider adapters and capability flags for live quotes, label creation, pickups, voids, address validation, and returned shipments. Surface provider capability in the UI and confirm upstream results before advancing statuses.
+3. Put document publishing behind a durable outbox and automate reconciliation of PostgreSQL/MongoDB seller records. Consider worker concurrency controls and clarify redrive ownership.
+4. Add a projection-lag panel and alert, API duration histograms, an operator-facing failed-event report, and explicit CloudWatch notification actions. Test those alerts with controlled local or sandbox failures.
+5. Add ongoing Socket.IO session revalidation and connect manual and queue-disabled status updates to a common authorized notification path. Instrument the internal callback explicitly where trace coverage is needed.
 
 ## 17. Rate and filtering change inventory
 
@@ -693,47 +689,20 @@ Configured quotes calculate money in ISO currency minor units. A confirmed quote
 | Client API and formatting | `client/src/api/rateConfigurations.ts`, `client/src/api/orders.ts`, `client/src/types/order.ts`, `client/src/utils/rateDisplay.ts`, `client/src/utils/errorHandler.ts` |
 | Tests and documentation | `server/test/unit/carrierBaseRates.test.js`, `server/test/integration/database.integration.test.js`, `carrier-mock/test/server.test.js`, `docs/endtoend.md` |
 
-## Domestic and international order creation
+## Domestic order creation
 
-Both roles use the same **Create a shipping order** form in `SellerDashboard.tsx`. An Admin selects an active seller. A Seller uses their own account. The form loads the catalog through `GET /api/v1/products`. **Add a product** calls `POST /api/v1/products` with a name and category. An Admin can pass `sellerId` in the catalog query. A Seller can access only their own catalog. The order stores the product ID and a snapshot of its name and category.
+Both roles use the same **Create a shipping order** form. An Admin selects an active seller. A Seller uses their own account. The form loads products from the selected seller's catalog and saves the product ID, name and category on the order.
 
-### Successful shipment flow
+1. Enter the sender and receiver addresses, product, quantity, package count, weight and dimensions. Both addresses must use the same two-letter country code.
+2. Save through the form, the GraphQL `createOrder` mutation, or a REST order endpoint. Use the same idempotency key for a retry of the same order. Imports apply the same validation to each row.
+3. Compare rates. ShipHub checks seller assignments, carrier route and package policies, and active rate configurations. The server recalculates the selected rate before saving it.
+4. Generate the shipping label. ShipHub reserves the order, checks carrier eligibility again and saves one shipment. A saved label locks order edits. Authorized users can open the label and manifest through the shipment document endpoint.
+5. Track the shipment from the order detail or list. The **Filters** panel applies order status, shipment status and source together. Carrier webhook updates refresh the dashboard through Socket.IO with HTTP polling as a fallback.
 
-| Step | Domestic | International |
-| --- | --- | --- |
-| 1. Enter the order | Enter the sender and receiver addresses, select the seller's product and quantity, and enter package count, total weight and dimensions. Matching country codes display **Domestic**. | Different country codes display **International**. Save the order, then use **Edit order** to enter the product description, HS code, country of origin, declared value and currency, purpose, and any required Incoterm or tax identifiers. |
-| 2. Save the order | `createOrder` sends the draft and idempotency key to `POST /graphql`. REST clients can send the same fields to `POST /api/v1/orders` with the `Idempotency-Key` header. `validateShipmentDetails` validates both addresses, normalizes the country codes, and derives `DOMESTIC` on the server. | The same backend derives `INTERNATIONAL`. Create Order can save an international draft without a declaration. The APIs validate any declaration supplied on creation, and the existing order editor saves the completed declaration before rate comparison. Structured payloads use `senderAddress`, `receiverAddress`, `dimensions`, `productId` and `productQuantity`, plus `customs` when supplying the international declaration. The create APIs also take `origin` and `destination` for legacy callers. Structured orders save the address cities as their route. |
-| 3. Compare rates | `getCarrierRates` calls `POST /api/v1/orders/:id/rates`. The server checks the order owner's active assignments, carrier route and package policies, and applicable rate configurations. Integrated carriers without a domestic configuration can still offer their default domestic quote. | The carrier needs an explicitly supported origin and destination and an international rate configuration. `carrierRejection` checks service, limits, product restrictions and destination-specific requirements. Shipping includes configured surcharges and customs processing fees. Estimated duties and taxes appear separately in `pricingBreakdown.estimatedDutiesAndTaxes` in the quote currency. |
-| 4. Confirm the rate | `selectCarrierRate` calls `POST /api/v1/orders/:id/rate`. `selectRate` recalculates the quote before saving the selected service, package dimensions and price breakdown. | The same confirmation applies. Changing the address, declaration, product or package invalidates the previous rate and requires a new comparison. |
-| 5. Generate the label and documents | `createShippingLabel` calls `POST /api/v1/orders/:id/shipments/labels`. `createLabel` reserves the order, checks the current policy and carrier assignment, requests the carrier label, and saves one shipment record. | `createCustomsDocuments` generates a commercial invoice for a sale and any documents required by the carrier's destination rule before requesting the label. Use **Download commercial invoice** or **Download customs declaration** to open the saved printable HTML file. |
-| 6. View and track | Both dashboards display the type in the list and details. The shipment filters use server-side pagination in `GET /api/v1/search/orders`. | The same tracking and manifest flow continues. Label and manifest events use SQS and S3 through the Tracking Service when configured. Dashboard updates continue through the existing projection and Socket.IO. |
+Orders created before address capture still support compatible domestic rates using the saved city route and fulfilment-time package dimensions.
 
-The authenticated `GET /api/v1/orders/:id/shipment/documents/:type` now accepts `commercial-invoice` and `customs-declaration` for generated documents. The default is an HTML attachment. `?format=preview` returns JSON containing the filename and generated HTML.
+### Historical cross-border records
 
-### Configure international services as Admin
+Previously saved cross-border orders remain visible to their authorized users. Existing tracking can continue. These orders cannot receive new rate quotes, labels or manifests. The application leaves historical records and storage columns in place.
 
-1. In **Carriers**, edit an integrated carrier and select **Configure supported routes and services**. Enable the applicable shipment types and enter the carrier's countries, supported services, package limits, and product restrictions. International service requires explicit origin and destination lists.
-2. Set customs requirements for each international destination. The carrier API stores them in `shippingCapabilities.destinationRules`, keyed by destination country. Required fields can include `incoterm`, `senderTaxId`, `receiverTaxId` and `customsReference`. Document options are `commercial-invoice` and `customs-declaration`.
-3. Add an international rate configuration for the matching service. Set the zone, country filters, currency, base and weight-based rate, and effective dates. `surcharge` and `customsProcessingFee` contribute to shipping. `estimatedDutiesAndTaxes` is a configured estimate outside the shipping price. Preview requests can include `shipment.senderCountryCode` and `shipment.receiverCountryCode` to check a route.
-4. Assign the active carrier to each eligible seller in the Admin seller configuration.
-
-### Failure and retry paths
-
-| Condition | Result and recovery |
-| --- | --- |
-| Invalid country, incomplete address, or invalid package | The draft is rejected. Use ISO 3166-1 alpha-2 codes and enter the required address and package fields. Address checks validate structure and selected postal formats. |
-| Missing customs data or malformed HS code | Rate comparison requires a declaration. Complete it in **Edit order** with a 6–10 digit HS code. Carrier-specific tax IDs and Incoterms are checked during rate comparison and again before label generation. |
-| No active carrier, unsupported destination or package, or restricted product | No ineligible quote can be selected. Check the seller's assignments, route policy, product category or HS code, package weight and dimensions. |
-| Wrong seller's product or carrier, or stale selected quote | The server rejects the operation. Choose a product from the order's seller and request fresh rates. Admin reassignment of a structured order requires a matching catalog product belonging to the receiving seller. |
-| Carrier API or rate calculation failure | Eligible quotes from other carriers can still be used. The response reports unavailable services or returns a retryable error when quoting fails. |
-| Commercial invoice or customs declaration failure | The service releases the label reservation before contacting the carrier. Correct the order data or retry after resolving the document error. |
-| Label generation or tracking queue failure | If a carrier result was saved, retrying reuses it and the same tracking event ID. Concurrent label requests are fenced by a reservation and a unique shipment per order. Once a label is saved, order edits are blocked. |
-| Duplicate create request | Reuse the same key for an identical retry. REST returns HTTP 200 on replay and HTTP 201 on first creation. Reusing a key with a changed draft returns an idempotency conflict. |
-
-The dashboard surfaces failures through `ErrorMessage`. Orders that predate address capture appear as **Unclassified** under **All Shipments**. They remain eligible for compatible legacy rates using fulfillment-time package dimensions.
-
-### Storage and carrier coverage
-
-PostgreSQL still owns sellers, carriers and their active assignments. The repeatable migration adds nullable `carriers.shipping_capabilities` JSONB. A null policy preserves the default domestic integration. MongoDB adds the seller-scoped `products` catalog, optional structured shipping and customs fields on orders, and generated customs documents on shipments. The deployment migration initializes the catalog index with the existing MongoDB indexes. Historical country codes stay unset because the previous route strings do not establish a shipment type.
-
-SwiftShip, ParcelPost, and GreenFreight are mock integrations. ShipHub can simulate configured international services and generate printable commercial invoices and customs declarations. Real carrier purchasing, live duty and tax determination, postal address verification, HS commodity classification, carrier-specific document formats and electronic customs submission require a provider integration or separately maintained data.
+To inventory historical records before a future database change, count cross-border orders in MongoDB with `db.orders.countDocuments({ shipmentType: 'INTERNATIONAL' })`. Count legacy rate configurations in PostgreSQL with `SELECT count(*) FROM carrier_rate_configurations WHERE shipment_type = 'INTERNATIONAL'`. Review related shipments and stored documents before deciding how to retain them.

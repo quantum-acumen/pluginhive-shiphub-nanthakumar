@@ -1,5 +1,4 @@
-// import CarrierCapabilitiesFields from './CarrierCapabilitiesFields'
-import { prepareCarrierCapabilities } from '../utils/carrierCapabilities'
+import IconButton from './common/IconButton'
 import ErrorMessage from './common/ErrorMessage'
 import { errorMessage } from '../utils/errorHandler'
 import { ReferencePagination } from './ReferencePagination'
@@ -13,7 +12,6 @@ import {
   createSeller,
   deleteSeller,
   getCarriers,
-  getPermittedCarriers,
   listCarrierPage,
   getSellers,
   updateCarrier,
@@ -22,42 +20,13 @@ import {
 import type {
   Carrier,
   CarrierInput,
-  PermittedCarrier,
   Seller,
   SellerInput,
 } from '../api/references'
 import { toast } from 'react-toastify'
 
-type ReferenceKind = 'sellers' | 'carriers' | 'permitted'
-
-function ReferenceManager({ kind }: { kind: ReferenceKind }) {
-  if (kind === 'sellers') return <SellersPanel />
-  return kind === 'carriers' ? <CarriersPanel /> : <PermittedCarriersPanel />
-}
-
-function PermittedCarriersPanel() {
-  const [carriers, setCarriers] = useState<PermittedCarrier[] | null>(null)
-  const [error, setError] = useState<string | null>(null)
-  useEffect(() => {
-    let active = true
-    getPermittedCarriers().then((items) => {
-      if (active) setCarriers(items)
-    }).catch((cause: unknown) => {
-      if (active) setError(errorMessage(cause, 'Unable to load your carriers.'))
-    })
-    return () => { active = false }
-  }, [])
-  return (
-    <section aria-labelledby="permitted-carriers-heading">
-      <h1 id="permitted-carriers-heading">Your carriers</h1>
-      {error ? <ErrorMessage message={error} />
-        : carriers === null ? <p className="message" role="status">Loading carriers…</p>
-        : carriers.length ? <ul>{carriers.map((carrier) => (
-          <li key={carrier.id}>{carrier.name}{carrier.hasRateIntegration ? '' : ' (rates unavailable)'}</li>
-        ))}</ul>
-        : <p className="message">No active carriers are assigned to your account. Contact an administrator to request access.</p>}
-    </section>
-  )
+function ReferenceManager({ kind }: { kind: 'sellers' | 'carriers' }) {
+  return kind === 'sellers' ? <SellersPanel /> : <CarriersPanel />
 }
 
 function SellersPanel() {
@@ -275,20 +244,8 @@ function SellersPanel() {
                       <td>{seller.carrierName || 'Not assigned'}</td>
                       <td>
                         <div className="reference-actions">
-                          <button
-                            className="secondary-button"
-                            type="button"
-                            onClick={() => editSeller(seller)}
-                          >
-                            Edit
-                          </button>
-                          <button
-                            className="danger-button"
-                            type="button"
-                            onClick={() => removeSeller(seller)}
-                          >
-                            Delete
-                          </button>
+                          <IconButton icon="pencil" label={`Edit ${seller.name}`} onClick={() => editSeller(seller)} />
+                          <IconButton icon="trash" label={`Delete ${seller.name}`} onClick={() => removeSeller(seller)} />
                         </div>
                       </td>
                     </tr>
@@ -324,7 +281,6 @@ function CarriersPanel() {
   const editCarrier = (carrier: Carrier) => {
     setForm({
       name: carrier.name,
-      shippingCapabilities: carrier.shippingCapabilities,
       code: carrier.code,
       trackingUrlTemplate: carrier.trackingUrlTemplate ?? '',
       contactEmail: carrier.contactEmail ?? '',
@@ -340,7 +296,6 @@ function CarriersPanel() {
     setError(null)
     const input: CarrierInput = {
       name: form.name,
-      shippingCapabilities: prepareCarrierCapabilities(form.shippingCapabilities),
       code: form.code.trim(),
       trackingUrlTemplate: form.trackingUrlTemplate.trim(),
       contactEmail: form.contactEmail?.trim() || null,
@@ -455,8 +410,6 @@ function CarriersPanel() {
             </span>
           </label>
         </div>
-        {/* <CarrierCapabilitiesFields value={form.shippingCapabilities}
-          onChange={(shippingCapabilities) => setForm((current) => ({ ...current, shippingCapabilities }))} /> */}
         {error && <ErrorMessage message={error} />}
         <div className="form-actions">
           {editingId && (
@@ -513,13 +466,8 @@ function CarriersPanel() {
                       <td>
                         <div className="reference-actions">
                           <span>{carrier.serviceName ?? 'Unconfigured'}</span>
-                          <button type="button" className="secondary-button rate-edit-button"
-                            aria-label={`Edit rate configuration for ${carrier.name}`} aria-haspopup="dialog"
-                            onClick={() => setRateCarrier(carrier)}>
-                            <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                              <path d="M12 20h9M15 5l4 4M4 20l4-1 12-12a2.8 2.8 0 0 0-4-4L4 15z" />
-                            </svg>
-                          </button>
+                          <IconButton icon="pencil" label={`Edit rate configuration for ${carrier.name}`} aria-haspopup="dialog"
+                            onClick={() => setRateCarrier(carrier)} />
                         </div>
                       </td>
                       <td>{carrier.trackingUrlTemplate ? 'Configured' : 'Missing'}</td>
@@ -527,21 +475,14 @@ function CarriersPanel() {
                       <td>{carrier.sellerCount}</td>
                       <td>
                         <div className="reference-actions">
-                          <button
-                            className="secondary-button"
-                            type="button"
-                            onClick={() => editCarrier(carrier)}
-                          >
-                            Edit
-                          </button>
-                          <button
-                            className="secondary-button"
-                            type="button"
-                            disabled={saving}
-                            onClick={() => void toggleCarrier(carrier)}
-                          >
-                            {carrier.isActive ? 'Deactivate' : 'Activate'}
-                          </button>
+                          <IconButton icon="pencil" label={`Edit ${carrier.name}`} onClick={() => editCarrier(carrier)} />
+                          {carrier.isActive ? (
+                            <IconButton icon="trash" label={`Deactivate ${carrier.name}`} disabled={saving}
+                              onClick={() => void toggleCarrier(carrier)} />
+                          ) : (
+                            <IconButton icon="reactivate" label={`Activate ${carrier.name}`} disabled={saving}
+                              onClick={() => void toggleCarrier(carrier)} />
+                          )}
                         </div>
                       </td>
                     </tr>

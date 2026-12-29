@@ -74,16 +74,40 @@ export function recordCacheResult(result) {
 }
 
 export function observeWebhookDuration(seconds) {
-  const metric = histograms.get('shiphub_carrier_webhook_processing_duration_seconds') ?? new Map()
-  const key = labelKey({})
-  const sample = metric.get(key) ?? { labels: {}, count: 0, sum: 0, buckets: histogramBuckets.map(() => 0) }
+  observeDuration('shiphub_carrier_webhook_processing_duration_seconds', seconds)
+}
+
+export function observeHttpDuration(service, seconds) {
+  observeDuration('shiphub_http_request_duration_seconds', seconds, { service })
+}
+
+export function observeBulkJob(kind, mode, seconds) {
+  observeDuration('shiphub_bulk_job_duration_seconds', seconds, { kind, mode })
+}
+
+export function recordBulkRow(kind, state) {
+  increment(counters, 'shiphub_bulk_rows_total', { kind, state })
+}
+
+export function recordCarrierAvailability(reason) {
+  increment(counters, 'shiphub_carrier_availability_failures_total', { reason })
+}
+
+export function recordOutboundWebhook(state) {
+  increment(counters, 'shiphub_outbound_webhook_attempts_total', { state })
+}
+
+function observeDuration(name, seconds, labels = {}) {
+  const metric = histograms.get(name) ?? new Map()
+  const key = labelKey(labels)
+  const sample = metric.get(key) ?? { labels, count: 0, sum: 0, buckets: histogramBuckets.map(() => 0) }
   sample.count += 1
   sample.sum += seconds
   histogramBuckets.forEach((boundary, index) => {
     if (seconds <= boundary) sample.buckets[index] += 1
   })
   metric.set(key, sample)
-  histograms.set('shiphub_carrier_webhook_processing_duration_seconds', metric)
+  histograms.set(name, metric)
 }
 
 export function setQueueDepth(queue, visible, inFlight = 0) {
@@ -139,7 +163,7 @@ export function renderMetrics(service, ready) {
     for (const { labels, value } of series.values()) lines.push(`${name}${labelsText(labels)} ${value}`)
   }
   for (const [name, series] of histograms) {
-    lines.push(`# HELP ${name} Duration of carrier webhook handling in seconds.`, `# TYPE ${name} histogram`)
+    lines.push(`# HELP ${name} Processing duration in seconds.`, `# TYPE ${name} histogram`)
     for (const { labels, count, sum, buckets } of series.values()) {
       histogramBuckets.forEach((boundary, index) => lines.push(`${name}_bucket${labelsText({ ...labels, le: boundary })} ${buckets[index]}`))
       lines.push(`${name}_bucket${labelsText({ ...labels, le: '+Inf' })} ${count}`)

@@ -1,3 +1,4 @@
+import IconButton from './common/IconButton'
 import { useEffect, useId, useState } from 'react'
 import type { FormEvent } from 'react'
 import { listBaseRates, listCarrierServices, saveBaseRate } from '../api/rateConfigurations'
@@ -7,11 +8,6 @@ import { currencyStep, rateMoney } from '../utils/rateDisplay'
 import CarrierServiceForm from './CarrierServiceForm'
 import ErrorMessage from './common/ErrorMessage'
 
-const chargeFields = [
-  ['surcharge', 'Shipping surcharge'],
-  ['customsProcessingFee', 'Customs processing fee'],
-  ['estimatedDutiesAndTaxes', 'Estimated duties and taxes (separate from shipping)'],
-] as const
 
 const today = () => new Date().toISOString().slice(0, 10)
 
@@ -104,12 +100,6 @@ export default function CarrierBaseRatePanel({ carrierId, defaultCard }: {
       <h3>{editing ? 'Edit carrier rate' : 'Add carrier rate'}</h3>
       <fieldset className="rate-fieldset" disabled={busy}>
         <div className="form-grid">
-          <label>Shipment type
-            <select value={form.shipmentType ?? 'DOMESTIC'} onChange={(event) =>
-              update({ shipmentType: event.target.value === 'INTERNATIONAL' ? 'INTERNATIONAL' : 'DOMESTIC' })}>
-              <option value="DOMESTIC">Domestic</option><option value="INTERNATIONAL">International</option>
-            </select>
-          </label>
           <label>Shipping zone <input required maxLength={120} value={form.zone} onChange={(event) => update({ zone: event.target.value })} /></label>
           {([['originCountries', 'Origin country codes'], ['destinationCountries', 'Destination country codes'],
             ['origins', 'Origin cities'], ['destinations', 'Destination cities'], ['productCategories', 'Product categories']] as const)
@@ -133,11 +123,10 @@ export default function CarrierBaseRatePanel({ carrierId, defaultCard }: {
             onChange={(event) => update({ effectiveStart: event.target.value })} /></label>
           <label>Effective until (UTC) <input type="date" min={form.effectiveStart} value={form.effectiveEnd ?? ''}
             onChange={(event) => update({ effectiveEnd: event.target.value || null })} /></label>
-          {chargeFields.filter(([key]) => key === 'surcharge' || form.shipmentType === 'INTERNATIONAL')
-            .map(([key, label]) => <label key={key}>{label}
-              <input type="number" min={0} step={currencyStep(form.currency)} value={form[key] ?? ''}
-                onChange={(event) => update({ [key]: event.target.value === '' ? undefined : event.target.valueAsNumber })} />
-            </label>)}
+          <label>Shipping surcharge
+            <input type="number" min={0} step={currencyStep(form.currency)} value={form.surcharge ?? ''}
+              onChange={(event) => update({ surcharge: event.target.value === '' ? undefined : event.target.valueAsNumber })} />
+          </label>
           <label>Status <select value={form.isActive ? 'active' : 'inactive'} onChange={(event) => update({ isActive: event.target.value === 'active' })}>
             <option value="active">Active</option><option value="inactive">Inactive</option>
           </select></label>
@@ -193,13 +182,13 @@ export default function CarrierBaseRatePanel({ carrierId, defaultCard }: {
           </button>
           <div className="rate-service-body" id={bodyId} hidden={!isExpanded}>
             {rates.map((rate) => <section className="rate-card" key={rate.id}
-              aria-label={`${rate.zone} ${rate.shipmentType === 'INTERNATIONAL' ? 'international' : 'domestic'} rate`}>
+              aria-label={`${rate.zone} domestic rate`}>
               <div className="rate-card-heading">
                 <div>
-                  <strong>{rate.shipmentType === 'INTERNATIONAL' ? 'International' : 'Domestic'}</strong>
+                  <strong>Domestic</strong>
                   <p className="rate-dialog-muted">{rate.zone}{!rate.isActive && ' · Inactive'}</p>
                 </div>
-                <button type="button" className="secondary-button" disabled={busy} onClick={() => openForm(service, rate)}>Edit rate</button>
+                <IconButton icon="pencil" label={`Edit rate for ${service.name}`} disabled={busy} onClick={() => openForm(service, rate)} />
               </div>
               <dl className="rate-card-values">
                 {rate.pricingType === 'slab' ? <div><dt>Weight slabs</dt><dd>{rate.slabs.length}</dd></div> : <>
@@ -214,7 +203,7 @@ export default function CarrierBaseRatePanel({ carrierId, defaultCard }: {
             {rates.length === 0 && <p className="rate-dialog-muted">No rates configured.</p>}
             <div className="rate-service-actions">
               <button type="button" className="secondary-button" disabled={busy} onClick={() => openForm(service)}>+ Add rate</button>
-              <button type="button" className="secondary-button" disabled={busy} onClick={() => setServiceForm({ service })}>Edit service</button>
+              <IconButton icon="pencil" label={`Edit ${service.name}`} disabled={busy} onClick={() => setServiceForm({ service })} />
             </div>
           </div>
         </article>

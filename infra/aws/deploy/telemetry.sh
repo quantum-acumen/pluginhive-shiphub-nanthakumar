@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 umask 077
+source "$(dirname -- "${BASH_SOURCE[0]}")/lab-env.sh"
 
 action=${1:?Usage: telemetry.sh logs <correlation-id> | metrics}
 : "${START_TIME:?Set START_TIME (UTC, ISO 8601)}" "${AWS_REGION:?Set AWS_REGION}"

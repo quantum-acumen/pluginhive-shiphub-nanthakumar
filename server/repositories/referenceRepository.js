@@ -275,9 +275,33 @@ export function createReferenceRepository(pool) {
       })
       return savedId ? this.getSeller(id) : null
     },
-    async listPermittedCarriers(id) {
+    async listPermittedCarriers(id, { includeServices = false } = {}) {
+      const serviceSummaries = includeServices ? `, c.is_active AS "isActive",
+        COALESCE((
+          SELECT jsonb_agg(to_jsonb(summary) ORDER BY lower(summary.name), summary.id)
+          FROM (
+            SELECT s.id::text AS id, s.name,
+              min(r.delivery_days) AS "minimumDeliveryDays", max(r.delivery_days) AS "maximumDeliveryDays",
+              LEAST(max(r.maximum_weight_kg), (c.shipping_capabilities ->> 'maximumWeightKg')::numeric) AS "maximumWeightKg",
+              array_agg(DISTINCT r.currency ORDER BY r.currency) AS currencies
+            FROM carrier_services s
+            JOIN carrier_rate_configurations r ON r.service_id = s.id
+            WHERE s.carrier_id = c.id AND s.is_active AND r.is_active AND r.shipment_type = 'DOMESTIC'
+              AND r.effective_start <= (now() AT TIME ZONE 'UTC')::date
+              AND (r.effective_end IS NULL OR r.effective_end >= (now() AT TIME ZONE 'UTC')::date)
+              AND r.minimum_weight_kg <= LEAST(r.maximum_weight_kg, (c.shipping_capabilities ->> 'maximumWeightKg')::numeric)
+              AND (c.shipping_capabilities IS NULL OR (
+                c.shipping_capabilities -> 'shipmentTypes' ? 'DOMESTIC'
+                AND (c.shipping_capabilities -> 'services' = '[]'::jsonb
+                  OR c.shipping_capabilities -> 'services' ? lower(btrim(s.name)))
+              ))
+            GROUP BY s.id, s.name
+          ) summary
+        ), '[]'::jsonb) AS services` : ''
       const { rows } = await pool.query(`
-        SELECT c.id::text AS id, c.name, c.code, c.shipping_capabilities AS "shippingCapabilities", ${carrierIntegrationFields} FROM carriers c
+        SELECT c.id::text AS id, c.name, c.code, c.shipping_capabilities AS "shippingCapabilities",
+          ${carrierIntegrationFields}${serviceSummaries}
+        FROM carriers c
         JOIN seller_carriers sc ON sc.carrier_id = c.id
         WHERE sc.seller_id = $1 AND sc.is_active AND c.is_active
         ORDER BY c.code

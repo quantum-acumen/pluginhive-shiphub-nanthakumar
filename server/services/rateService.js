@@ -2,9 +2,10 @@ import mongoose from 'mongoose'
 import { HttpError } from '../errors.js'
 import { createCircuitBreaker } from './circuitBreaker.js'
 import { logger } from '../logger.js'
+import { recordCarrierAvailability } from '../../observability/metrics.js'
 import { sortRates } from './rateMoney.js'
 
-import { validateCustoms, validateDimensions } from './shipmentDetails.js'
+import { requireDomesticShipment, validateDimensions } from './shipmentDetails.js'
 import { carrierRejection, requireAvailableServices } from './carrierCapabilities.js'
 
 export function createRateService({ orderService, carrierClient, listPermittedCarriers, baseRates, quoteCache }) {
@@ -44,6 +45,7 @@ export function createRateService({ orderService, carrierClient, listPermittedCa
       throw new HttpError(400, 'INVALID_ORDER_ID', 'Order ID must be a valid identifier.')
     }
     const order = await orderService.getOrder(id, undefined, sellerId)
+    requireDomesticShipment(order)
     if (order.status !== 'Pending') {
       throw new HttpError(
         409,
@@ -56,6 +58,8 @@ export function createRateService({ orderService, carrierClient, listPermittedCa
       order,
       shipment: {
         origin: order.origin,
+        ...(order.senderAddress?.postalCode ? { originPostalCode: order.senderAddress.postalCode } : {}),
+        ...(order.receiverAddress?.postalCode ? { destinationPostalCode: order.receiverAddress.postalCode } : {}),
         destination: order.destination,
         packageCount: order.packageCount,
         weightKg: order.weightKg,
@@ -65,7 +69,6 @@ export function createRateService({ orderService, carrierClient, listPermittedCa
           shipmentType: order.shipmentType,
           senderCountryCode: order.senderCountryCode,
           receiverCountryCode: order.receiverCountryCode,
-          ...(order.shipmentType === 'INTERNATIONAL' ? { customs: validateCustoms(order.customs, order.productQuantity) } : {}),
         } : {}),
       },
     }
@@ -84,7 +87,6 @@ export function createRateService({ orderService, carrierClient, listPermittedCa
       throw new HttpError(409, 'NO_CARRIER_RATE_INTEGRATIONS', 'The carriers assigned to this seller do not have a rate integration configured.')
     }
     const carrierRequest = { ...shipment }
-    delete carrierRequest.customs
     const cacheScopes = new Map()
     const day = comparing && quoteCache ? baseRates.quoteDay() : undefined
     const results = await Promise.all(carriers.map(async (carrier) => {
@@ -104,8 +106,9 @@ export function createRateService({ orderService, carrierClient, listPermittedCa
         await checkAvailability(carrierRequest, carrier.code)
         return result
       } catch (error) {
-        return { rates: [], unavailableCarriers: [...result.unavailableCarriers,
-          { carrierCode: carrier.code, reason: error.code === 'CARRIER_CIRCUIT_OPEN' ? 'circuit_open' : 'unavailable' }] }
+        const reason = error.code === 'CARRIER_CIRCUIT_OPEN' ? 'circuit_open' : 'unavailable'
+        recordCarrierAvailability(reason)
+        return { rates: [], unavailableCarriers: [...result.unavailableCarriers, { carrierCode: carrier.code, reason }] }
       }
     }))
     // Service Availability Step 02 -> Check the current assignment and service policy again before returning quotes.
@@ -134,6 +137,22 @@ export function createRateService({ orderService, carrierClient, listPermittedCa
   }
 
   return {
+    async requireAvailability(shipment, sellerId) {
+      requireDomesticShipment(shipment)
+      const { rates, unavailableCarriers } = await authorizedRates({ sellerId }, {
+        ...shipment,
+        originPostalCode: shipment.senderAddress?.postalCode,
+        destinationPostalCode: shipment.receiverAddress?.postalCode,
+      })
+      if (!rates.length) requireAvailableServices(unavailableCarriers)
+    },
+    async validateForLabel(order) {
+      const { shipment } = await getOrderShipment(order.id, order.selectedRate.dimensions, order.sellerId)
+      const { rates } = await authorizedRates(order, shipment)
+      if (!rates.some(({ rateId }) => rateId === order.selectedRate.rateId)) {
+        throw new HttpError(409, 'RATE_UNAVAILABLE', 'The selected rate changed. Compare rates again before generating a label.')
+      }
+    },
     async getRates(orderId, dimensions, sellerId) {
       // Rate Comparison Step 03 -> Validate dimensions and load the Pending order under the request's seller scope.
       const { order, shipment } = await getOrderShipment(orderId, dimensions, sellerId)

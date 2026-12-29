@@ -2,6 +2,7 @@ import { databaseAddress } from '../db/databaseAddress.js'
 import { connectMongo, disconnectMongo, loadLegacyCarrierRateCards } from '../db/mongo.js'
 import { createPostgresPool, initializePostgres } from '../db/postgres.js'
 import { migrateCarrierRateCatalog } from '../db/migrations/carrierRateCatalog.js'
+import { migrateOrderIdempotency } from '../db/orderIdempotency.js'
 import { createTrackingDatabase } from '../../tracking-service/db.js'
 
 async function migrate(env) {
@@ -30,6 +31,7 @@ async function migrate(env) {
     await initializePostgres(lock)
     await tracking.initialize()
     await connectMongo(mongoUrl)
+    await migrateOrderIdempotency()
     await migrateCarrierRateCatalog(order, loadLegacyCarrierRateCards)
     await lock.query('INSERT INTO shiphub_deploy_migrations (release_sha) VALUES ($1)', [sha])
     console.log(`Migration applied for ${sha}.`)

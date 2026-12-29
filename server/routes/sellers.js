@@ -11,7 +11,7 @@ import { sellerBusinessCategories } from '../services/sellerBusinessCategories.j
 export function createSellersRouter(
   referenceService,
   authenticate,
-  { userService, authService } = {},
+  { userService, authService, registrationLimit } = {},
 ) {
   const router = Router()
   router.use(authenticate ?? createAdminAuth(authService))
@@ -45,6 +45,7 @@ export function createSellersRouter(
 
   router.post(
     '/',
+    ...(registrationLimit ? [registrationLimit] : []),
     asyncHandler(async (request, response) => {
       if (typeof request.body?.password === 'string' && authService) {
         const { carrierIds, businessCategories, otherBusinessCategory, ...registration } = request.body

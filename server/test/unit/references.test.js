@@ -255,7 +255,7 @@ test('seller carrier listing is based on the authenticated seller and allows no 
   const result = await api.get('/api/v1/carriers/permitted?sellerId=ignored')
     .set('Authorization', sellerAuthorization).expect(200)
   expect(result.body.data).toEqual([{ ...permitted[0], hasRateIntegration: false }])
-  expect(repository.listPermittedCarriers).toHaveBeenCalledWith(sellerId)
+  expect(repository.listPermittedCarriers).toHaveBeenCalledWith(sellerId, { includeServices: true })
   await api.get('/api/v1/carriers').set('Authorization', sellerAuthorization).expect(403)
   await api.patch(`/api/v1/carriers/${carrierId}`).set('Authorization', sellerAuthorization)
     .send({ isActive: false }).expect(403)

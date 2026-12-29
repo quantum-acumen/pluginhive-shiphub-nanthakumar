@@ -10,7 +10,6 @@ import {
   getCarrierRates,
   getShipment,
   getShipmentDocument,
-  getCustomsDocument,
   markShipmentStatus,
   selectCarrierRate,
 } from '../api/orders'
@@ -22,7 +21,6 @@ import {
 } from '../utils/shippingLabel'
 import type {
   CarrierRate,
-  CustomsDocumentType,
   PackageDimensions,
   ShippingOrder,
   ShippingShipment,
@@ -30,11 +28,12 @@ import type {
 
 interface FulfilmentPanelProps {
   order: ShippingOrder
+  trackingRevision: number
   onOrderUpdated: (order: ShippingOrder) => void
   onLabelGenerated: (orderId: string) => void
 }
 
-import { defaultPackageDimensions } from '../utils/shipmentDraft'
+import { defaultPackageDimensions, dimensionFields } from '../utils/shipmentDraft'
 
 type ManualShipmentStatus = 'PickedUp' | 'InTransit' | 'OutForDelivery' | 'Delivered'
 
@@ -48,21 +47,16 @@ const statusActions: Partial<Record<ShippingShipment['status'], [ManualShipmentS
   OutForDelivery: [['Delivered', 'Mark delivered']],
   Exception: [['InTransit', 'Resume transit']],
 }
-const dimensionFields = [
-  ['lengthCm', 'Length (cm)'],
-  ['widthCm', 'Width (cm)'],
-  ['heightCm', 'Height (cm)'],
-] as const
 const trackingTimeFormatter = new Intl.DateTimeFormat('en', {
   dateStyle: 'medium',
   timeStyle: 'short',
 })
-const trackingPollIntervalMs = 8000
 
-function FulfilmentPanel({ order, onOrderUpdated, onLabelGenerated }: FulfilmentPanelProps) {
+function FulfilmentPanel({ order, trackingRevision, onOrderUpdated, onLabelGenerated }: FulfilmentPanelProps) {
   const [draftDimensions, setDimensions] = useState<PackageDimensions>(defaultPackageDimensions)
   const dimensions = order.dimensions ?? draftDimensions
   const [changingRate, setChangingRate] = useState(false)
+  const historical = order.shipmentType === 'INTERNATIONAL'
   const cancelled = order.status === 'Cancelled'
   const [rates, setRates] = useState<CarrierRate[]>([])
   const [unavailableCarriers, setUnavailableCarriers] = useState<string[]>([])
@@ -76,46 +70,22 @@ function FulfilmentPanel({ order, onOrderUpdated, onLabelGenerated }: Fulfilment
   const [manifestLoading, setManifestLoading] = useState(false)
   const [statusLoading, setStatusLoading] = useState(false)
   const [documentLoading, setDocumentLoading] = useState<'label' | 'manifest' | null>(null)
-  const [customsDocumentLoading, setCustomsDocumentLoading] = useState<CustomsDocumentType | null>(null)
   const [error, setError] = useState<string | null>(null)
   const events = shipment?.events
   const trackingActivity = useMemo(() => (
-    events?.toReversed().map((event) => ({
+    events?.toSorted((left, right) => right.occurredAt.localeCompare(left.occurredAt)).map((event) => ({
       ...event,
       statusLabel: event.status.replace(/([a-z])([A-Z])/g, '$1 $2'),
       timeLabel: trackingTimeFormatter.format(new Date(event.occurredAt)),
     })) ?? []
   ), [events])
-  const shipmentStatus = shipment?.status
-  const shouldPoll = shipmentStatus !== undefined &&
-    shipmentStatus !== 'Delivered' && shipmentStatus !== 'Cancelled' &&
-    !shipmentLoading && !manifestLoading && !statusLoading
-
-  async function downloadCustomsDocument(type: CustomsDocumentType) {
-    setCustomsDocumentLoading(type)
-    setError(null)
-    try {
-      const document = await getCustomsDocument(order.id, type)
-      const url = URL.createObjectURL(new Blob([document.html], { type: 'text/html' }))
-      const link = window.document.createElement('a')
-      link.href = url
-      link.download = document.fileName
-      link.click()
-      window.setTimeout(() => URL.revokeObjectURL(url), 1000)
-    } catch (cause) {
-      setError(errorMessage(cause, 'Unable to download the customs document.'))
-    } finally {
-      setCustomsDocumentLoading(null)
-    }
-  }
-
   const refreshShipment = async () => {
     setShipmentLoading(true)
     setShipmentError(null)
     try {
       const [currentShipment, currentOrder] = await Promise.all([
-        getShipment(order.id),
-        getOrder(order.id),
+        getShipment(order.id, trackingRevision),
+        getOrder(order.id, trackingRevision),
       ])
       setShipment(currentShipment)
       onOrderUpdated(currentOrder)
@@ -128,9 +98,12 @@ function FulfilmentPanel({ order, onOrderUpdated, onLabelGenerated }: Fulfilment
 
   useEffect(() => {
     let active = true
-    getShipment(order.id)
+    getShipment(order.id, trackingRevision)
       .then((result) => {
-        if (active) setShipment(result)
+        if (active) {
+          setShipment(result)
+          setShipmentError(null)
+        }
       })
       .catch((cause: unknown) => {
         if (active) {
@@ -145,37 +118,7 @@ function FulfilmentPanel({ order, onOrderUpdated, onLabelGenerated }: Fulfilment
     return () => {
       active = false
     }
-  }, [order.id])
-
-  useEffect(() => {
-    if (!shouldPoll) return
-    let active = true
-    let timer: number
-
-    async function poll() {
-      try {
-        const [currentShipment, currentOrder] = await Promise.all([
-          getShipment(order.id),
-          getOrder(order.id),
-        ])
-        if (active) {
-          setShipmentError(null)
-          setShipment(currentShipment)
-          onOrderUpdated(currentOrder)
-        }
-      } catch {
-        // Automatic refresh failures are retried on the next poll.
-      } finally {
-        if (active) timer = window.setTimeout(poll, trackingPollIntervalMs)
-      }
-    }
-
-    timer = window.setTimeout(poll, trackingPollIntervalMs)
-    return () => {
-      active = false
-      window.clearTimeout(timer)
-    }
-  }, [onOrderUpdated, order.id, shouldPoll])
+  }, [order.id, trackingRevision])
 
   // Rate Comparison Step 01 -> Start a quote request for this order and package dimensions.
   const requestRates = async (event: FormEvent<HTMLFormElement>) => {
@@ -359,13 +302,8 @@ function FulfilmentPanel({ order, onOrderUpdated, onLabelGenerated }: Fulfilment
           </div>
           <dl className="detail-grid shipment-details">
             <div><dt>Carrier</dt><dd>{shipment.carrierName} · {shipment.serviceName}</dd></div>
+            <div><dt>Last updated</dt><dd>{trackingTimeFormatter.format(new Date(shipment.updatedAt))}</dd></div>
             <div><dt>Label reference</dt><dd>{shipment.labelReference}</dd></div>
-            {shipment.customsDocuments?.map(({ type, title }) => (
-              <button key={type} className="secondary-button" type="button"
-                disabled={customsDocumentLoading !== null} onClick={() => void downloadCustomsDocument(type)}>
-                {customsDocumentLoading === type ? 'Downloading…' : `Download ${title.toLowerCase()}`}
-              </button>
-            ))}
             {shipment.manifestReference && (
               <div><dt>Manifest</dt><dd>{shipment.manifestReference}</dd></div>
             )}
@@ -373,17 +311,13 @@ function FulfilmentPanel({ order, onOrderUpdated, onLabelGenerated }: Fulfilment
               <dt>Shipping cost</dt>
               <dd>{rateMoney(shipment.price, shipment.currency)}</dd>
             </div>
-            {order.selectedRate?.pricingBreakdown?.estimatedDutiesAndTaxes != null && <div>
-              <dt>Estimated duties and taxes</dt>
-              <dd>{rateMoney(order.selectedRate.pricingBreakdown.estimatedDutiesAndTaxes, shipment.currency)}</dd>
-            </div>}
           </dl>
           <h3>Tracking activity</h3>
           {trackingActivity.length ? (
             <ol className="tracking-events">
               {trackingActivity.map((event) => (
                 <li key={event.eventId}>
-                  <strong>{event.statusLabel}</strong>
+                  <strong>{event.statusLabel}{event.historical ? ' (received late)' : ''}</strong>
                   {event.message && <span>{event.message}</span>}
                   <time dateTime={event.occurredAt}>
                     {event.timeLabel}
@@ -411,12 +345,6 @@ function FulfilmentPanel({ order, onOrderUpdated, onLabelGenerated }: Fulfilment
               {documentLoading === 'label' ? 'Preparing label…' : 'Open stored label'}
               
             </button> */}
-            {shipment.customsDocuments?.map(({ type, title }) => (
-              <button key={type} className="secondary-button" type="button"
-                disabled={customsDocumentLoading !== null} onClick={() => void downloadCustomsDocument(type)}>
-                {customsDocumentLoading === type ? 'Downloading…' : `Download ${title.toLowerCase()}`}
-              </button>
-            ))}
             {shipment.manifestReference && (
               <button
                 className="secondary-button"
@@ -427,7 +355,7 @@ function FulfilmentPanel({ order, onOrderUpdated, onLabelGenerated }: Fulfilment
                 {documentLoading === 'manifest' ? 'Preparing manifest…' : 'Open manifest'}
               </button>
             )}
-            {!cancelled && shipment.status === 'LabelCreated' && (
+            {!cancelled && !historical && shipment.status === 'LabelCreated' && (
               <button
                 className="create-button"
                 type="button"
@@ -453,7 +381,7 @@ function FulfilmentPanel({ order, onOrderUpdated, onLabelGenerated }: Fulfilment
       )}
 
       {cancelled && <p className="message">Cancelled orders cannot be fulfilled.</p>}
-      {!cancelled && order.status === 'Pending' && !shipmentLoading && !shipment && !shipmentError && (
+      {!cancelled && !historical && order.status === 'Pending' && !shipmentLoading && !shipment && !shipmentError && (
         <>
           {order.selectedRate && !changingRate ? (
             <div className="selected-rate">
@@ -560,12 +488,10 @@ function FulfilmentPanel({ order, onOrderUpdated, onLabelGenerated }: Fulfilment
 }
 
 function RateCharges({ rate }: { rate: CarrierRate }) {
-  const { surcharge, customsProcessingFee, estimatedDutiesAndTaxes } = rate.pricingBreakdown ?? {}
+  const { surcharge } = rate.pricingBreakdown ?? {}
   return <div>
     <strong>Shipping {rateMoney(rate.price, rate.currency)}</strong>
     {!!surcharge && <span>Includes surcharge {rateMoney(surcharge, rate.currency)}</span>}
-    {!!customsProcessingFee && <span>Includes customs processing {rateMoney(customsProcessingFee, rate.currency)}</span>}
-    {estimatedDutiesAndTaxes != null && <span>Estimated duties and taxes {rateMoney(estimatedDutiesAndTaxes, rate.currency)}</span>}
   </div>
 }
 

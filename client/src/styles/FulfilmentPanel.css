@@ -1,0 +1,159 @@
+.fulfilment-panel {
+  margin-top: 24px;
+  padding: 24px;
+  border: 1px solid #e4e8ef;
+  border-radius: 12px;
+  background: #fff;
+  box-shadow: 0 8px 24px rgb(26 44 79 / 4%);
+}
+
+.fulfilment-heading,
+.shipment-summary,
+.selected-rate {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+}
+
+.fulfilment-heading {
+  margin-bottom: 16px;
+}
+
+.fulfilment-heading h2 {
+  margin: 0;
+  color: #17233c;
+  font-size: 19px;
+}
+
+.dimensions-form {
+  padding-top: 2px;
+}
+
+.dimension-fields {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr)) auto;
+  align-items: end;
+  gap: 12px;
+}
+
+.dimension-fields label {
+  display: grid;
+  gap: 7px;
+}
+
+.rate-list {
+  display: grid;
+  gap: 9px;
+  margin: 18px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.rate-card {
+  display: grid;
+  grid-template-columns: 1fr auto auto;
+  align-items: center;
+  gap: 16px;
+  padding: 13px 15px;
+  border: 1px solid #e4e8ef;
+  border-radius: 9px;
+}
+
+.rate-card > div,
+.selected-rate > div {
+  display: grid;
+  gap: 5px;
+}
+
+.rate-card strong,
+.selected-rate strong,
+.shipment-summary strong {
+  color: #263650;
+  font-size: 14px;
+}
+
+.rate-card span,
+.selected-rate span {
+  color: #718096;
+  font-size: 12px;
+}
+
+.selected-rate {
+  padding: 16px;
+  border: 1px solid #d9e4ff;
+  border-radius: 9px;
+  background: #f8faff;
+}
+
+.shipment-card {
+  padding: 18px;
+  border: 1px solid #e4e8ef;
+  border-radius: 10px;
+  background: #fbfcfe;
+}
+
+.shipment-summary .field-label {
+  display: block;
+  margin-bottom: 6px;
+}
+
+.shipment-card h3 {
+  margin: 10px 0 0;
+  color: #263650;
+  font-size: 14px;
+}
+
+.tracking-events {
+  display: grid;
+  gap: 12px;
+  margin: 14px 0 0;
+  padding: 0 0 0 18px;
+  color: #52617a;
+  font-size: 13px;
+}
+
+.tracking-events li {
+  padding-left: 3px;
+}
+
+.tracking-events li > * {
+  display: block;
+  margin-top: 4px;
+}
+
+.tracking-events time {
+  color: #8490a2;
+  font-size: 11px;
+}
+
+.shipment-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 18px;
+}
+
+@media (max-width: 640px) {
+  .fulfilment-panel {
+    padding: 18px;
+  }
+
+  .dimension-fields {
+    grid-template-columns: 1fr;
+  }
+
+  .rate-card {
+    grid-template-columns: 1fr auto;
+  }
+
+  .rate-card .secondary-button {
+    grid-column: 1 / -1;
+  }
+
+  .selected-rate,
+  .fulfilment-heading {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+}

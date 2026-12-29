@@ -1,0 +1,234 @@
+openapi: 3.1.0
+info:
+  title: ShipHub Public API
+  version: 1.0.0
+  description: Seller-scoped generic order integration. Configure API keys under Integrations in ShipHub.
+servers:
+  - url: /public/v1
+security:
+  - sellerKey: []
+paths:
+  /orders:
+    post:
+      summary: Create an external order
+      description: Requires orders:write. Seller identity comes from the API key. External order IDs are unique per seller, platform, and store.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ExternalOrder' }
+            example:
+              externalOrderId: checkout-105
+              externalStoreId: main-store
+              source: generic
+              customerName: Example Customer
+              origin: Chennai
+              destination: Bengaluru
+              shipmentDate: '2027-01-15'
+              estimatedDelivery: '2027-01-18'
+              packageCount: 1
+              weightKg: 1.5
+      responses:
+        '200': { $ref: '#/components/responses/Order' }
+        '201': { $ref: '#/components/responses/Order' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Error' }
+    get:
+      summary: List the seller's orders
+      description: Requires orders:read.
+      parameters:
+        - { name: page, in: query, schema: { type: integer, minimum: 1, default: 1 } }
+        - { name: pageSize, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 10 } }
+        - { name: customerName, in: query, schema: { type: string, maxLength: 120 }, description: Case-insensitive partial customer name. }
+      responses:
+        '200':
+          description: Orders and pagination totals.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/Order' }
+                  pagination: { type: object }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Error' }
+  /orders/bulk:
+    post:
+      summary: Queue external orders
+      description: Requires orders:write and a configured bulk worker. Send up to 250 JSON orders as file content, up to 256 KiB.
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 128 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [format, content]
+              properties:
+                format: { const: json }
+                content: { type: string, contentMediaType: application/json }
+            example:
+              format: json
+              content: '[{"externalOrderId":"checkout-106","customerName":"Example Customer","origin":"Chennai","destination":"Bengaluru","shipmentDate":"2027-01-15","estimatedDelivery":"2027-01-18","packageCount":1,"weightKg":1.5}]'
+      responses:
+        '202': { $ref: '#/components/responses/BulkJob' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '413': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /orders/bulk/{jobId}:
+    get:
+      summary: Read bulk order progress
+      description: Requires orders:read.
+      parameters:
+        - { name: jobId, in: path, required: true, schema: { type: string, pattern: '^[a-fA-F0-9]{24}$' } }
+      responses:
+        '200': { $ref: '#/components/responses/BulkJob' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Error' }
+  /orders/{orderId}:
+    parameters:
+      - $ref: '#/components/parameters/OrderId'
+    get:
+      summary: Read one order
+      description: Requires orders:read.
+      responses:
+        '200': { $ref: '#/components/responses/Order' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Error' }
+  /orders/{orderId}/tracking:
+    parameters:
+      - $ref: '#/components/parameters/OrderId'
+    get:
+      summary: Read shipment tracking and history
+      description: Requires orders:read. Returns JSON null when the order has no shipment.
+      responses:
+        '200':
+          description: Shipment tracking data.
+          content:
+            application/json:
+              schema:
+                type: [object, 'null']
+                properties:
+                  trackingNumber: { type: string }
+                  carrierName: { type: string }
+                  status: { type: string }
+                  updatedAt: { type: string, format: date-time }
+                  events:
+                    type: array
+                    items: { type: object }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Error' }
+components:
+  securitySchemes:
+    sellerKey:
+      type: http
+      scheme: bearer
+      bearerFormat: ShipHub seller API key
+      description: Send the API key as Authorization Bearer. Each active key is limited to 90 requests in a clock minute.
+  parameters:
+    OrderId:
+      name: orderId
+      in: path
+      required: true
+      schema: { type: string, pattern: '^[a-fA-F0-9]{24}$' }
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      description: Reuse this key with the same request body when retrying after a connection failure.
+      schema: { type: string, minLength: 1, maxLength: 128 }
+  responses:
+    Order:
+      description: Created, replayed or fetched order.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Order' }
+          example: { id: 65f1a2b3c4d5e6f7890a0001, orderNumber: SH-2027-EXAMPLE, source: external, status: Pending }
+    BulkJob:
+      description: Bulk order job and row outcomes.
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              jobId: { type: string }
+              status: { enum: [Queued, Validating, Processing, Completed, Completed with errors, Failed] }
+              total: { type: integer }
+              processed: { type: integer }
+              successful: { type: integer }
+              failed: { type: integer }
+              remaining: { type: integer }
+              rows: { type: array, items: { type: object } }
+          example: { jobId: 65f1a2b3c4d5e6f7890a0001, status: Queued, total: 1, processed: 0, successful: 0, failed: 0, remaining: 1 }
+    Error:
+      description: Request error. Codes include INVALID_API_KEY, INSUFFICIENT_SCOPE, API_KEY_RATE_LIMIT, IDEMPOTENCY_CONFLICT and EXTERNAL_ORDER_EXISTS.
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              error:
+                type: object
+                required: [code, message]
+                properties:
+                  code: { type: string }
+                  message: { type: string }
+          example: { error: { code: INVALID_API_KEY, message: A valid active API key is required. } }
+  schemas:
+    Dimensions:
+      type: object
+      required: [lengthCm, widthCm, heightCm]
+      properties:
+        lengthCm: { type: number, exclusiveMinimum: 0 }
+        widthCm: { type: number, exclusiveMinimum: 0 }
+        heightCm: { type: number, exclusiveMinimum: 0 }
+    ExternalOrder:
+      type: object
+      required: [externalOrderId, customerName, origin, destination, shipmentDate, estimatedDelivery, packageCount, weightKg]
+      properties:
+        externalOrderId: { type: string, maxLength: 120 }
+        externalStoreId: { type: string, maxLength: 120, default: default }
+        source: { type: string, maxLength: 120, default: generic }
+        customerName: { type: string }
+        origin: { type: string }
+        destination: { type: string }
+        shipmentDate: { type: string, format: date }
+        estimatedDelivery: { type: string, format: date }
+        packageCount: { type: integer, minimum: 1 }
+        weightKg: { type: number, minimum: 0.01 }
+        senderAddress: { type: object }
+        receiverAddress: { type: object }
+        productId: { type: string }
+        productQuantity: { type: integer, minimum: 1 }
+        dimensions: { $ref: '#/components/schemas/Dimensions' }
+    Order:
+      type: object
+      properties:
+        id: { type: string }
+        orderNumber: { type: string }
+        source: { enum: [manual, import, external] }
+        status: { enum: [Pending, In Transit, Delivered, Cancelled] }
+        externalOrderId: { type: string }
+        externalStoreId: { type: string }
+        platform: { type: string }

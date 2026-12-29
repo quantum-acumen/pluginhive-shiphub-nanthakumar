@@ -1,6 +1,65 @@
 import assert from 'node:assert/strict'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { test } from 'node:test'
-import { deliveryLogs, deliveryMetrics, deliveryTrace } from '../verification/verify.mjs'
+import { deliveryLogs, deliveryMetrics, deliveryTrace, resolveRelease } from '../verification/verify.mjs'
+
+const releaseSha = 'a'.repeat(40)
+const anotherSha = 'b'.repeat(40)
+const revisionNames = ['api', 'tracking', 'carrier']
+const revisions = revisionNames.map((name) => 'arn:aws:ecs:ap-southeast-2:000000000000:task-definition/shiphub-lab-' + name + ':2')
+
+async function releaseFixture(context) {
+  const directory = await mkdtemp(join(tmpdir(), 'shiphub-verify-test-'))
+  context.after(() => rm(directory, { recursive: true, force: true }))
+  async function save(sha, arns = revisions, migrationPassed = true) {
+    const release = join(directory, sha)
+    await mkdir(release)
+    await Promise.all([
+      ...revisionNames.map((name, i) => writeFile(join(release, name + '.arn'), arns[i] + '\n')),
+      writeFile(join(release, 'migration.arn'), 'arn:aws:ecs:ap-southeast-2:000000000000:task-definition/shiphub-lab-migration:1\n'),
+      ...(migrationPassed ? [writeFile(join(release, 'migration.passed'), '2026-12-28T00:00:00Z\n')] : []),
+    ])
+  }
+  return { directory, save }
+}
+
+test('detects the completed release matching all three ECS revisions when IMAGE_SHA is unset', async (context) => {
+  const { directory, save } = await releaseFixture(context)
+  await save(releaseSha)
+  await save(anotherSha, [revisions[0], revisions[1], revisions[2].replace(/:2$/, ':1')])
+  assert.deepEqual(await resolveRelease(directory, revisions), { sha: releaseSha, revisions })
+})
+
+test('reports the deployed SHA for an explicit missing release without silently selecting it', async (context) => {
+  const { directory, save } = await releaseFixture(context)
+  await save(releaseSha)
+  await assert.rejects(resolveRelease(directory, revisions, { sha: anotherSha }),
+    new RegExp('IMAGE_SHA=' + anotherSha + '.*ECS revisions match ' + releaseSha))
+})
+
+test('rejects incomplete or ambiguous release records', async (context) => {
+  const { directory, save } = await releaseFixture(context)
+  await assert.rejects(resolveRelease(join(directory, 'missing'), revisions), /SHIPHUB_DEPLOY_STATE/)
+  await save(releaseSha, revisions, false)
+  await assert.rejects(resolveRelease(directory, revisions), /No complete release record/)
+  await writeFile(join(directory, releaseSha, 'migration.passed'), 'passed')
+  await save(anotherSha)
+  await assert.rejects(resolveRelease(directory, revisions), /Multiple recorded releases match ECS/)
+})
+
+test('preserves an explicit release and permits only same-family fault drill revisions', async (context) => {
+  const { directory, save } = await releaseFixture(context)
+  await save(releaseSha)
+  const replacement = revisions[2].replace(/:2$/, ':3')
+  const replacements = { carrier: replacement }
+  assert.deepEqual(await resolveRelease(directory, revisions, { sha: releaseSha, replacements }),
+    { sha: releaseSha, revisions: [revisions[0], revisions[1], replacement] })
+  await assert.rejects(resolveRelease(directory, revisions, { sha: releaseSha, replacements: { carrier: revisions[0] } }),
+    /Invalid replacement revision for carrier/)
+  await assert.rejects(resolveRelease(directory, revisions, { replacements }), /Set IMAGE_SHA to the base release/)
+})
 
 const services = ['order-service', 'tracking-service', 'carrier-mock']
 const delivery = { correlationId: 'verification-123', eventId: 'delivery-123', startedAt: 1_800_000_000_000 }

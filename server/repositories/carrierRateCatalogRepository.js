@@ -1,7 +1,6 @@
 const rateColumns = {
   id: 'id', serviceId: 'service_id', shipmentType: 'shipment_type', zone: 'zone', currency: 'currency',
   pricingType: 'pricing_type', basePrice: 'base_price', pricePerKg: 'price_per_kg', surcharge: 'surcharge',
-  customsProcessingFee: 'customs_processing_fee', estimatedDutiesAndTaxes: 'estimated_duties_and_taxes',
   minimumWeightKg: 'minimum_weight_kg', maximumWeightKg: 'maximum_weight_kg', volumetricDivisor: 'volumetric_divisor',
   roundingIncrementKg: 'rounding_increment_kg', origins: 'origins', destinations: 'destinations',
   originCountries: 'origin_countries', destinationCountries: 'destination_countries', productCategories: 'product_categories',

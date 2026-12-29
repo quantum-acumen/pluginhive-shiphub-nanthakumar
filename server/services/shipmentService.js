@@ -4,7 +4,7 @@ import { shipmentRepository } from '../repositories/shipmentRepository.js'
 import { eventStatuses, manualEventTypes, transitions } from '../constants/constant.js'
 import { orderStatusForShipment, toManifestDocument, toResponse, validateOrderId } from '../utils/commons.js'
 import { carrierRejection, requireAvailableServices } from './carrierCapabilities.js'
-import { createCustomsDocuments } from './customsDocuments.js'
+import { requireDomesticShipment } from './shipmentDetails.js'
 import { logger } from '../logger.js'
 
 
@@ -14,6 +14,7 @@ export function createShipmentService({
   repository = shipmentRepository,
   publishTrackingEvent,
   listPermittedCarriers,
+  validateSelectedRate,
 }) {
   function requireOpenOrder(order) {
     if (order.status === 'Cancelled') {
@@ -74,14 +75,6 @@ export function createShipmentService({
       const owningSellerId = sellerId ?? order.sellerId
       return toResponse(await repository.findByOrder(order.id, owningSellerId))
     },
-    async getCustomsDocument(orderId, sellerId, type) {
-      validateOrderId(orderId)
-      const order = await orderService.getOrder(orderId, undefined, sellerId)
-      const shipment = await repository.findByOrder(order.id, sellerId ?? order.sellerId)
-      const document = shipment?.customsDocuments?.find((item) => item.type === type)
-      if (!document) throw new HttpError(404, 'DOCUMENT_NOT_FOUND', 'Shipment document was not found.')
-      return document
-    },
     async createLabel(orderId, sellerId, correlationId) {
       validateOrderId(orderId)
       // Label Generation Step 03 -> Load the seller-scoped order. A saved shipment can replay its document event.
@@ -94,6 +87,7 @@ export function createShipmentService({
         return { shipment: toResponse(existing), replayed: true }
       }
 
+      requireDomesticShipment(order)
       let savedLabel = generatedLabel
       if (!savedLabel) {
         if (order.status !== 'Pending' || !order.selectedRate) {
@@ -118,8 +112,7 @@ export function createShipmentService({
           }
           const reason = carrierRejection(carrier, { ...order, dimensions: order.selectedRate.dimensions }, order.selectedRate.serviceName)
           if (reason) requireAvailableServices([{ reason }])
-          // International Shipment Step 02 -> Generate required documents before requesting a label in createLabel.
-          const customsDocuments = createCustomsDocuments(order, carrier)
+          await validateSelectedRate?.(order)
           // Label Generation Step 05 -> Request the carrier label using the selected rate and stored shipping details.
           const label = await carrierClient.createLabel({
             orderNumber: order.orderNumber,
@@ -134,7 +127,6 @@ export function createShipmentService({
               shipmentType: order.shipmentType, senderAddress: order.senderAddress, receiverAddress: order.receiverAddress,
               senderCountryCode: order.senderCountryCode, receiverCountryCode: order.receiverCountryCode,
               productQuantity: order.productQuantity,
-              ...(order.customs ? { customs: order.customs, requiredDocuments: customsDocuments.map(({ type }) => type) } : {}),
             } : {}),
             configuredService: { carrierCode, carrierName: order.selectedRate.carrierName, serviceName: order.selectedRate.serviceName },
           })
@@ -160,7 +152,6 @@ export function createShipmentService({
               labelReference: label.labelReference,
               status: 'LabelCreated',
               events: [],
-              ...(customsDocuments.length ? { customsDocuments } : {}),
             },
           }, undefined, labelToken)
         } finally {
@@ -214,6 +205,7 @@ export function createShipmentService({
         await publishManifestEvent(shipment, correlationId)
         return { shipment: toResponse(shipment), replayed: true }
       }
+      requireDomesticShipment(order)
       if (shipment.status !== 'LabelCreated') {
         throw new HttpError(
           409,
@@ -340,14 +332,16 @@ export function createShipmentService({
     },
     // Tracking Step 06 -> Match the carrier and tracking number, deduplicate events and synchronize the order status.
     async processCarrierEvent(input, carrierCode) {
+      const eventType = typeof input?.eventType === 'string' ? input.eventType.trim().toUpperCase() : ''
+      if (typeof carrierCode === 'string') carrierCode = carrierCode.toLowerCase()
       if (
         !input ||
         typeof input !== 'object' ||
         typeof input.eventId !== 'string' ||
-        input.eventId.length > 128 ||
+        !input.eventId.trim() || input.eventId.length > 128 ||
         typeof input.trackingNumber !== 'string' ||
-        typeof input.eventType !== 'string' ||
-        !Object.hasOwn(eventStatuses, input.eventType)
+        !input.trackingNumber.trim() || input.trackingNumber.length > 80 ||
+        typeof input.occurredAt !== 'string' || !Object.hasOwn(eventStatuses, eventType)
       ) {
         throw new HttpError(400, 'INVALID_CARRIER_EVENT', 'Carrier tracking event is invalid.')
       }
@@ -358,13 +352,13 @@ export function createShipmentService({
       ) {
         throw new HttpError(400, 'INVALID_CARRIER_EVENT', 'occurredAt must be a valid timestamp.')
       }
-      const nextStatus = eventStatuses[input.eventType]
+      const nextStatus = eventStatuses[eventType]
       const allowedStatuses = Object.entries(transitions)
         .filter(([, nextStatuses]) => nextStatuses.includes(nextStatus))
         .map(([status]) => status)
       const event = {
         eventId: input.eventId,
-        eventType: input.eventType,
+        eventType,
         status: nextStatus,
         occurredAt,
         ...(typeof input.message === 'string'
@@ -382,14 +376,17 @@ export function createShipmentService({
         )
       }
 
+      if (result.historical) return { shipment: toResponse(result.shipment), historical: true, duplicate: result.duplicate }
       const orderStatus = orderStatusForShipment(result.shipment.status)
       if (orderStatus) {
-        await orderService.updateOrderStatus(
-          String(result.shipment.orderId),
-          { status: orderStatus },
-          undefined,
-          result.shipment.sellerId,
-        )
+        const orderId = String(result.shipment.orderId)
+        try {
+          await orderService.updateOrderStatus(orderId, { status: orderStatus }, undefined, result.shipment.sellerId)
+        } catch (error) {
+          if (error.code !== 'INVALID_ORDER_TRANSITION') throw error
+          const current = await orderService.getOrder(orderId, undefined, result.shipment.sellerId)
+          if (orderStatus !== 'In Transit' || !['Delivered', 'Cancelled'].includes(current.status)) throw error
+        }
       }
       return { shipment: toResponse(result.shipment), duplicate: result.duplicate }
     },

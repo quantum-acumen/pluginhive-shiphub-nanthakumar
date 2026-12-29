@@ -1,11 +1,19 @@
 import mongoose from 'mongoose'
 import { randomUUID } from 'node:crypto'
+import { webhookOutboxField } from '../db/webhookOutbox.js'
 import { dashboardEventFields } from '../db/dashboardEvents.js'
 
 const orderSchema = new mongoose.Schema(
   {
     ...dashboardEventFields,
+    webhookOutbox: webhookOutboxField,
     dashboardDeleted: Boolean,
+    source: { type: String, enum: ['manual', 'import', 'external'] },
+    integration: {
+      platform: String,
+      storeId: String,
+      externalOrderId: String,
+    },
     orderNumber: {
       type: String,
       required: true,
@@ -20,7 +28,6 @@ const orderSchema = new mongoose.Schema(
     receiverCountryCode: String,
     senderAddress: mongoose.Schema.Types.Mixed,
     receiverAddress: mongoose.Schema.Types.Mixed,
-    customs: mongoose.Schema.Types.Mixed,
     dimensions: mongoose.Schema.Types.Mixed,
     productId: String,
     productQuantity: Number,
@@ -58,8 +65,6 @@ const orderSchema = new mongoose.Schema(
         pricingType: String,
         baseRate: Number,
         surcharge: Number,
-        customsProcessingFee: Number,
-        estimatedDutiesAndTaxes: Number,
         chargeableWeightKg: Number,
         volumetricWeightKg: Number,
         total: Number,
@@ -75,6 +80,10 @@ const orderSchema = new mongoose.Schema(
       startedAt: Date,
     },
     generatedLabel: mongoose.Schema.Types.Mixed,
+    idempotencySellerId: {
+      type: String, select: false,
+      required() { return typeof this.idempotencyKey === 'string' },
+    },
     idempotencyKey: { type: String, select: false },
     requestHash: { type: String, select: false },
   },
@@ -82,9 +91,8 @@ const orderSchema = new mongoose.Schema(
 )
 
 orderSchema.index(
-  { idempotencyKey: 1 },
-  // Idempotency Check -> MongoDB enforces one order per supplied key across sellers. Unkeyed orders may coexist.
-  { unique: true, sparse: true, name: 'unique_idempotency_key' },
+  { sellerId: 1, 'integration.platform': 1, 'integration.storeId': 1, 'integration.externalOrderId': 1 },
+  { unique: true, partialFilterExpression: { 'integration.externalOrderId': { $type: 'string' } }, name: 'unique_external_order' },
 )
 orderSchema.index({ createdAt: -1, _id: -1 })
 orderSchema.index({ sellerId: 1, createdAt: -1, _id: -1 })
@@ -94,5 +102,7 @@ orderSchema.index({ sellerId: 1, shipmentDate: -1, _id: -1 })
 orderSchema.index({ sellerId: 1, status: 1, shipmentDate: -1, _id: -1 })
 
 orderSchema.index({ dashboardPending: 1, dashboardChangedAt: 1, _id: 1 })
+
+orderSchema.index({ 'webhookOutbox.id': 1 }, { sparse: true })
 
 export const Order = mongoose.model('Order', orderSchema)

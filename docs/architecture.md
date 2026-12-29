@@ -1,840 +1,243 @@
 # ShipHub architecture and end-to-end flows
 
-## Diagram legend
-
-| Symbol or style | Meaning |
-| --- | --- |
-| Rounded terminal | Start, end, or outcome |
-| Rectangle | Process or action |
-| Diamond | Decision with **Yes** and **No** branches |
-| Cylinder | Database, cache, or object storage |
-| Solid arrow | Synchronous call, response, or local processing step |
-| Dashed arrow | Queued work, real-time push, or background telemetry |
-
-| Color | Component |
-| --- | --- |
-| Blue | React frontend and user actions |
-| Green | Backend services, including Carrier Mock |
-| Purple | MongoDB, PostgreSQL, and Redis |
-| Amber | AWS infrastructure, queues, and S3 |
-| Teal | Metrics, traces, monitoring, and alarms |
-| Slate | GitHub Actions, Docker Compose, and operator actions |
+ShipHub manages domestic shipping from an order draft to a delivered shipment. The Order API owns business rules and permissions. PostgreSQL owns the editable carrier catalog, MongoDB owns orders and shipments, and the Tracking Service handles queued tracking work and private documents. The included carrier is a simulator.
 
 ## System architecture
 
-The Order Service owns authentication, orders, and shipment status. The Tracking Service owns its event ledger and document index. Carrier Mock implements the external carrier API boundary for quotes, labels, and signed shipment updates. PostgreSQL holds seller-to-carrier permissions, and the Order Service checks them before using Redis or calling a carrier.
-
 ```mermaid
-%%{init: {"flowchart": {"nodeSpacing": 24, "rankSpacing": 30}}}%%
-flowchart TD
-    Web["React web app"] --> AuthContext["AuthContext and protected routes"]
-    AuthContext -->|"Authenticated REST and GraphQL"| Order["Order Service"]
-    Order -.->|"Socket.IO status updates"| Web
-    Order -->|"Users, orders, shipments and dashboard reads"| Mongo[("MongoDB")]
-    Mongo -.->|"Pending order and shipment revisions"| DashboardWorker["Dashboard projection in Order Service"]
-    DashboardWorker -->|"Write order_status_view"| Mongo
-    Mongo -.->|"Pending search changes from the view"| Indexer["Search projection in Order Service"]
-    Indexer -->|"Versioned documents keyed by order ID"| Search[("Local OpenSearch")]
-    Order -->|"Rank customer and product matches"| Search
-    Order -->|"Sellers, carriers and seller_carriers"| OrderDB[("Order PostgreSQL")]
-    Order -->|"Seller-scoped quotes and invalidation"| Redis[("Redis")]
-    Order -->|"Quotes and labels"| Carrier["External carrier APIs via Carrier Mock"]
-    Carrier -->|"HMAC-signed webhook"| Order
-    Order -.->|"Tracking and document events"| Queue["AWS SQS tracking queue"]
-    Queue -.->|"Long-poll delivery"| Tracking["Tracking Service"]
-    Queue -.->|"Redrive policy"| DLQ["AWS SQS dead-letter queue"]
-    Tracking -->|"Authenticated status callback"| Order
-    Order -->|"Request presigned document links"| Tracking
-    Tracking -->|"Event ledger and document index"| TrackingDB[("Tracking PostgreSQL")]
-    Tracking -->|"Document objects and presigned URLs"| S3[("Private AWS S3 bucket")]
-    Order -.->|"Metrics and traces"| Obs["Prometheus, Grafana, Jaeger"]
-    Tracking -.->|"Metrics and traces"| Obs
-    Queue -.-> AWSMon["Amazon CloudWatch"]
-    DLQ -.-> AWSMon
-    class Web,AuthContext frontend
-    class Order,Carrier,Tracking,DashboardWorker,Indexer backend
-    class Mongo,OrderDB,Redis,TrackingDB,Search data
-    class Queue,DLQ,S3 aws
-    class Obs,AWSMon monitoring
-    classDef frontend fill:#dbeafe,stroke:#2563eb,color:#102a56
-    classDef backend fill:#dcfce7,stroke:#15803d,color:#123923
-    classDef data fill:#ede9fe,stroke:#7c3aed,color:#352069
-    classDef aws fill:#fef3c7,stroke:#b45309,color:#522b09
-    classDef monitoring fill:#ccfbf1,stroke:#0f766e,color:#134e4a
-    classDef operations fill:#e2e8f0,stroke:#475569,color:#1e293b
+flowchart LR
+    UI["React browser app"]
+    Edge["AWS front door: CloudFront and private ALB, or public HTTPS ALB"]
+    API["Order API: Express, GraphQL, Socket.IO"]
+    Mongo[("MongoDB: orders, shipments, dashboard view, accounts")]
+    OrdersDB[("Order PostgreSQL: sellers, carriers, services, rates")]
+    Search[("Optional OpenSearch index")]
+    Redis[("Shared Redis")]
+    Carrier["Private Carrier Mock"]
+    Queue["Tracking SQS and DLQ"]
+    Tracker["Private Tracking Service"]
+    TrackingDB[("Tracking PostgreSQL")]
+    Files[("Private S3: labels and manifests")]
+    WorkQueue["Import and label queues with DLQs"]
+    Bulk["Bulk workers"]
+    Uploads[("Private S3: bulk uploads")]
+    Webhook["Outbound webhook worker"]
+    Partner["Seller HTTPS endpoint"]
+
+    UI -->|"HTTPS and live updates"| Edge --> API
+    API --> Mongo
+    API --> OrdersDB
+    API <-->|"Quote cache, auth, pub/sub"| Redis
+    API <-->|"Search projection and ranked IDs"| Search
+    API -->|"Check transport and request labels"| Carrier
+    Carrier -->|"Signed tracking webhook"| API
+    API -->|"Versioned events"| Queue --> Tracker
+    Tracker -->|"Private carrier callback"| API
+    API -->|"Authorized document lookup"| Tracker
+    Tracker --> TrackingDB
+    Tracker --> Files
+    API --> WorkQueue --> Bulk
+    API --> Uploads
+    Bulk --> Uploads
+    Bulk --> Mongo
+    Bulk --> OrdersDB
+    Bulk --> Carrier
+    Bulk --> Queue
+    Bulk -->|"Job progress"| Redis
+    Mongo -->|"Event outbox"| Webhook --> Partner
 ```
 
-## Master end-to-end flow
+The diagram shows the hosted topology with optional integrations. Locally, the browser connects through Vite or directly to Express. Compose runs the same services and separate databases. LocalStack can supply SQS and S3. OpenSearch and outbound webhook delivery require their own configuration.
 
-The master diagram shows the path with the AWS tracking queue configured. The module diagrams expand validation failures, degraded behavior, and retries.
+| Component | Responsibility and rationale | Where to look |
+| --- | --- | --- |
+| React, TypeScript, Vite | One application shell renders role-specific screens. TypeScript describes request and view shapes. Shared CSS keeps the existing theme. Vite builds the static assets and supplies the login key during development. | [Frontend entry](../client/src/main.tsx), [dashboard](../client/src/components/SellerDashboard.tsx), [API client](../client/src/api), [styles](../client/src/styles) |
+| Express and GraphQL | REST exposes workflow resources, GraphQL supplies typed field selection for orders and reference data, and both call the same domain services. Express also serves the built browser app. | [API composition](../server/app.js), [routes](../server/routes), [GraphQL](../server/graphql) |
+| MongoDB and Mongoose | Order snapshots, shipment event arrays, and job progress stay with their owning documents. Atomic updates protect revisions, idempotency, and shipment transitions. | [Models](../server/models), [repositories](../server/repositories) |
+| PostgreSQL and `pg` | Foreign keys and relational joins protect seller assignments and the carrier catalog. A separate tracking database owns event processing and document metadata. | [Order database schema](../server/db/postgres-schema.sql), [tracking database](../tracking-service/db.js) |
+| Redis and Socket.IO | Shared counters, replay claims, quote cache entries, and notifications work across API replicas. The browser subscribes to seller-scoped or Admin events, then refreshes authorized HTTP data. | [Auth rate limiting](../server/middleware/authRateLimit.js), [rate cache](../server/services/rateCache.js), [realtime](../server/realtime.js) |
+| OpenSearch | An optional derived index ranks fuzzy customer and product text matches. MongoDB retains the final authorization and filter checks. | [Search index](../server/services/orderSearchIndex.js), [search projection](../server/services/orderSearchProjection.js) |
+| AWS SDK, SQS, and S3 | Retriable work crosses queues. Large or private file contents are stored as objects. Consumers track work IDs independently of message delivery. | [Queue code](../server/queue), [Tracking Service](../tracking-service), [bulk jobs](../server/services/bulkJobs.js) |
 
-```mermaid
-%%{init: {"flowchart": {"nodeSpacing": 24, "rankSpacing": 30}}}%%
-flowchart TD
-    Start(["Start"]) --> SignIn["Sign in with email and password"]
-    SignIn --> Auth["Order Service validates credentials"]
-    Auth --> Valid{"Credentials valid?"}
-    Valid -->|No| Unauthorized["Return 401 and show sign-in error"]
-    Unauthorized --> SignIn
-    Valid -->|Yes| SetupRequired{"Seller password setup required?"}
-    SetupRequired -->|Yes| SetupToken["Issue password-change token only"]
-    SetupToken --> Setup["Seller sets and confirms a new password"]
-    Setup -->|"Password saved"| SignIn
-    SetupRequired -->|No| Token["Issue access JWT"]
-    Token --> Dashboard["Open Admin or Seller dashboard"]
-    Dashboard --> Admin{"Admin role?"}
-    Admin -->|Yes| Manage["Manage seller accounts, carriers and permissions"]
-    Admin -->|No| Create["Create assigned or seller-owned order"]
-    Manage --> Permissions[("Manage assignments in Order PostgreSQL")]
-    Manage --> Cancel["Request cancellation of an eligible order"]
-    Cancel --> CancelAudit[("Store cancellation and audit in MongoDB")]
-    Permissions --> Create
-    Create --> Save[("MongoDB stores Pending order")]
-    Save --> Allowed{"Any active permitted carriers?"}
-    Allowed -->|No| NoCarriers(["Show carrier assignment message"])
-    Allowed -->|Yes| Quote["Compare authorised cached or live quotes and select a rate"]
-    Quote --> Ship["Revalidate the carrier and generate the label and manifest"]
+## Authentication, authorization, and security
 
-    Ship -.->|"Document events"| Queue["AWS SQS tracking queue"]
-    Ship --> Carrier["Carrier reports shipment milestones"]
-    Carrier -->|"HMAC-signed webhook"| Ingest["Order Service validates and publishes event"]
-    Ingest -.->|"Tracking event"| Queue
-    Ingest -->|"After SQS acknowledges receipt"| Accepted(["202 Accepted"])
-    Queue -.-> Worker["Tracking Service consumes event"]
-    Worker --> Document{"Document event?"}
-    Document -->|Yes| Store[("Store private document in S3")]
-    Document -->|No| Update["Apply status through private Order Service API"]
-    Update --> ViewDB[("Update shipment and order in MongoDB")]
-    ViewDB -.->|"Socket.IO push"| Refresh["Frontend refreshes order and shipment"]
-    Store --> Ledger[("Record completion in Tracking PostgreSQL")]
-    ViewDB --> Ledger
-    Ledger --> Delete["Delete SQS message"]
-    Delete --> Complete(["Event complete"])
-    Worker -.->|"Processing fails"| Retry["Message stays in SQS for retry"]
-    Retry -.->|"Visibility timeout expires with attempts remaining"| Queue
-    Retry -.->|"Receive limit reached"| Dead["SQS dead-letter queue"]
-    Dead -.-> Alarm["CloudWatch alarm and operator investigation"]
+1. **Account provisioning.** The Order API bootstraps the initial Admin from configured credentials. An Admin can create a PostgreSQL seller with a linked MongoDB login through `POST /api/v1/sellers` and assign carriers. The legacy reference-only creation path accepts a seller without a login. A newly provisioned or reset seller uses an 8–128 character temporary password and receives a 15-minute password-change token. A replacement password requires at least 15 characters. After replacing the password, the seller signs in again. Normal access JWTs last one hour.
+2. **Login envelope.** Express injects the Base64 SPKI public key into the served HTML. Vite obtains it from `HEAD /` during development. API clients can read the same key from `X-ShipHub-Login-Key`. Send `email`, a millisecond Unix timestamp `sentAt`, and an RSA-OAEP ciphertext `encryptedPassword`. OAEP uses SHA-256, UTF-16LE password bytes, and UTF-8 `JSON.stringify([sentAt, email])` as its label. The API accepts timestamps up to two minutes old and 30 seconds ahead. Password setup sends `encryptedPassword` and `encryptedConfirmation` with labels `JSON.stringify([token, "new-password"])` and `JSON.stringify([token, "confirm-password"])` using the password-change bearer token. Passwords are hashed with bcrypt.
+3. **Hosted replicas.** API tasks share the 3072-bit RSA PEM `LOGIN_PRIVATE_KEY`. A Redis claim rejects reused login ciphertext across replicas. If the configured replay store is unavailable, login returns HTTP 503. A local instance can generate a temporary key and use in-process replay records without Redis.
+4. **Rate limits and ingress.** `TRUST_PROXY_HOPS` is an exact hop count. Direct access uses `0`, an ALB uses `1`, and CloudFront plus ALB uses `2`. Use the configured ingress path for public requests. A 15-minute login window permits 100 attempts per IP and 10 per normalized email. Admin seller provisioning uses separate limits of 20 per IP and 5 per email. Password setup uses 50 per IP and 10 per password-change identity. Rate-limit counters fall back to process-local storage when Redis is unavailable. Replay protection fails closed when configured Redis cannot admit a login.
+5. **Role and ownership.** Authenticated requests recheck the MongoDB account and linked active seller. Seller ownership comes from the authenticated identity, including for products, assigned carriers, jobs, documents, and Socket.IO rooms. Admin-only actions are enforced in the API. Reference and user administration can use `USER_ADMIN_API_KEY` where supported. Carrier service and rate administration requires an Admin JWT. Deactivated sellers lose API access even with an unexpired token.
+6. **Transport and credentials.** Helmet sets security headers, with production HTTPS settings and a CSP that permits the app's Socket.IO connection. CORS uses `CLIENT_ORIGIN`. Production database guards reject loopback addresses and require PostgreSQL `sslmode=verify-full` with certificate and hostname verification. The lab uses SSM SecureStrings and task execution roles for service secrets. The browser app uses session storage for its access JWT. Vite variables are public configuration.
 
-    class SignIn,Unauthorized,Setup,Dashboard,Create,Quote,Refresh,Manage,NoCarriers frontend
-    class Auth,Valid,SetupRequired,SetupToken,Token,Ship,Carrier,Ingest,Worker,Document,Update,Admin,Cancel,Allowed backend
-    class Save,ViewDB,Ledger,Permissions,CancelAudit data
-    class Queue,Store,Delete,Retry,Dead aws
-    class Alarm monitoring
-    classDef frontend fill:#dbeafe,stroke:#2563eb,color:#102a56
-    classDef backend fill:#dcfce7,stroke:#15803d,color:#123923
-    classDef data fill:#ede9fe,stroke:#7c3aed,color:#352069
-    classDef aws fill:#fef3c7,stroke:#b45309,color:#522b09
-    classDef monitoring fill:#ccfbf1,stroke:#0f766e,color:#134e4a
-    classDef operations fill:#e2e8f0,stroke:#475569,color:#1e293b
-```
+The [auth service](../server/services/authService.js), [login envelope](../server/services/loginCredentials.js), and [API composition](../server/app.js) define the protocol and enforcement.
 
-## A. Authentication
+## Data ownership, schemas, and migrations
 
-The login page supplies the public key. The browser submits RSA-OAEP ciphertext, the email, and a timestamp in one login request. The Order Service checks freshness and rejects reused ciphertext before verifying the password.
+### MongoDB
 
-When an Admin creates a seller account or issues a replacement temporary password, the Order Service hashes the password and marks the account as requiring setup. Signing in with that password returns a 15-minute password-change token. Protected APIs require a separate access JWT, which the seller receives after setting a new password and signing in again. Existing sellers keep their current sign-in flow until an Admin issues a temporary password.
-
-```mermaid
-%%{init: {"flowchart": {"nodeSpacing": 24, "rankSpacing": 30}}}%%
-flowchart TD
-    Start(["Start"]) --> Form["Enter email and password"]
-    Form --> Encrypt["Encrypt password with public key in the page"]
-    Encrypt --> Submit["POST /api/v1/auth/login"]
-    Submit --> Envelope{"Encrypted request accepted?"}
-    Envelope -->|No| Denied["Return 401 Unauthorized"]
-    Envelope -->|Yes| Read[("Read MongoDB user credentials")]
-    Read --> Verify{"Password, active account, and role valid?"}
-    Verify -->|No| Denied
-    Verify -->|Yes| Seller{"Seller account?"}
-    Seller -->|Yes| SellerRef[("Look up linked seller in Order PostgreSQL")]
-    SellerRef --> Linked{"Linked seller exists?"}
-    Linked -->|No| Denied
-    Linked -->|Yes| SetupRequired{"Password setup required?"}
-    SetupRequired -->|No| Token["Generate access JWT and return user profile"]
-    Seller -->|No| Token
-    Token --> Session["Store access JWT in session storage"]
-    Session --> Admin{"Admin role?"}
-    Admin -->|Yes| AdminHome(["Open Admin dashboard"])
-    Admin -->|No| SellerHome(["Open Seller dashboard"])
-    Denied --> Error["Show sign-in error"]
-    Error --> Form
-
-    SetupRequired -->|Yes| SetupToken["Issue password-change token only"]
-    SetupToken --> NewPassword["Open Set New Password"]
-    NewPassword --> Match{"Passwords match and meet length rules?"}
-    Match -->|No| Correct["Show validation error"]
-    Correct --> NewPassword
-    Match -->|Yes| Change["Encrypt both fields and POST /api/v1/auth/password/change"]
-    Change --> Authorized{"Password-change session valid for this seller?"}
-    Authorized -->|No| SignInAgain["Return 401 and ask seller to sign in again"]
-    SignInAgain --> Form
-    Authorized -->|Yes| Strong{"New password passes validation and differs from the temporary password?"}
-    Strong -->|No| Correct
-    Strong -->|Yes| SavePassword[("Atomically replace password hash, clear setup flag, and rotate password version in MongoDB")]
-    SavePassword --> Saved{"Password updated?"}
-    Saved -->|No| SaveError["Show error and require a fresh sign-in if the session is stale"]
-    Saved -->|Yes| Success["Return 204, clear setup session, and show sign-in success message"]
-    Success --> Form
-
-    class Form,Encrypt,Submit,Session,Admin,AdminHome,SellerHome,Error,NewPassword,Match,Correct,Change,SignInAgain,SaveError,Success frontend
-    class Envelope,Denied,Verify,Seller,Linked,SetupRequired,SetupToken,Token,Authorized,Strong,Saved backend
-    class Read,SellerRef,SavePassword data
-    classDef frontend fill:#dbeafe,stroke:#2563eb,color:#102a56
-    classDef backend fill:#dcfce7,stroke:#15803d,color:#123923
-    classDef data fill:#ede9fe,stroke:#7c3aed,color:#352069
-    classDef aws fill:#fef3c7,stroke:#b45309,color:#522b09
-    classDef monitoring fill:#ccfbf1,stroke:#0f766e,color:#134e4a
-    classDef operations fill:#e2e8f0,stroke:#475569,color:#1e293b
-```
-
-The seller enters **New Password** and **Confirm Password**. The new password must have at least 15 characters, pass the server's strength checks, and differ from the temporary password. After MongoDB commits the replacement, the temporary password and password-change token can no longer be used. The Admin dashboard path continues to use the normal access JWT flow.
-
-## B. Order management
-
-The browser creates orders through GraphQL. The API uses the authenticated seller ID for seller-owned orders and checks the chosen seller when an Admin assigns an order.
-
-```mermaid
-%%{init: {"flowchart": {"nodeSpacing": 24, "rankSpacing": 30}}}%%
-flowchart TD
-    Start(["Start with signed-in user"]) --> Role{"Admin?"}
-    Role -->|Yes| Choose["Select an active seller or create a seller account"]
-    Choose --> Check[("Check seller reference in Order PostgreSQL and account in MongoDB")]
-    Check --> Active{"Seller eligible for assignment?"}
-    Active -->|No| SellerError["Show seller creation or assignment error"]
-    SellerError --> Choose
-    Active -->|Yes| AdminForm["Enter order details and assign selected seller"]
-    Role -->|No| SellerForm["Enter details for own order"]
-    AdminForm --> Submit["Submit GraphQL createOrder with idempotency key"]
-    SellerForm --> Submit
-    Submit --> Validate{"Ownership and order details valid?"}
-    Validate -->|No| FormError(["Show fields or assignment to correct"])
-    Validate -->|Yes| Key{"Idempotency key already used?"}
-    Key -->|Yes| Match["Compare the request with the stored hash"]
-    Match -->|Matching hash| Existing(["Display existing order and current status"])
-    Key -->|No| Store[("Insert Pending order in MongoDB")]
-    Store --> Saved{"Order saved?"}
-    Saved -->|Yes| Pending(["Display new order as Pending"])
-    Saved -->|No| Concurrent{"Concurrent insert with the same key?"}
-    Concurrent -->|Yes| Match
-    Concurrent -->|No| Failed(["Show save failure"])
-
-    class Role,Choose,SellerError,AdminForm,SellerForm,Submit,FormError,Existing,Pending,Failed frontend
-    class Active,Validate,Key,Match,Saved,Concurrent backend
-    class Check,Store data
-    classDef frontend fill:#dbeafe,stroke:#2563eb,color:#102a56
-    classDef backend fill:#dcfce7,stroke:#15803d,color:#123923
-    classDef data fill:#ede9fe,stroke:#7c3aed,color:#352069
-    classDef aws fill:#fef3c7,stroke:#b45309,color:#522b09
-    classDef monitoring fill:#ccfbf1,stroke:#0f766e,color:#134e4a
-    classDef operations fill:#e2e8f0,stroke:#475569,color:#1e293b
-```
-
-### Why order creation can return an idempotency conflict
-
-An idempotency key identifies one attempt to create an order, including retries. Suppose a seller submits an order for **one package** and loses the response after MongoDB saves it. Resending the same key and details lets ShipHub return the saved order. If the retry specifies **two packages**, returning the first order would silently ignore the change, and inserting another could create a duplicate. ShipHub rejects the second request and leaves the saved order intact.
-
-| Create request | REST outcome |
+| Model / collection | Purpose and important constraints |
 | --- | --- |
-| First valid request with a new key | HTTP 201 and `Idempotency-Replayed: false` |
-| Same key and same normalized create details | HTTP 200, the existing order in its current state, and `Idempotency-Replayed: true` |
-| Same key with different normalized details or a different assigned seller | HTTP 409 with `error.code` set to `IDEMPOTENCY_CONFLICT` |
-| Valid create without a key | Each submission can create an order. The service cannot identify a retry. |
-
-REST accepts the optional `Idempotency-Key` header on `POST /api/v1/orders`. The browser uses the GraphQL `createOrder` mutation and passes the key as an argument. Both call the same order service. For a GraphQL execution conflict, the HTTP response is 200 and the client reads `errors[0].extensions.code`. [REST controller](../server/controllers/orderController.js) · [GraphQL resolver](../server/graphql/resolvers.js) · [GraphQL response handler](../server/graphql/index.js)
-
-**How ShipHub recognizes the request.** The service validates the input and hashes the JSON representation of the normalized create fields and effective seller ID with SHA-256. This includes customer, optional product, route, shipment and delivery dates, package count, and weight. Trimming text and normalizing dates before hashing makes equivalent inputs compare consistently. On a retry, the service compares against the original stored hash even if the order's status has since changed. [Validation](../server/utils/validations.js) · [Create flow](../server/services/orderService.js) · [Hash and replay comparison](../server/utils/commons.js)
-
-**How concurrent retries are handled.** Two requests can both read before either inserts. MongoDB enforces a unique sparse index on the key across the orders collection. If an insert loses that race, the service handles duplicate-key error 11000, looks up the winning order, and applies the same hash comparison. Only a successful insert increments the order-creation counter. Order deletion explicitly clears the key and hash, so that key can subsequently be used again. [Order schema](../server/models/Order.js) · [Order repository](../server/repositories/orderRepository.js) · [Replay, conflict, and concurrent-create tests](../server/test/unit/orders.test.js)
-
-**What the caller should do.** After a timeout, retry the original input with the same key. To correct an existing order, use the edit flow if the order is eligible. Generate a fresh key for an intentional new order. The browser keeps a UUID in the mounted form across failed submissions, clears it when order details change, and clears it after success. The Admin seller selector updates separate state, so changing only the seller after an uncertain submission can reuse the previous key and trigger this conflict. [Order form](../client/src/components/SellerDashboard.tsx)
-
-**Ownership limitation.** The replay lookup uses the global key and checks the original request hash. It returns the current order without rechecking its current owner. A reassigned order therefore needs an additional ownership check on seller replays. The search endpoint already rechecks current ownership when it loads ranked results. [Replay lookup](../server/repositories/orderRepository.js) · [Order service](../server/services/orderService.js)
-
-### Dashboard reads and order search
-
-The seller's unfiltered Orders page reads the MongoDB `order_status_view`. A background worker applies order and shipment revisions to that view. Admins load their unfiltered list through GraphQL. Typing a customer or product name in either list sends an authenticated `GET /api/v1/search/orders?q=…`. Clearing the field restores the role's unfiltered list. [Orders page](../client/src/components/SellerDashboard.tsx) · [Browser API](../client/src/api/orders.ts) · [Dashboard projection](../server/services/dashboardProjection.js)
-
-Structured search filters use MongoDB directly. For free text, OpenSearch ranks up to 1,000 candidate IDs using fuzzy matches on customer and product names. The service applies the signed-in seller's scope and loads live orders from MongoDB before pagination. This last check hides transferred or deleted orders even while the search index is catching up. If free-text search is unavailable, the endpoint returns HTTP 503 with `ORDER_SEARCH_UNAVAILABLE`. Structured queries can still run. [Search service](../server/services/orderService.js) · [MongoDB filters](../server/repositories/orderRepository.js) · [OpenSearch query](../server/services/orderSearchIndex.js)
-
-The search worker reads pending changes from the dashboard view and writes each document under its MongoDB order ID. It waits for an OpenSearch refresh before acknowledging the indexed revision. A newly created order can therefore appear in a database query before a typo search finds it. Prometheus exposes `shiphub_projection_lag_seconds` for dashboard updates and `shiphub_search_index_lag_seconds` for pending search updates. [Indexing worker](../server/services/orderSearchProjection.js) · [Metrics](../observability/metrics.js) · [Local evidence and production decision](iteration-9.md)
-
-## C. Carrier rate comparison
-
-The service queries the seller’s active assigned integrations in parallel on a cache miss. The supported integrations are SwiftShip, ParcelPost, and GreenFreight. Retry and circuit decisions apply per carrier. A breaker opens after three consecutive failed operations and allows one half-open probe after 15 seconds.
-
-```mermaid
-%%{init: {"flowchart": {"nodeSpacing": 24, "rankSpacing": 30}}}%%
-flowchart TD
-    Start(["Start with a Pending order"]) --> Form["Enter length, width, and height in cm"]
-    Form --> Check{"Order scope and dimensions valid?"}
-    Check -->|No| Fix["Show validation or order error"]
-    Fix --> Form
-    Check -->|Yes| Permissions[("Read active carrier assignments from PostgreSQL")]
-    Permissions --> Allowed{"Any active permitted carriers?"}
-    Allowed -->|No| Unassigned(["Show no-active-carriers message"])
-    Allowed -->|Yes| Lookup[("Look up seller and carrier scoped rate key in Redis")]
-    Lookup --> Hit{"Cached result returned?"}
-    Hit -->|Yes| Recheck["Recheck current permissions"]
-    Recheck --> Show["Display authorised rates"]
-    Hit -->|No| Parallel["On miss or Redis failure, start parallel carrier lookups"]
-
-    Parallel --> Gate{"Breaker permits request or recovery probe?"}
-    Gate -->|No| Unavailable["Mark this carrier unavailable"]
-    Gate -->|Yes| Call["Call Carrier Mock POST /rates"]
-    Call --> OK{"Carrier call succeeded?"}
-    OK -->|Yes| Success["Collect quote and reset failures or close recovered breaker"]
-    OK -->|No| Retry{"Retryable failure on first attempt?"}
-    Retry -->|Yes| Backoff["Wait 100 ms"]
-    Backoff --> Call
-    Retry -->|No| Record["Record failure and open or reopen breaker when required"]
-    Record --> Unavailable
-    Success --> Merge["Aggregate results and sort quotes by price"]
-    Unavailable --> Merge
-
-    Merge --> All{"All carrier calls succeeded?"}
-    All -->|Yes| Cache[("Cache full result in Redis for 60 s when available")]
-    Cache -->|"Continue even if cache write fails"| Recheck
-    All -->|No| Any{"Any quotes available?"}
-    Any -->|No| NoRates["Show 503 and allow retry"]
-    NoRates --> Form
-    Any -->|Yes| Partial["Report unavailable carriers with the partial result"]
-    Partial --> Recheck
-
-    Show --> Choose["Select a carrier rate"]
-    Choose --> Current{"Quote still available on recheck?"}
-    Current -->|No| Refresh["Show 409 for stale quote and request fresh rates"]
-    Refresh --> Form
-    Current -->|Yes| Save[("Save selected rate in MongoDB")]
-    Save --> End(["Rate selected"])
-
-    class Form,Fix,Show,NoRates,Choose,Refresh,Unassigned frontend
-    class Check,Hit,Parallel,Gate,Call,OK,Retry,Backoff,Record,Success,Unavailable,Merge,All,Any,Partial,Current backend
-    class Permissions,Lookup,Cache,Save data
-    class Allowed,Recheck backend
-    classDef frontend fill:#dbeafe,stroke:#2563eb,color:#102a56
-    classDef backend fill:#dcfce7,stroke:#15803d,color:#123923
-    classDef data fill:#ede9fe,stroke:#7c3aed,color:#352069
-    classDef aws fill:#fef3c7,stroke:#b45309,color:#522b09
-    classDef monitoring fill:#ccfbf1,stroke:#0f766e,color:#134e4a
-    classDef operations fill:#e2e8f0,stroke:#475569,color:#1e293b
-```
-
-## D. Shipment creation and delivery
-
-Label and manifest requests are synchronous. With the tracking queue configured, the Order Service saves each reference before publishing its event. The documents become downloadable after asynchronous storage and indexing.
-
-```mermaid
-%%{init: {"flowchart": {"nodeSpacing": 24, "rankSpacing": 30}}}%%
-flowchart TD
-    Start(["Start with a selected carrier rate"]) --> Label["Request label through Order Service"]
-    Label --> Eligible{"Order eligible and selected carrier permitted, or label already saved?"}
-    Eligible -->|No| LabelError
-    Eligible -->|Yes| Ready{"Label created by carrier or already saved?"}
-    Ready -->|No| LabelError(["Show missing rate or carrier error"])
-    Ready -->|Yes| ShipDB[("Save or reuse shipment, label reference, and tracking number in MongoDB")]
-    ShipDB --> LabelEvent["Publish label-created event and await SQS acknowledgement"]
-    LabelEvent --> LabelSent{"Publish succeeded?"}
-    LabelSent -->|No| LabelRetry["Return 503 and retry label request"]
-    LabelRetry --> Label
-    LabelSent -->|Yes| LabelAvailable["Return label and tracking number"]
-    LabelAvailable --> Manifest["Request manifest"]
-    Manifest --> CanManifest{"Manifest generated or already saved?"}
-    CanManifest -->|No| ManifestError(["Show missing label or state conflict"])
-    CanManifest -->|Yes| ManifestDB[("Save or reuse manifest reference in MongoDB")]
-    ManifestDB --> ManifestEvent["Publish manifest-created event and await SQS acknowledgement"]
-    ManifestEvent --> ManifestSent{"Publish succeeded?"}
-    ManifestSent -->|No| ManifestRetry["Return 503 and retry manifest request"]
-    ManifestRetry --> Manifest
-    ManifestSent -->|Yes| ManifestAvailable["Return manifest reference"]
-
-    LabelEvent -.->|"Accepted label event"| Queue["SQS delivers document events"]
-    ManifestEvent -.->|"Accepted manifest event"| Queue
-    Queue -.-> Worker["Tracking Service processes label or manifest"]
-    Worker --> S3[("Write private JSON object to S3")]
-    S3 --> Index[("Save document metadata in Tracking PostgreSQL")]
-    Index --> Stored(["Document available through presigned URL"])
-    Worker -.->|"Processing fails"| Retry(["Retry or DLQ via flow F"])
-
-    ManifestAvailable -->|"Manual update or carrier event"| Pickup["Picked Up"]
-    Pickup --> Transit["In Transit"]
-    Transit --> Delivery["Out for Delivery"]
-    Delivery --> Delivered(["Delivered"])
-    Transit -->|"Allowed direct delivery event"| Delivered
-    Pickup -->|"Carrier reports exception"| Exception["Exception"]
-    Transit -->|"Carrier reports exception"| Exception
-    Delivery -->|"Carrier reports exception"| Exception
-    Exception --> Resume{"Carrier reports resumed transit?"}
-    Resume -->|Yes| Transit
-    Resume -->|No| Hold(["Remain in Exception pending next valid event"])
-    Exception -->|"Carrier cancels shipment"| Cancelled(["Cancelled"])
-
-    class Manifest,LabelRetry,ManifestRetry frontend
-    class Eligible,Label,Ready,LabelEvent,LabelSent,LabelAvailable,CanManifest,ManifestEvent,ManifestSent,ManifestAvailable,Worker,Pickup,Transit,Delivery,Delivered,Exception,Resume,Hold,Cancelled backend
-    class ShipDB,ManifestDB,Index data
-    class Queue,S3,Retry aws
-    classDef frontend fill:#dbeafe,stroke:#2563eb,color:#102a56
-    classDef backend fill:#dcfce7,stroke:#15803d,color:#123923
-    classDef data fill:#ede9fe,stroke:#7c3aed,color:#352069
-    classDef aws fill:#fef3c7,stroke:#b45309,color:#522b09
-    classDef monitoring fill:#ccfbf1,stroke:#0f766e,color:#134e4a
-    classDef operations fill:#e2e8f0,stroke:#475569,color:#1e293b
-```
-
-The manual pickup endpoint requires a manifest. Carrier webhooks follow the shipment transition table, which also accepts some transitions directly from **LabelCreated**. The order shows **In Transit** during active shipment milestones and uses **Delivered** or **Cancelled** for terminal states.
-
-## E. Asynchronous tracking events
-
-HTTP 202 confirms that SQS acknowledged the event. The Tracking Service applies the event later. If the queue is disabled, the webhook route applies the event synchronously and returns HTTP 200 on success.
-
-```mermaid
-%%{init: {"flowchart": {"nodeSpacing": 24, "rankSpacing": 30}}}%%
-flowchart TD
-    Start(["Carrier Mock has a tracking update"]) --> Sign["Sign raw JSON with HMAC-SHA256"]
-    Sign -->|"POST carrier webhook"| Verify{"Signature valid?"}
-    Verify -->|No| Unauthorized(["Return 401 for invalid signature"])
-    Verify -->|Yes| Config{"Queue configured?"}
-    Config -->|No| Sync["Process event synchronously through shipment service"]
-    Sync --> SyncOK{"Event applied or already processed?"}
-    SyncOK -->|Yes| OK200(["Return 200"])
-    SyncOK -->|No| RejectSync(["Return processing error"])
-
-    Config -->|Yes| Valid{"Event fields valid?"}
-    Valid -->|No| Bad(["Return 400"])
-    Valid -->|Yes| Publish["Send versioned event to AWS SQS"]
-    Publish --> Confirm{"SQS accepted the message?"}
-    Confirm -->|No| Unavailable["Return 503 to Carrier Mock"]
-    Unavailable --> Budget{"Webhook retry attempts remain?"}
-    Budget -->|Yes| Wait["Wait with exponential backoff"]
-    Wait --> Sign
-    Budget -->|No| Failed(["Report webhook delivery failure"])
-    Confirm -->|Yes| Enqueued["Event is queued"]
-    Enqueued --> Accepted(["Return HTTP 202 to Carrier Mock"])
-    Enqueued -.-> Queue["SQS tracking queue"]
-    Queue -.-> Worker["Tracking Service validates event envelope"]
-    Worker --> Ledger[("Look up or record event ID in Tracking PostgreSQL")]
-    Worker -.->|"Invalid envelope or ledger error"| Retry
-    Ledger --> Duplicate{"Event already completed?"}
-    Duplicate -->|Yes| Delete["Delete SQS message with current receipt handle"]
-    Duplicate -->|No| Callback["POST /internal/events/carrier with internal secret"]
-    Callback --> Apply{"Callback authorized and transition valid or duplicate?"}
-    Apply -->|No| Retry(["Keep message for retry via flow F"])
-    Apply -->|Yes| Mongo[("Apply shipment milestone and reconcile order status in MongoDB")]
-    Mongo --> Respond["Emit status and return success to Tracking Service"]
-    Respond -.->|"Socket.IO to owning seller and admins"| UI["Refresh frontend order list and matching open detail"]
-    Respond --> Completed[("Mark event completed in Tracking PostgreSQL")]
-    Completed -.->|"Ledger write fails"| Retry
-    Completed --> Delete
-    Delete --> Done(["Message acknowledged"])
-
-    class UI frontend
-    class Sign,Verify,Config,Sync,SyncOK,Valid,Confirm,Unavailable,Budget,Wait,Worker,Duplicate,Callback,Apply,Respond backend
-    class Ledger,Mongo,Completed data
-    class Publish,Enqueued,Queue,Retry,Delete aws
-    classDef frontend fill:#dbeafe,stroke:#2563eb,color:#102a56
-    classDef backend fill:#dcfce7,stroke:#15803d,color:#123923
-    classDef data fill:#ede9fe,stroke:#7c3aed,color:#352069
-    classDef aws fill:#fef3c7,stroke:#b45309,color:#522b09
-    classDef monitoring fill:#ccfbf1,stroke:#0f766e,color:#134e4a
-    classDef operations fill:#e2e8f0,stroke:#475569,color:#1e293b
-```
-
-## F. Error handling and retry
-
-SQS redelivery handles worker failures after enqueue. Carrier Mock retries HTTP delivery separately before acceptance. If deleting a successfully processed message fails, the completed ledger entry lets the next receive skip its side effects and attempt deletion again.
-
-```mermaid
-%%{init: {"flowchart": {"nodeSpacing": 24, "rankSpacing": 30}}}%%
-flowchart TD
-    Start(["SQS message available"]) -.-> Receive["Tracking Service receives message"]
-    Receive --> Hidden["SQS hides message during processing, 60 s by default"]
-    Hidden --> Process["Validate and process event or recognize completed duplicate"]
-    Process --> OK{"Processing succeeded?"}
-    OK -->|Yes| Delete["Delete SQS message"]
-    Delete --> Deleted{"Delete succeeded?"}
-    Deleted -->|Yes| Done(["End"])
-    Deleted -->|No| Fail["Log failure and leave message undeleted"]
-    OK -->|No| Fail
-    Fail --> Timeout["Wait for visibility timeout to expire"]
-    Timeout --> Limit{"Receive limit reached?"}
-    Limit -.->|No| Start
-    Limit -.->|Yes| DLQ["SQS moves message to DLQ, default receive limit 5"]
-    DLQ -.-> CloudWatch["CloudWatch evaluates DLQ depth"]
-    CloudWatch --> Alarm["Alarm when a message is visible in DLQ"]
-    Alarm --> Inspect["Inspect event ID, correlation ID, payload, and logs"]
-    Inspect --> Fixed{"Cause resolved and event safe to replay?"}
-    Fixed -->|No| Hold(["Retain for investigation"])
-    Fixed -->|Yes| Redrive["Operator redrives message to source queue"]
-    Redrive -.-> Start
-
-    class Receive,Process,OK,Fail backend
-    class Hidden,Delete,Deleted,Timeout,Limit,DLQ aws
-    class CloudWatch,Alarm monitoring
-    class Inspect,Fixed,Hold,Redrive operations
-    classDef frontend fill:#dbeafe,stroke:#2563eb,color:#102a56
-    classDef backend fill:#dcfce7,stroke:#15803d,color:#123923
-    classDef data fill:#ede9fe,stroke:#7c3aed,color:#352069
-    classDef aws fill:#fef3c7,stroke:#b45309,color:#522b09
-    classDef monitoring fill:#ccfbf1,stroke:#0f766e,color:#134e4a
-    classDef operations fill:#e2e8f0,stroke:#475569,color:#1e293b
-```
-
-## G. Monitoring and observability
-
-Prometheus collects metrics and evaluates its alert rules. Grafana queries Prometheus. OpenTelemetry exports traces to Jaeger and propagates trace context through SQS and the private callback. CloudWatch evaluates AWS queue metrics independently.
-
-```mermaid
-%%{init: {"flowchart": {"nodeSpacing": 24, "rankSpacing": 30}}}%%
-flowchart TD
-    Start(["Services are running"]) --> Order["Order Service"]
-    Start --> Tracking["Tracking Service"]
-    Order --> OM["Expose Order Service /metrics"]
-    Tracking --> TM["Expose Tracking Service /metrics"]
-    Prom["Prometheus"] -.->|"Scrape every 15 s"| OM
-    Prom -.->|"Scrape every 15 s"| TM
-    Graf["Grafana"] -->|"Query metrics"| Prom
-    Graf --> View(["View order volume, webhook latency, HTTP errors, and queue depth"])
-
-    Order -.-> Trace["OpenTelemetry instrumentation"]
-    Tracking -.-> Trace
-    Trace -.->|"OTLP export"| Jaeger["Jaeger"]
-    Jaeger --> TraceView(["Inspect distributed HTTP and SQS traces"])
-
-    Prom --> PR{"Scrape down for 1 min or at least 100 visible source messages for 5 min?"}
-    PR -->|Yes| PA(["Prometheus rule fires"])
-    PR -->|No| Next["Evaluate on next interval"]
-    Next --> Prom
-
-    Queue["SQS source queue and DLQ"] -.->|"Visible message metrics"| CW["CloudWatch"]
-    CW --> CR{"Source queue at least 100 for five 1-min periods, or DLQ above zero?"}
-    CR -->|Yes| CA(["CloudWatch alarm enters ALARM"])
-    CR -->|No| CNext["Evaluate on next AWS period"]
-    CNext --> CW
-
-    class Order,Tracking,OM,TM backend
-    class Queue aws
-    class Prom,Graf,View,Trace,Jaeger,TraceView,PR,PA,Next,CW,CR,CA,CNext monitoring
-    classDef frontend fill:#dbeafe,stroke:#2563eb,color:#102a56
-    classDef backend fill:#dcfce7,stroke:#15803d,color:#123923
-    classDef data fill:#ede9fe,stroke:#7c3aed,color:#352069
-    classDef aws fill:#fef3c7,stroke:#b45309,color:#522b09
-    classDef monitoring fill:#ccfbf1,stroke:#0f766e,color:#134e4a
-    classDef operations fill:#e2e8f0,stroke:#475569,color:#1e293b
-```
-
-The repository defines Prometheus rules and CloudWatch alarm states. External notification routing requires separate configuration.
-
-## H. Deployment and CI
-
-GitHub Actions verifies pushes and pull requests. Docker Compose runs the application services. CloudFormation separately provisions queues, private S3 storage, IAM roles, and CloudWatch alarms.
-
-```mermaid
-%%{init: {"flowchart": {"nodeSpacing": 24, "rankSpacing": 30}}}%%
-flowchart TD
-    Start(["Start with application changes"]) --> Push["Developer pushes code or opens a pull request"]
-    Push --> CI["GitHub Actions starts CI with PostgreSQL and MongoDB"]
-    CI --> Setup["Set up Node 22 and install backend and frontend dependencies"]
-    Setup --> Verify["Lint backend, build frontend, and validate PostgreSQL migrations and rollback"]
-    Verify --> Tests["Run unit, API integration, shipping E2E, and carrier simulator tests"]
-    Tests --> Pass{"All CI checks passed?"}
-    Pass -->|No| Fix["Review CI logs and fix failures"]
-    Fix --> Push
-    Pass -->|Yes| Verified(["CI verification complete"])
-
-    Deploy(["Start runtime setup"]) --> Infra["Deploy CloudFormation template"]
-    Infra --> Provision{"AWS stack ready?"}
-    Provision -->|No| CloudFix["Inspect stack events and correct configuration"]
-    CloudFix --> Infra
-    Provision -->|Yes| Config["Configure queue URLs, S3 bucket, and authorized AWS credentials"]
-    Config --> Compose["Run docker compose up --build"]
-    Compose --> Services["Start application, data stores, carrier simulator, and monitoring"]
-    Services --> Health["Probe /health/live and /health/ready"]
-    Health --> Ready{"Services ready?"}
-    Ready -->|No| Diagnose["Inspect container logs, dependencies, and health probes"]
-    Diagnose --> Health
-    Ready -->|Yes| Running(["Run application smoke test and monitor health"])
-
-    class Push,CI,Setup,Verify,Tests,Pass,Fix,Verified,Config,Compose,Services,Diagnose operations
-    class Infra,Provision,CloudFix aws
-    class Health,Ready,Running monitoring
-    classDef frontend fill:#dbeafe,stroke:#2563eb,color:#102a56
-    classDef backend fill:#dcfce7,stroke:#15803d,color:#123923
-    classDef data fill:#ede9fe,stroke:#7c3aed,color:#352069
-    classDef aws fill:#fef3c7,stroke:#b45309,color:#522b09
-    classDef monitoring fill:#ccfbf1,stroke:#0f766e,color:#134e4a
-    classDef operations fill:#e2e8f0,stroke:#475569,color:#1e293b
-```
-
-## I. Admin and carrier management
-
-ShipHub reuses Admin and Seller roles, AuthContext, temporary-password setup, seller profile and account status management, and order creation and assignment. The changes add an Admin Carriers tab, seller carrier permissions, permission-aware rate and label requests, and audited Admin cancellation. Sellers can see their available carriers in their own Carriers tab.
-
-### I.1 Admin management
-
-```mermaid
-flowchart TD
-    Start(["Open Admin dashboard"]) --> Role{"Admin authorised?"}
-    Role -->|No| Deny(["Return 401 or 403"])
-    Role -->|Yes| Menu["Manage sellers, carriers or orders"]
-    Menu --> Seller["Create, edit, activate or deactivate seller"]
-    Menu --> Carrier["Create, edit, activate or deactivate carrier"]
-    Menu --> Orders["View orders, create or assign an order, or request cancellation"]
-    Seller --> Validate{"Inputs and references valid?"}
-    Carrier --> Validate
-    Orders --> Validate
-    Validate -->|No| Error["Show validation or conflict error"]
-    Error --> Menu
-    Validate -->|Yes| Save[("Save change in PostgreSQL or MongoDB")]
-    Save --> Audit["Log administrative change"]
-    Audit --> Done(["Refresh affected view"])
-    class Start,Menu,Error,Done frontend
-    class Role,Seller,Carrier,Orders,Validate,Audit backend
-    class Save data
-    classDef frontend fill:#dbeafe,stroke:#2563eb,color:#102a56
-    classDef backend fill:#dcfce7,stroke:#15803d,color:#123923
-    classDef data fill:#ede9fe,stroke:#7c3aed,color:#352069
-    classDef aws fill:#fef3c7,stroke:#b45309,color:#522b09
-```
-
-### I.2 Seller creation and carrier assignment
-
-```mermaid
-flowchart TD
-    Start(["Admin opens Sellers"]) --> Pick["Select active carriers or clear the selection"]
-    Pick --> New{"Creating a seller account?"}
-    New -->|Yes| Existing["Use existing registration with temporary password"]
-    New -->|No| Update["Update existing seller and carrier assignments"]
-    Existing --> Valid{"Assignment set valid?"}
-    Update --> Valid
-    Valid -->|No| Error["Return 400 and keep previous assignments"]
-    Error --> Pick
-    Valid -->|Yes| Store[("Apply seller profile and assignment set in one PostgreSQL transaction")]
-    Store --> Account{"New login account required?"}
-    Account -->|Yes| User[("Create MongoDB user requiring password setup")]
-    Account -->|No| Invalidate[("Invalidate Redis quote entries")]
-    User --> Created{"Account created?"}
-    Created -->|No| Rollback["Remove newly created seller and assignments"]
-    Rollback --> Fail(["Report registration error"])
-    Created -->|Yes| Invalidate
-    Invalidate --> Done(["Return saved seller and assignment set"])
-    class Start,Pick,Error,Done frontend
-    class New,Existing,Update,Valid,Account,Created,Rollback backend
-    class Store,User,Invalidate data
-    classDef frontend fill:#dbeafe,stroke:#2563eb,color:#102a56
-    classDef backend fill:#dcfce7,stroke:#15803d,color:#123923
-    classDef data fill:#ede9fe,stroke:#7c3aed,color:#352069
-    classDef aws fill:#fef3c7,stroke:#b45309,color:#522b09
-```
-
-### I.3 Carrier creation and management
-
-```mermaid
-flowchart TD
-    Start(["Admin opens Carriers"]) --> Submit["Create, edit, activate or deactivate a carrier"]
-    Submit --> Valid{"Request authorised and valid?"}
-    Valid -->|No| Error(["Return validation or permission error"])
-    Valid -->|Yes| Save[("Update carrier record and preserve its history")]
-    Save --> Active{"Carrier active?"}
-    Active -->|Yes| CanAssign["Available to Admin for seller assignment"]
-    Active -->|No| Skip["Unavailable for new assignments, rates and labels"]
-    CanAssign --> Clear[("Invalidate Redis quote entries")]
-    Skip --> Clear
-    Clear --> Done(["Refresh Carriers view"])
-    class Start,Submit,Done frontend
-    class Valid,CanAssign,Skip backend
-    class Save,Clear data
-    classDef frontend fill:#dbeafe,stroke:#2563eb,color:#102a56
-    classDef backend fill:#dcfce7,stroke:#15803d,color:#123923
-    classDef data fill:#ede9fe,stroke:#7c3aed,color:#352069
-    classDef aws fill:#fef3c7,stroke:#b45309,color:#522b09
-```
-
-### I.4 Seller carrier permission validation
-
-```mermaid
-flowchart TD
-    Start(["Open Carriers or request fulfilment"]) --> Scope{"Session and order ownership valid?"}
-    Scope -->|No| Deny(["Return 401, 403 or scoped 404"])
-    Scope -->|Yes| Read[("Join active assignments to active carriers in PostgreSQL")]
-    Read --> Allowed{"At least one eligible carrier?"}
-    Allowed -->|No| Empty(["Show empty carrier list or 409 for rates"])
-    Allowed -->|Yes| Specific{"Request refers to a specific carrier?"}
-    Specific -->|No| Return(["List permitted carriers and query configured integrations for rates"])
-    Specific -->|Yes| Match{"Carrier permitted and integration configured?"}
-    Match -->|No| Error(["Reject stale quote or label request"])
-    Match -->|Yes| Proceed(["Continue fulfilment"])
-    class Start,Empty frontend
-    class Scope,Allowed,Specific,Match,Return,Proceed backend
-    class Read data
-    classDef frontend fill:#dbeafe,stroke:#2563eb,color:#102a56
-    classDef backend fill:#dcfce7,stroke:#15803d,color:#123923
-    classDef data fill:#ede9fe,stroke:#7c3aed,color:#352069
-    classDef aws fill:#fef3c7,stroke:#b45309,color:#522b09
-```
-
-### I.5 Seller rate comparison and selection
-
-```mermaid
-flowchart TD
-    Start(["Open an eligible order"]) --> Input["Enter package dimensions"]
-    Input --> Validate{"Order and dimensions eligible?"}
-    Validate -->|No| Fix["Show validation or fulfilment error"]
-    Fix --> Input
-    Validate -->|Yes| Quote["Get permitted quotes through flow I.6 with per-carrier retries and circuit breakers"]
-    Quote --> Available{"Any rates available?"}
-    Available -->|No| TryAgain(["Show no rates or carrier outage message"])
-    Available -->|Yes| Display["Display rates and any partial outage"]
-    Display --> Select["Select a rate"]
-    Select --> Current{"Quote still current and carrier permitted?"}
-    Current -->|No| Retry["Return 409 and request fresh quotes"]
-    Retry --> Input
-    Current -->|Yes| Save[("Save the rate to the unchanged Pending order in MongoDB")]
-    Save --> Done(["Rate selected"])
-    class Start,Input,Fix,Display,Select,Retry frontend
-    class Validate,Quote,Available,Current backend
-    class Save data
-    classDef frontend fill:#dbeafe,stroke:#2563eb,color:#102a56
-    classDef backend fill:#dcfce7,stroke:#15803d,color:#123923
-    classDef data fill:#ede9fe,stroke:#7c3aed,color:#352069
-    classDef aws fill:#fef3c7,stroke:#b45309,color:#522b09
-```
-
-### I.6 Redis caching and carrier permissions
-
-```mermaid
-flowchart TD
-    Start(["Request rates or select a quote"]) --> Postgres[("Load current permissions from PostgreSQL")]
-    Postgres --> Permitted{"Any active carrier assignments?"}
-    Permitted -->|No| Deny(["Return 409 NO_ACTIVE_CARRIERS"])
-    Permitted -->|Yes| Key["Build key from seller, sorted carrier codes and shipment inputs"]
-    Key --> Lookup[("Check Redis for a full result")]
-    Lookup --> Hit{"Cache hit?"}
-    Hit -->|Yes| Check[("Re-read PostgreSQL permissions")]
-    Hit -->|No| Query["Fetch only permitted carriers, including on Redis outage"]
-    Query --> Complete{"All permitted carriers succeeded?"}
-    Complete -->|Yes| Store[("Cache full response for 60 seconds")]
-    Store --> Check
-    Complete -->|No| Partial{"Any quotes returned?"}
-    Partial -->|Yes| Check
-    Partial -->|No| Error(["Return 503 for total outage"])
-    Check --> Return(["Filter and return currently authorised rates"])
-    Edit["Admin changes assignment or carrier"] --> Commit[("Commit new PostgreSQL permissions")]
-    Commit --> Revoke[("Invalidate Redis quote keys")]
-    class Start frontend
-    class Permitted,Key,Hit,Query,Complete,Partial,Return,Edit backend
-    class Postgres,Lookup,Check,Store,Commit,Revoke data
-    classDef frontend fill:#dbeafe,stroke:#2563eb,color:#102a56
-    classDef backend fill:#dcfce7,stroke:#15803d,color:#123923
-    classDef data fill:#ede9fe,stroke:#7c3aed,color:#352069
-    classDef aws fill:#fef3c7,stroke:#b45309,color:#522b09
-```
-
-### I.7 Shipping label generation
-
-```mermaid
-flowchart TD
-    Start(["Request label for selected rate"]) --> Cancelled{"Order cancelled?"}
-    Cancelled -->|Yes| Reject(["Return 409"])
-    Cancelled -->|No| Existing{"Label already saved?"}
-    Existing -->|Yes| Replay["Resume saved shipment or reuse existing shipment"]
-    Existing -->|No| Reserve[("Reserve eligible Pending order in MongoDB")]
-    Reserve --> Valid{"Reservation and active carrier permission valid?"}
-    Valid -->|No| Fail["Release acquired reservation and report conflict"]
-    Valid -->|Yes| Carrier["Request label from approved carrier"]
-    Carrier --> Success{"Carrier returned label?"}
-    Success -->|No| Fail
-    Success -->|Yes| Save[("Persist label and lock edits in MongoDB")]
-    Save --> Replay
-    Replay --> Reply(["Return shipment and display Label Created"])
-    Replay -.->|"When tracking queue is configured"| SQS["Publish label-created event to SQS"]
-    Fail --> Retry(["Correct the order or refresh rates and retry"])
-    class Start,Reply,Retry frontend
-    class Cancelled,Existing,Replay,Valid,Carrier,Success,Fail backend
-    class Reserve,Save data
-    class SQS aws
-    classDef frontend fill:#dbeafe,stroke:#2563eb,color:#102a56
-    classDef backend fill:#dcfce7,stroke:#15803d,color:#123923
-    classDef data fill:#ede9fe,stroke:#7c3aed,color:#352069
-    classDef aws fill:#fef3c7,stroke:#b45309,color:#522b09
-```
-
-### I.8 Admin order cancellation
-
-```mermaid
-flowchart TD
-    Start(["Admin confirms cancellation"]) --> Role{"Admin authorised?"}
-    Role -->|No| Deny(["Return 403"])
-    Role -->|Yes| Read[("Load order and persisted shipment or label")]
-    Read --> Pending{"Order Pending?"}
-    Pending -->|No| Prior{"Already Cancelled?"}
-    Prior -->|Yes| Done(["Return Cancelled order and refresh dashboard"])
-    Prior -->|No| Conflict(["Return order status conflict"])
-    Pending -->|Yes| Label{"Label exists or label request in progress?"}
-    Label -->|Yes| Block(["Return 409. Existing carrier integration has no label void operation."])
-    Label -->|No| Save[("Atomically save Cancelled status, Admin ID, time and previous status")]
-    Save --> Changed{"Write succeeded?"}
-    Changed -->|No| Read
-    Changed -->|Yes| Stop["Block editing, rate selection and new fulfilment"]
-    Stop --> Done
-    class Start,Done frontend
-    class Role,Pending,Prior,Label,Changed,Stop backend
-    class Read,Save data
-    classDef frontend fill:#dbeafe,stroke:#2563eb,color:#102a56
-    classDef backend fill:#dcfce7,stroke:#15803d,color:#123923
-    classDef data fill:#ede9fe,stroke:#7c3aed,color:#352069
-    classDef aws fill:#fef3c7,stroke:#b45309,color:#522b09
-```
-
-### PostgreSQL relationship and migration
+| `Order` / `orders` | Seller ownership, customer, source, product and address snapshots, dates, package dimensions and weight, order status, selected quote, label reservation, and cancellation metadata. External identity is unique across seller, platform, store, and external order ID. A partial unique index protects the original seller's idempotency key. |
+| `Shipment` / `shipments` | One shipment per order, unique tracking number, selected carrier/service/price snapshot, label and manifest references, and timestamped carrier or manual events. Conditional updates deduplicate event IDs and enforce state changes. |
+| `OrderStatusView` / `order_status_view` | Seller-facing projection keyed by order ID. Stores order and shipment statuses, carrier, tracking number, revisions, ownership holds, and pending search-index work. |
+| `User` / `users` and `Product` / `products` | Unique user emails, roles, activity and password version, plus seller-scoped catalog names and categories. Password hashes are excluded from public representations. |
+| `BulkJob` / `bulkjobs` | Seller, job kind, idempotency key, upload or order IDs, row results, lease, generation, and publication state. |
+| `IntegrationKey` / `integrationkeys` | Seller-scoped credential hash, prefix, scopes, expiry, rotation/revocation metadata, and atomic rate-limit counters. |
+| `WebhookSubscription` and `WebhookDelivery` | Seller subscriptions, encrypted signing secrets, event types, delivery leases, retries, and delivery history. Order and shipment writes can attach a webhook outbox. |
+
+### Order PostgreSQL
 
 ```mermaid
 erDiagram
     SELLERS ||--o{ SELLER_CARRIERS : has
-    CARRIERS ||--o{ SELLER_CARRIERS : permits
-    SELLERS {
-        id id PK "UUID or existing generated integer"
-        string name
-        string email UK
-        id carrier_id FK "Legacy preferred carrier"
-    }
-    CARRIERS {
-        id id PK "UUID or existing generated integer"
-        string name
-        string code UK "Normalized carrier code"
-        string carrier_code UK "Legacy carrier code"
-        string tracking_url_template "HTTPS tracking address"
-        boolean is_active
-    }
-    SELLER_CARRIERS {
-        id seller_id PK,FK
-        id carrier_id PK,FK
-        boolean is_active
-        string assigned_by
-        datetime created_at
-        datetime updated_at
-    }
+    CARRIERS ||--o{ SELLER_CARRIERS : assigned_through
+    CARRIERS ||--o{ CARRIER_SERVICES : offers
+    CARRIER_SERVICES ||--o{ CARRIER_RATE_CONFIGURATIONS : prices
+    CARRIER_RATE_CONFIGURATIONS ||--o{ CARRIER_RATE_SLABS : defines
+    CARRIER_RATE_CONFIGURATIONS ||--o{ CARRIER_RATE_HISTORY : records
 ```
 
-The composite primary key prevents duplicate assignments. A partial index supports active carrier lookups. The migration matches the existing seller and carrier ID types, backfills legacy preferred-carrier references, preserves existing carrier account details and revoked assignments on reapplication, and registers the three preconfigured carrier integrations. Existing orders, shipment history, and documents remain in their original stores. Sellers without an active configured assignment need an Admin to grant one before their next rate comparison or new label.
+- `sellers` stores profile, status, business categories, and the nullable legacy preferred carrier. `carriers` stores identity, contact/tracking information, status, and optional shipping policies.
+- `seller_carriers` stores the active many-to-many assignment and audit details. An active assignment to an active carrier is required for seller access.
+- `carrier_services` identifies named, coded services with active flags. Rates are stored per service. `carrier_rate_configurations` stores the shipping type, zone, currency, prices, route and product restrictions, package limits, effective dates, and revision. `carrier_rate_slabs` stores weight brackets, and `carrier_rate_history` stores audited revisions.
+- The schema supports fresh UUID identifiers and compatible legacy numeric reference IDs. The catalog is edited and queried in PostgreSQL. Old cross-border records remain readable where historical compatibility requires it.
 
-### API and cache behavior
+### Tracking PostgreSQL and object storage
 
-| Entry point | Behavior |
+`tracking_events` tracks processing and completion by unique event ID. `shipment_documents` points to the private S3 object by shipment and document type, with order ID, seller ID, and reference. Deterministic S3 keys support safe write retries. A completed event is skipped on redelivery. Concurrent unfinished deliveries depend on the business operation's own idempotency.
+
+### Migration behavior
+
+Local startup can apply schema and index setup. Hosted tasks use `RUN_STARTUP_MIGRATIONS=false` and a one-off deployment migration. The migration initializes PostgreSQL and MongoDB boundaries, records completed releases in `shiphub_deploy_migrations`, and imports the legacy MongoDB rate catalog and simulator defaults once with a transactional marker. The order idempotency migration uses the recorded import-job seller where available and the order's current seller for other older records. Retire the legacy global index through `npm run migrate:order-idempotency` after all deployed writers use seller scope. The current SQL, migration scripts, and rollback checks are in [database code](../server/db) and [deployment scripts](../server/scripts).
+
+## Orders, carrier rates, and fulfilment
+
+### Draft, edits, and idempotency
+
+- The browser uses GraphQL to create a pending order. REST and the seller integration API share the order service. Base order fields include customer, route, shipment date, estimated delivery date, package count, and weight. Dates use `YYYY-MM-DD`, and estimated delivery must be on or after shipment. Structured shipments use two addresses in the same country, a product from the assigned seller's catalog, its quantity, and package dimensions in centimeters. Flat city-only input remains supported for existing integrations.
+- The optional idempotency key is scoped to the original seller. Retries compare a fingerprint of the normalized input, ownership, and applicable metadata. The unique index resolves concurrent inserts. An explicit order transfer preserves the original key scope and blocks the originating seller from retrieving the transferred order by replay.
+- Admins and the owning seller can edit eligible pending orders before label generation. Editing the shipment data invalidates stale rate selection. Reassignment and deletion are Admin actions for eligible pending orders without a selected rate. Reassigning a catalog order requires a matching product from the receiving seller. External orders retain their original seller.
+- Admin cancellation has a dedicated conditional write and audit trail. It is limited to pending orders without a label or unresolved label request. Carrier label voiding is unavailable. Order states are Pending, In Transit, Delivered, and Cancelled. Shipment tracking adds states such as Label Created, Manifested, Picked Up, Out for Delivery, and Exception. Allowed shipment milestones can advance the order to In Transit or Delivered. [Shipment transitions](../server/constants/constant.js)
+
+### Carrier catalog and quoting
+
+- The seller Carriers page reads active assigned carriers and active, effective domestic service summaries using one PostgreSQL catalog query. It shows searchable read-only cards and delivery, weight, and currency summaries. Route-specific eligibility is assessed when quoting an actual order.
+- Admin rate configurations use linear or slab pricing, currency precision, effective dates, zone restrictions, volumetric rules, chargeable weight rounding, and package limits. Configuration changes use revision checks and history. Multiple matching zones are resolved using restriction specificity and the rate selection rules.
+- A comparison starts from the order owner's active assignments, checks current policies and eligible domestic catalog configurations, and probes the Carrier Mock transport before returning quotes. A carrier circuit breaker and bounded retry isolate temporary upstream failures. Redis comparison entries last 60 seconds and are scoped to the seller, order, quote inputs, and catalog revision. Writes invalidate affected entries. Current assignment checks still run, and selection recalculates quotes.
+- Label generation reserves the order, validates the selected rate and permissions, and protects repeat requests. A saved label leaves an immutable shipment snapshot, locks order editing, and can be replayed in the authorized flow. A pending labelled shipment can receive a manifest before pickup. Existing cross-border shipments can be read and tracked, while new cross-border fulfilment is rejected.
+
+### Tracking, live delivery, and dashboard projection
+
+```mermaid
+sequenceDiagram
+    participant C as Carrier Mock
+    participant A as Order API
+    participant Q as Tracking SQS
+    participant T as Tracking Service
+    participant D as MongoDB and projection
+    participant R as Redis
+    participant P as Other API replicas
+    participant B as Seller or Admin browser
+    C->>A: Signed carrier tracking event
+    alt Tracking queue configured
+        A->>Q: Enqueue validated versioned event
+        A-->>C: HTTP 202
+        Q->>T: Deliver event
+        T->>A: Authenticated private callback
+    else Direct webhook processing
+        Note over A: Apply event in the webhook request
+    end
+    A->>D: Apply deduplicated update and project current status
+    A-->>B: Notify authorized local sockets
+    A-->>R: Publish notification to other API instances
+    R-->>P: Fan out the notification
+    P-->>B: Notify authorized sockets on that instance
+    B->>A: Refetch list or details
+    Note over T,Q: Acknowledge queued event after successful processing
+```
+
+- The Tracking Service also consumes label and manifest events, writes private S3 objects, and registers the document references in PostgreSQL. The API authorizes documents before asking the private tracking endpoint for a short-lived signed URL. Manifest preview can be served from the saved shipment. Queue processing retries transient failures and keeps failed events available through dead-letter handling.
+- The carrier webhook checks the signature over the raw body. Direct and queued delivery share the same processor. Older milestones can be retained in history without replacing current state. Shipment update notifications are deduplicated within a bounded window per API process and go to the relevant seller and Admin rooms.
+- The seller dashboard uses a read projection. Order and shipment writes record pending work in the same document update. The background projector backfills and resumes this work, uses revision fences and ownership holds, and coalesces intermediate updates. Carrier callbacks project before sending the notification. MongoDB source documents remain authoritative.
+- The browser reconnects with catch-up reads and supports WebSocket and long-polling transport. It polls as a fallback, refreshes only relevant order views, and coalesces in-flight REST and GraphQL reads within the same session. Opening Carriers fetches assignments and service summaries rather than refreshing Orders. Products load when a product picker needs them, and feature flags are reused within the dashboard session.
+- `customerName` uses a case-insensitive literal substring match in MongoDB. Only `q` uses OpenSearch for fuzzy customer/product search. Ranked IDs are limited to 1,000 candidates and filtered by live MongoDB ownership, deletion state, and other query predicates. Projection and index lag can be observed separately.
+
+## Bulk jobs and public integrations
+
+Uploads accept CSV or JSON with up to 250 rows and 256 KiB. CSV supports JSON-encoded structured addresses and dimensions. The seller UI validates first, shows row errors, and confirms valid rows for execution. The public bulk order endpoint submits external orders for execution. Job identity is scoped to seller, kind, and idempotency key. Generations, publication claims, worker leases, and per-row order keys support retry and resume. An expired upload requires a new file.
+
+Bulk labels use an existing selected quote or an explicitly chosen cheapest-rate policy. Mixed-currency quotes require manual selection. Bulk imports and labels use the shared domestic validation, seller permissions, rate service, and fulfilment rules.
+
+Integration keys use `Authorization: Bearer <key>` and carry `orders:read` or `orders:write`. The raw key is shown at creation or rotation. MongoDB stores the hash and applies a 90-request limit per key and clock minute. External identity is scoped to the seller, platform, store, and external order, including after an order is deleted.
+
+Optional outbound webhooks send event and order identifiers, timestamps, and applicable statuses. The worker signs the timestamp and exact body with HMAC-SHA256, checks public HTTPS destinations, and uses the checked network address to mitigate DNS rebinding. Delivery claims, bounded retries, and seller-scoped history support recovery. Deploy the workers with the [bulk stack](../infra/aws/deploy/cloudformation/bulk-jobs.yml) and the configuration described in the [operations runbook](RUNBOOK.md).
+
+## API inventory
+
+The following paths are relative to the Order API origin. REST uses structured `error.code`, `error.message`, and optional validation details. GraphQL uses `errors[].extensions.code`. See the [REST routers](../server/routes), [GraphQL schema](../server/graphql/schema.graphql), and [public OpenAPI specification](../client/public/openapi.yml) for payloads and method details.
+
+| Area | Implemented surface |
 | --- | --- |
-| `POST /api/v1/sellers`, `PATCH /api/v1/sellers/:id` | Admin can submit `carrierIds` as the full permission set. An empty array revokes all assignments. Omitting it leaves the set unchanged. |
-| `GET /api/v1/carriers`, `POST /api/v1/carriers`, `PATCH /api/v1/carriers/:id` | Admin lists, creates, and edits carrier records. `isActive` controls availability. The existing DELETE endpoint deactivates the record and preserves its references. New records require a unique code and an HTTPS tracking URL template containing `{trackingNumber}`. Live rates require a configured carrier integration. |
-| `GET /api/v1/carriers/permitted` | Seller receives active assigned carriers with their rate integration status. |
-| `POST /api/v1/orders/:id/rates`, `POST /api/v1/orders/:id/rate` | Scope to the persisted order seller and recheck permissions before returning quotes or saving the selection. Only assigned carriers with a configured integration are queried for rates. |
-| `POST /api/v1/orders/:id/shipments/labels` | Recheck the selected carrier before requesting a new label. A saved label can still be opened or retried after permissions change. |
-| `PATCH /api/v1/orders/:id/status`, GraphQL `updateOrderStatus` | Admin cancellation requires a Pending unlabelled order with no unresolved label request. Conflict responses identify an in-progress request, a label that cannot be voided, or an ineligible order status. |
+| Health, configuration, and browser bootstrap | `GET /health`, `/health/live`, `/health/ready`, `/metrics`, and `/api/v1/features`. `HEAD /` exposes the login public key, and `GET /` serves the app. Hosted ingress restricts metrics. |
+| Authentication | `POST /api/v1/auth/login`, `POST /api/v1/auth/password/change`, and `GET /api/v1/auth/me`. Admins provision sellers through `POST /api/v1/sellers`. |
+| User and seller administration | `GET/POST /api/v1/users` and `/api/v1/sellers`. `GET/PATCH/DELETE` on each `/:id`. `GET /api/v1/sellers/business-categories` supplies category choices. |
+| Carrier administration and seller reads | `GET/POST /api/v1/carriers`, `GET/PATCH/DELETE /api/v1/carriers/:id`, and seller-only `GET /api/v1/carriers/permitted`. Deleting a carrier deactivates it. |
+| Admin carrier services and rates | `GET /api/v1/carriers/:id/rate-card`. `GET/POST /api/v1/carriers/:id/services` and `PATCH .../services/:serviceId`. Under `.../rate-card/configurations`, list or create at the base, preview with `POST /preview`, edit with `PATCH /:configurationId`, toggle with `PATCH /:configurationId/status`, and read with `GET /:configurationId/history`. |
+| Seller product catalog | `GET/POST /api/v1/products` for the seller's own catalog or an authorized Admin's selected seller. |
+| Orders | `GET/POST /api/v1/orders`. `GET/PUT/DELETE /api/v1/orders/:id`, `PATCH .../:id/status`, and Admin `PATCH .../:id/seller`. |
+| Search and seller dashboard | `GET /search/orders`, `/api/v1/search/orders`, or `/api/v1/orders/search/orders`. Seller dashboard reads use `GET /dashboard/orders` or `/api/v1/dashboard/orders`. |
+| Quote and shipment workflows | Under `/api/v1/orders/:id`, `POST /rates` compares, `POST /rate` selects, `GET /shipment` reads tracking, `GET /shipment/documents/:type` reads a label or manifest, `POST /shipments/labels` generates a label, `POST /shipments/manifest` generates a manifest, and `PATCH /shipment/status` records an allowed manual milestone. |
+| Incoming carrier events | `POST /api/v1/webhooks/carriers/:carrierCode` accepts authenticated carrier events. Queue-enabled deployments return HTTP 202 on enqueue. |
+| Bulk jobs | `/api/v1/orders/bulk` for imports and `/api/v1/orders/labels/bulk` for labels. Use `POST` at the base, `GET /:jobId`, and `POST /:jobId/retry`. Imports also support `POST /:jobId/confirm` and `GET /:jobId/errors`. |
+| Seller integration settings | Under `/api/v1/integrations`, `GET/POST /keys`, `POST /keys/:id/rotate`, and `DELETE /keys/:id`. With webhooks configured, `GET/POST /webhooks`, `DELETE /webhooks/:id`, and `GET /webhooks/:id/deliveries`. |
+| Public seller API | `GET/POST /public/v1/orders`, `POST /public/v1/orders/bulk`, `GET /public/v1/orders/bulk/:jobId`, `GET /public/v1/orders/:orderId`, and `GET /public/v1/orders/:orderId/tracking`. |
+| GraphQL | `POST /graphql`. Queries are `orders`, `order`, `sellers`, `seller`, `users`, and `user`. Mutations are `createOrder`, `updateOrder`, `updateOrderStatus`, `createUser`, `updateUser`, and `deleteUser`. Admins choose a seller on order creation, and seller mutations derive ownership from the session. Request-local loaders batch seller relationships, and query depth is capped at five. |
+| Live and private endpoints | Socket.IO uses `/socket.io`. The private Order listener implements `POST /internal/events/carrier` and `POST /internal/events/shipment-status`. Tracking exposes private `GET /internal/documents/:orderId/:type`. Internal requests carry `X-ShipHub-Internal-Event`. |
+| Carrier Mock | `GET /health` or `/health/live`, `GET /metrics`, and `POST /rates`, `/labels`, and `/events` with `x-api-key`. Optional fault rules under `/admin/faults` are for isolated test environments. |
+| Private worker health | Tracking exposes `GET /health/live`, `/health/ready`, `/health`, and `/metrics`. Bulk and webhook worker liveness and metrics are available on the configured worker metrics listener. |
 
-Permission checks read PostgreSQL on every operation. Redis keys use the seller ID, sorted permitted rate integration codes, and normalized shipment inputs. Only complete outcomes are cached for 60 seconds. Admin changes trigger best-effort quote invalidation. If Redis is unavailable, PostgreSQL checks and the permission-scoped key still enforce current assignments.
+List APIs use `page` and `pageSize` where paginated. Order search uses `page` and `limit`. Search supports `status`, `shipmentStatus`, `source`, `shipmentType`, `orderId`, `carrier`, `service`, `trackingNumber`, `customerName`, `productName`, shipment dates `dateFrom/dateTo`, creation dates `createdFrom/createdTo`, and `sort`. Admins can additionally scope search to `sellerId`. `q` is the optional OpenSearch text query. Shipment-type filtering accepts `DOMESTIC`. Document type is `label` or `manifest`, with `format=preview` supported on the document endpoint.
 
-The carrier may already have accepted a request when a label response is lost. The mock's label generation is idempotent for fixed inputs. If a carrier response arrives and local persistence fails, the order retains its label reservation and can retry after two minutes. Admin cancellation rejects outstanding reservations. Carrier webhooks continue to follow the shipment transition table for existing shipments.
+These read-only examples use different credentials for the browser API and the seller integration API:
 
-## Implementation references
+```sh
+curl -fsS --get http://localhost:4000/api/v1/search/orders \
+  -H "Authorization: Bearer $SELLER_TOKEN" \
+  --data-urlencode 'customerName=Chris' --data-urlencode 'source=manual'
 
-- Authentication and seller password setup use [the browser auth client](../client/src/api/auth.ts), [the Set New Password screen](../client/src/components/SetSellerPassword.tsx), [the auth routes](../server/routes/auth.js), and [the auth service](../server/services/authService.js).
-- Order creation uses [the order GraphQL resolver](../server/graphql/resolvers.js).
-- Rate shopping and shipment rules are defined in [the rate service](../server/services/rateService.js), [the Redis cache](../server/services/rateCache.js), [the shipment service](../server/services/shipmentService.js), and [the shipment transition table](../server/constants/constant.js).
-- Event delivery and acknowledgement use [the webhook route](../server/routes/webhooks.js), [the private Order Service API](../server/internalEventsApp.js), [the tracking processor](../tracking-service/processor.js), and [the SQS polling loop](../tracking-service/index.js).
-- Deployment and monitoring are configured in [GitHub Actions CI](../.github/workflows/ci.yml), [Docker Compose](../docker-compose.yml), [the CloudFormation template](../infra/aws/tracking-events.yml), and [the Prometheus alert rules](../observability/prometheus-alerts.yml).
+curl -fsS http://localhost:4000/public/v1/orders \
+  -H "Authorization: Bearer $SELLER_API_KEY"
+```
+
+## AWS infrastructure and deployment
+
+| Layer | Current implementation |
+| --- | --- |
+| Ingress and networking | The lab foundation builds a VPC, two Availability Zone subnet pairs, NAT egress, an S3 gateway endpoint, and service-scoped security groups. The default deployment uses CloudFront and a VPC origin with an internal ALB. Direct ALB mode uses ACM and Route 53. The ALB routes public traffic only to the API, checks `/health/ready`, blocks internal and metrics paths, and uses target stickiness for Socket.IO polling. |
+| Compute and discovery | ECS Fargate runs the API, Tracking Service, and Carrier Mock, with one task per service in the base lab template. Private DNS uses AWS Cloud Map. A separate migration task runs before service rollout. The optional bulk stack defines import, label, and webhook workers and scaling for queue-driven workers. |
+| Data and integrations | Private encrypted RDS PostgreSQL 17 hosts the order and tracking databases with separate application credentials. The lab uses externally supplied MongoDB and Redis. OpenSearch can be configured using an existing endpoint. ECR stores immutable application and carrier images. SQS/DLQs and private S3 buckets serve tracking and optional bulk work. |
+| Access and operations | Separate IAM execution and runtime roles fetch SSM parameters or grant service-specific access to queues, buckets, logs, and traces. The lab includes deployment and alarm scripts plus budget verification. The base RDS settings and teardown are lab-oriented. Production operators should use the [readiness checklist](PRODUCTION-READINESS.md) when choosing production settings. |
+
+Templates live in the [foundation](../infra/aws/deploy/cloudformation/foundation.yml), [ECS services](../infra/aws/deploy/cloudformation/services.yml), [tracking resources](../infra/aws/tracking-events.yml), and [bulk jobs stack](../infra/aws/deploy/cloudformation/bulk-jobs.yml). Read the [deployment runbook](../infra/aws/deploy/runbooks/deployment.md#deployment-runbook) for prerequisites and recovery.
+
+```mermaid
+flowchart LR
+    Inputs["Tested commit or lab snapshot"]
+    Images["ECR images tagged by release SHA"]
+    Migration["One-off database migration"]
+    Rollout["ECS service rollout and readiness"]
+    Verify["Revision, isolation, delivery, and telemetry checks"]
+    Recovery["Restore prior service revisions"]
+    Inputs --> Images --> Migration -->|"Successful exit"| Rollout --> Verify
+    Rollout -->|"Rollout failure"| Recovery
+```
+
+- **Lab release.** `lab.sh` provisions the foundation, event resources, and runtime bindings, records task revisions and migration status under the foundation generation, MongoDB binding, and release SHA, and rolls out ECS services. Retain the same deployment state directory for verification and teardown. The verifier can detect a unique matching release when `IMAGE_SHA` is unset. An explicit mismatched SHA returns a diagnostic. Verification runs an authenticated synthetic shipment, so use an authorized lab. [Verification and recovery](../infra/aws/deploy/runbooks/deployment-verification.md)
+- **GitHub deployment.** The optional workflow follows a successful same-repository `main` push, rechecks that the SHA is still current, assumes a configured role via GitHub OIDC, renders task definitions, publishes immutable images, and gates service updates on the migration result. Rollout recovery restores prior task revisions. It does not reverse schema changes. [Deploy workflow](../.github/workflows/deploy.yml)
+
+## Observability, reliability, and verification
+
+- **Local.** Services emit correlated logs and OpenTelemetry traces to Jaeger. Prometheus scrapes metrics and Grafana renders dashboards. Observe request duration, errors, readiness, queue backlog and lag, rate/cache behavior, and projection/index lag. The [Compose file](../docker-compose.yml) and [observability configuration](../observability) show the wiring.
+- **AWS.** JSON logs go to CloudWatch Logs. Lab collector sidecars export trace data to X-Ray and publish CloudWatch metrics through EMF under `ShipHub/Lab`. Correlation IDs follow HTTP and SQS boundaries, and the verifier matches log, trace, and metric evidence for the same delivery. [Collector configuration](../infra/aws/deploy/observability/collector.yml)
+- **Recovery.** Inspect readiness, queue age/DLQ, carrier reachability, and projection lag together. Retry transient bulk rows through their job, preserve the original idempotency key, and resume queued work after leases expire. Use the [operations runbook](RUNBOOK.md) and [recorded lab evidence](../infra/aws/deploy/runbooks/operations-evidence.md).
+- **Testing.** CI runs ESLint and Oxlint, a production client build, Vitest and React Testing Library, Playwright Chromium, Jest/Supertest with disposable MongoDB/PostgreSQL/Redis, Node carrier tests, PostgreSQL fresh/legacy migration validation, and offline deployment/rollback checks. The [README test commands](../README.md#tests-and-ci) mirror these checks. [CI workflow](../.github/workflows/ci.yml)
+- **Performance evidence.** Local and hosted k6 workloads are documented separately. Use the tested revision, scenario, and measured interval when interpreting results. [Performance testing](../infra/aws/deploy/runbooks/performance-testing.md)
