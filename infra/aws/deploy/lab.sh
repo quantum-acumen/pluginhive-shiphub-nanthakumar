@@ -4,7 +4,7 @@
 set -Eeuo pipefail
 umask 077
 
-usage='Usage: lab.sh snapshot | bootstrap | preflight | foundation | release | alarms | status | probe | event | failure | rotate-admin-password [previous-version] | destroy'
+usage='Usage: lab.sh snapshot | bootstrap | preflight | foundation | release | alarms | status | redis-check | probe | event | failure | rotate-admin-password [previous-version] | destroy'
 action=${1:?$usage}
 cd "$(git rev-parse --show-toplevel)"
 deploy_dir=infra/aws/deploy
@@ -55,7 +55,7 @@ outputs() {
 
 out() { jq -er --arg k "$2" '.[$k]' "$state/$1.json"; }
 
-require_owned_stack() {
+owned_stack() {
   local result
   if ! result=$(aws cloudformation describe-stacks --stack-name "$1" --output json 2>&1); then
     if [[ $result == *'does not exist'* ]]; then return 1; fi
@@ -66,7 +66,10 @@ require_owned_stack() {
     echo "Stack $1 already exists with different ownership tags." >&2
     return 2
   fi
+  printf '%s\n' "$result"
 }
+
+require_owned_stack() { owned_stack "$1" >/dev/null; }
 
 check_stack_name() {
   local rc=0
@@ -85,9 +88,61 @@ put_parameter() (
 )
 
 check_auth_redis() {
-  local name="$prefix/api/redis-url"
-  [[ $(aws ssm get-parameter --name "$name" --query Parameter.Type --output text) == SecureString ]] ||
-    { echo "Configure the Redis connection URL as a SecureString at $name." >&2; return 1; }
+  local name="$prefix/api/redis-url" parameter
+  parameter=$(aws ssm get-parameter --name "$name" --with-decryption --output json) || {
+    echo "Configure the Redis connection URL as a SecureString at $name." >&2
+    return 1
+  }
+  if ! jq -e '.Parameter.Type == "SecureString"' <<<"$parameter" >/dev/null; then
+    echo "Configure the Redis connection URL as a SecureString at $name." >&2
+    return 1
+  fi
+  if ! jq -er '.Parameter.Value' <<<"$parameter" | node -e '
+    const { readFileSync } = require("node:fs")
+    try {
+      const url = new URL(readFileSync(0, "utf8").trim())
+      if (!["redis:", "rediss:"].includes(url.protocol) || !url.hostname) process.exit(1)
+      const host = url.hostname.toLowerCase().replace(/\.$/, "")
+      if (["localhost", "0.0.0.0", "[::]", "[::1]", "redis", "host.docker.internal"].includes(host) ||
+          host.endsWith(".localhost") || host.startsWith("127.")) process.exit(2)
+    } catch {
+      process.exit(1)
+    }
+  '; then
+    echo "Set $name to a Redis TCP URL reachable from the ECS VPC. Localhost and local Docker addresses cannot be used." >&2
+    return 1
+  fi
+}
+
+recover_failed_services_stack() {
+  local stack stack_id stack_status rc=0
+  stack=$(owned_stack "$services") || rc=$?
+  if (( rc == 1 )); then return 0; fi
+  (( rc == 0 )) || return "$rc"
+  stack_status=$(jq -er '.Stacks[0].StackStatus' <<<"$stack")
+  case "$stack_status" in
+    DELETE_IN_PROGRESS|ROLLBACK_IN_PROGRESS|ROLLBACK_COMPLETE) ;;
+    *) return 0 ;;
+  esac
+  stack_id=$(jq -er '.Stacks[0].StackId' <<<"$stack")
+  if [[ $stack_status == DELETE_IN_PROGRESS ]]; then
+    echo "Waiting for the existing deletion of $services to finish."
+    aws cloudformation wait stack-delete-complete --stack-name "$stack_id"
+    return
+  fi
+  if [[ $stack_status == ROLLBACK_IN_PROGRESS ]]; then
+    echo "Waiting for rollback of $services to finish."
+    aws cloudformation wait stack-rollback-complete --stack-name "$stack_id"
+  fi
+  if ! aws cloudformation list-stack-resources --stack-name "$stack_id" --output json | jq -e '
+    .StackResourceSummaries | type == "array" and all(.[];
+      .ResourceType == "AWS::ECS::Service" and .ResourceStatus == "DELETE_COMPLETE")' >/dev/null; then
+    echo "Inspect $services before retrying. Its rolled-back resources could not be verified as deleted." >&2
+    return 1
+  fi
+  echo "Removing the rolled-back $services stack record after verifying its resources are deleted."
+  aws cloudformation delete-stack --stack-name "$stack_id"
+  aws cloudformation wait stack-delete-complete --stack-name "$stack_id"
 }
 
 ensure_login_key() {
@@ -428,6 +483,29 @@ release_directory() {
   printf '%s/releases/%s/observability/%s/%s\n' "$state" "$generation" "$mongo_binding" "$IMAGE_SHA"
 }
 
+register_release_task() {
+  local dir=$1 name=$2 status checksum
+  checksum=$(sha256sum < "$dir/$name.json" | cut -d ' ' -f 1)
+  if [[ -s "$dir/$name.arn" && -s "$dir/$name.sha256" && $(<"$dir/$name.sha256") == "$checksum" ]]; then
+    if status=$(aws ecs describe-task-definition --task-definition "$(<"$dir/$name.arn")" \
+      --query taskDefinition.status --output text 2>&1); then
+      case "$status" in
+        ACTIVE) return 0 ;;
+        INACTIVE|DELETE_IN_PROGRESS) ;;
+        *) echo "Unexpected ECS status for the cached $name task definition: $status" >&2; return 1 ;;
+      esac
+    elif [[ $status != *'Unable to describe task definition'* ]]; then
+      printf '%s\n' "$status" >&2
+      return 1
+    fi
+    echo "Registering a new $name revision because the cached task definition is unavailable."
+  fi
+  aws ecs register-task-definition --cli-input-json "file://$dir/$name.json" --query taskDefinition.taskDefinitionArn \
+    --output text > "$dir/$name.arn.pending"
+  mv "$dir/$name.arn.pending" "$dir/$name.arn"
+  printf '%s\n' "$checksum" > "$dir/$name.sha256"
+}
+
 release() {
   check_release_inputs
   if [[ ! -s "$state/foundation.json" || ! -s "$state/events.json" || ! -s "$state/runtime.json" || ! -s "$state/hostname" ]]; then
@@ -460,12 +538,9 @@ release() {
   publish_images "$registry"
   echo "Images finished in $((SECONDS - started))s."
   for name in api tracking carrier migration; do
-    if [[ ! -s "$dir/$name.arn" ]]; then
-      aws ecs register-task-definition --cli-input-json "file://$dir/$name.json" --query taskDefinition.taskDefinitionArn \
-        --output text > "$dir/$name.arn.pending"
-      mv "$dir/$name.arn.pending" "$dir/$name.arn"
-    fi
+    register_release_task "$dir" "$name"
   done
+  one_off redis-check
 
   if [[ ! -s "$dir/migration.passed" ]]; then
     started=$SECONDS
@@ -499,6 +574,7 @@ release() {
   else
     echo "Migration exit code 0 was recorded for this foundation and release at $(cat "$dir/migration.passed")."
   fi
+  recover_failed_services_stack
   deploy_stack "$services" "$deploy_dir/cloudformation/services.yml" --parameter-overrides Cluster="$cluster" \
     Subnets="$(out foundation PrivateSubnets)" ApiGroup="$(out foundation ApiGroup)" WorkerGroup="$(out foundation WorkerGroup)" \
     CarrierGroup="$(out foundation CarrierGroup)" ApiDiscovery="$(out foundation ApiDiscovery)" \
@@ -514,7 +590,7 @@ release() {
 }
 
 status() {
-  local cluster target origin path rc=0
+  local cluster target origin path attempt response services_ready rc=0
   require_owned_stack "$foundation_stack" || rc=$?
   if (( rc == 1 )); then
     echo "ShipHub is not running in $AWS_REGION. The $foundation_stack CloudFormation stack does not exist." >&2
@@ -543,19 +619,31 @@ status() {
   fi
   origin="https://$public_hostname"
   aws ecs wait services-stable --cluster "$cluster" --services "${target_names[@]}"
-  aws ecs describe-services --cluster "$cluster" --services "${target_names[@]}" --output json |
-    jq -e '.services | select(length == 3 and all(.[]; .desiredCount == 1 and .runningCount == 1 and .pendingCount == 0
+  # The AWS waiter can return before the deployment rolloutState becomes COMPLETED.
+  for attempt in {1..7}; do
+    response=$(aws ecs describe-services --cluster "$cluster" --services "${target_names[@]}" --output json)
+    if services_ready=$(jq -e '.services | select(length == 3 and all(.[];
+      .desiredCount == 1 and .runningCount == 1 and .pendingCount == 0 and (.deployments | length) == 1
       and .deployments[0].rolloutState == "COMPLETED" and .deploymentConfiguration.deploymentCircuitBreaker.rollback
       and .deploymentConfiguration.deploymentCircuitBreaker.enable)) |
-      map({serviceName,desiredCount,runningCount,pendingCount,rollout:.deployments[0].rolloutState})'
+      map({serviceName,desiredCount,runningCount,pendingCount,rollout:.deployments[0].rolloutState})' <<<"$response"); then
+      printf '%s\n' "$services_ready"
+      break
+    fi
+    if (( attempt == 7 )); then
+      echo 'ECS has not confirmed a completed rollout with one running task for each ShipHub service.' >&2
+      return 1
+    fi
+    sleep 5
+  done
   aws elbv2 wait target-in-service --target-group-arn "$target"
   aws elbv2 describe-target-health --target-group-arn "$target" --output json |
     jq -e '.TargetHealthDescriptions | select(length > 0 and all(.[]; .TargetHealth.State == "healthy")) |
       map({port:.Target.Port,health:.TargetHealth.State})'
   curl -fsS "$origin/health/ready" |
-    jq -e 'select(.status == "ok" and .dependencies.postgres == "ok" and .dependencies.mongodb == "ok" and .dependencies.sqs == "ok")'
+    jq -e 'select(.status == "ok" and .dependencies.postgres == "ok" and .dependencies.mongodb == "ok" and .dependencies.sqs == "ok" and .dependencies.redis == "ok")'
   for path in /internal/events/carrier /internal/events/shipment-status /internal/documents/verification/label /metrics /METRICS/; do
-    local method=GET response
+    local method=GET
     [[ $path != /internal/events/* ]] || method=POST
     response=$(curl --max-time 15 -sS -X "$method" -o /dev/null -w '%{http_code}' "$origin$path")
     if [[ $response != 404 ]]; then
@@ -567,13 +655,19 @@ status() {
 }
 
 one_off() {
+  local diagnostic=$1
+  shift
   : "${IMAGE_SHA:?Set IMAGE_SHA to the deployed SHA}"
   [[ $IMAGE_SHA =~ ^[a-f0-9]{40}$ ]]
   local name=migration command expected=0 cluster arn started=$SECONDS termination dir
   require_owned_stack "$foundation_stack"
   dir=$(release_directory)
   cluster=$(out foundation Cluster)
-  case "$action" in
+  case "$diagnostic" in
+    redis-check)
+      name=api
+      command=$(jq -cn --rawfile js "$deploy_dir/verification/redis-check.mjs" '["node","--input-type=module","-e",$js]')
+      ;;
     event)
       [[ ${1:-} =~ ^[A-Za-z0-9._:-]{1,128}$ && ${2:-} =~ ^[A-Za-z0-9_-]{1,30}$ && ${3:-} =~ ^[A-Za-z0-9._-]{1,80}$ ]]
       [[ ${4:-PICKED_UP} =~ ^(PICKED_UP|IN_TRANSIT|OUT_FOR_DELIVERY|DELIVERED)$ ]]
@@ -613,7 +707,7 @@ one_off() {
     if logs=$(aws logs get-log-events --log-group-name "/ecs/$lab/$name" --log-stream-name "ecs/$name/${arn##*/}" --output json 2>/dev/null) &&
       jq -e '.events | length > 0' <<<"$logs" >/dev/null; then
       jq -r '.events[].message' <<<"$logs" | sed "s/$account/[account-id]/g"
-      echo "$action finished in $((SECONDS - started))s."
+      echo "$diagnostic finished in $((SECONDS - started))s."
       jq -e --argjson expected "$expected" '.exitCode == $expected' <<<"$termination" >/dev/null
       return
     fi
@@ -741,7 +835,8 @@ case "$action" in
   alarms) alarms ;;
   rotate-admin-password) rotate_admin_password "${@:2}" ;;
   status) status ;;
-  probe|event|failure) one_off "${@:2}" ;;
+  redis-check) check_release_inputs; check_auth_redis; one_off redis-check ;;
+  probe|event|failure) one_off "$action" "${@:2}" ;;
   destroy) destroy ;;
   *) echo "$usage" >&2; exit 2 ;;
 esac

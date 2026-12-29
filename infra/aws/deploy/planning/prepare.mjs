@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { parse as parseYaml } from 'yaml'
 
 const services = ['api', 'tracking', 'carrier', 'migration']
 const prefix = 'shiphub-lab'
@@ -11,6 +12,8 @@ const monitored = {
   carrier: ['carrier-mock', 4010],
 }
 const collectorConfig = await readFile(new URL('../observability/collector.yml', import.meta.url), 'utf8')
+const { limit_mib: memoryLimit } = parseYaml(collectorConfig).processors.memory_limiter
+assert.ok(Number.isInteger(memoryLimit) && memoryLimit > 0, 'Collector memory_limiter.limit_mib must be a positive integer.')
 const isolatedMongo = process.env.SHIPHUB_TASK_MONGO_PARAMETER?.trim()
 if (isolatedMongo && (!isolatedMongo.startsWith(secretPath + '/isolated/') || !/^[a-z0-9-]+$/.test(isolatedMongo.slice((secretPath + '/isolated/').length)))) {
   throw new Error('SHIPHUB_TASK_MONGO_PARAMETER must name an isolated deployment SSM parameter.')

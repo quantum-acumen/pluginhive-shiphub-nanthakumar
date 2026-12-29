@@ -19,7 +19,7 @@ receivers:
 processors:
   memory_limiter:
     check_interval: 1s
-    limit_mib: 96erSUdeqKhhnrfbwBQUDWc3quydPBTq7U4eK_bfuCEGs
+    limit_mib: 96
     spike_limit_mib: 24
   batch:
     timeout: 5s
