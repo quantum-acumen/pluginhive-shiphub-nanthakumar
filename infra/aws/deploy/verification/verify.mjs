@@ -185,6 +185,11 @@ async function telemetry(delivery) {
 }
 
 async function main() {
+  try {
+    process.loadEnvFile(new URL('../../../../.env.deploy', import.meta.url))
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error
+  }
   const region = process.env.AWS_REGION
   const sha = process.env.IMAGE_SHA
   if (!region || !process.env.ADMIN_EMAIL) {

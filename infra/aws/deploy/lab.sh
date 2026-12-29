@@ -8,6 +8,7 @@ usage='Usage: lab.sh snapshot | bootstrap | preflight | foundation | release | a
 action=${1:?$usage}
 cd "$(git rev-parse --show-toplevel)"
 deploy_dir=infra/aws/deploy
+source "$deploy_dir/lab-env.sh"
 lab=shiphub-lab
 foundation_stack=shiphub-lab-foundation
 events=shiphub-lab-events
@@ -35,6 +36,7 @@ if [[ -f "$state/lab-profile" && $(<"$state/lab-profile") != standard ]]; then
 fi
 bucket="$lab-$account-$AWS_REGION"
 hosting_mode=${HOSTING_MODE:-cloudfront}
+MONGO_PARAMETER_NAME=${MONGO_PARAMETER_NAME:-/shiphub/lab/mongodb-uri}
 target_names=("$lab-api" "$lab-tracking" "$lab-carrier")
 
 deploy_stack() {
@@ -145,6 +147,8 @@ bootstrap() {
 
 check_release_inputs() {
   local rc=0
+  IMAGE_SHA=${IMAGE_SHA:-$(git rev-parse HEAD)}
+  export IMAGE_SHA
   if [[ ! ${ADMIN_EMAIL:-} =~ ^[^[:space:]@]+@[^[:space:]@]+$ ]]; then
     echo 'Export ADMIN_EMAIL with the email that should receive ShipHub admin access.' >&2
     rc=1
@@ -172,7 +176,7 @@ cloudfront_prefix_list() {
 
 preflight() {
   local rc=0 setting stack
-  local required=(MONGO_PARAMETER_NAME)
+  local required=()
   case "$hosting_mode" in
     cloudfront) ;;
     alb) required+=(PUBLIC_HOSTNAME ACM_CERTIFICATE_ARN HOSTED_ZONE_ID) ;;
@@ -181,11 +185,7 @@ preflight() {
   check_release_inputs || rc=1
   for setting in "${required[@]}"; do
     if [[ -z ${!setting:-} ]]; then
-      if [[ $setting == MONGO_PARAMETER_NAME ]]; then
-        echo 'Export MONGO_PARAMETER_NAME with the existing MongoDB SecureString path, for example /shiphub/lab/mongodb-uri.' >&2
-      else
-        echo "Export $setting before provisioning." >&2
-      fi
+      echo "Export $setting before provisioning." >&2
       rc=1
     fi
   done
@@ -215,7 +215,7 @@ preflight() {
   fi
   for stack in "$foundation_stack" "$events" "$runtime" "$services" "$observability"; do check_stack_name "$stack"; done
   [[ $(aws ssm get-parameter --name "$MONGO_PARAMETER_NAME" --query Parameter.Type --output text) == SecureString ]] ||
-    { echo 'MONGO_PARAMETER_NAME must point to a SecureString in the deployment region.' >&2; return 1; }
+    { echo "Create a SecureString at $MONGO_PARAMETER_NAME in $AWS_REGION or set MONGO_PARAMETER_NAME to another path." >&2; return 1; }
   check_auth_redis
   echo 'ShipHub deployment preflight passed.'
 }

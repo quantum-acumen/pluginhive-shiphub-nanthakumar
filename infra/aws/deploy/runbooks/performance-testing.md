@@ -43,14 +43,12 @@ Use the workspace's CI workflow commands with disposable databases. A hosted Git
 
 ## Sydney deployment and runner
 
-1. Verify the existing Budget alert, then use the [deployment verification procedure](deployment-verification.md) on an isolated lab. Keep the same profile, region and private `SHIPHUB_DEPLOY_STATE` throughout. Run the complete deployment verifier against the deployed revisions before generating load. Confirm the lab is using Carrier Mock, disposable test orders and a dedicated datastore.
+1. Verify the existing Budget alert, then use the [deployment verification procedure](deployment-verification.md) on an isolated lab. The runner loads `.env.deploy` automatically. If you deployed with a custom `SHIPHUB_DEPLOY_STATE`, keep that path in the file. Run the complete deployment verifier against the deployed revisions before generating load. Confirm the lab is using Carrier Mock, disposable test orders and a dedicated datastore.
 2. Publish the runner to the lab ECR repository. The runner uses the lab API execution role solely to retrieve the required secrets, pull the image and write CloudWatch logs. It always uses the first private subnet and the existing carrier security group to reach the API over private DNS. Both measured paths use that internal ECS API address. CloudFront and ALB latency are outside this measurement. The runner has no application task role.
 3. Save the two JSON evidence objects printed at the end of each run. One holds k6's percentiles and threshold outcomes. The other holds the UTC window, busiest minute, status breakdown by stage, and correlation IDs for the five slowest successful requests.
 
 ```bash
 umask 077
-export AWS_PROFILE=shiphub-admin AWS_REGION=ap-southeast-2
-export SHIPHUB_DEPLOY_STATE=/tmp/shiphub-performance-aws
 evidence=$(mktemp -d)
 set -o pipefail
 bash infra/aws/deploy/load/fargate.sh publish
