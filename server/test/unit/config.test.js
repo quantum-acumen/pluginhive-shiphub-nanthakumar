@@ -75,9 +75,11 @@ test('requires an admin API key and explicit client origin in production', () =>
 })
 
 test('starts a hosted bulk worker without dashboard administrator credentials', () => {
-  const { ADMIN_EMAIL, ADMIN_PASSWORD, JWT_SECRET, ...environment } = requiredEnvironment
   const worker = loadConfig({
-    ...environment,
+    ...requiredEnvironment,
+    ADMIN_EMAIL: undefined,
+    ADMIN_PASSWORD: undefined,
+    JWT_SECRET: undefined,
     NODE_ENV: 'production',
     MONGODB_URI: 'mongodb+srv://mongo.example.test/shiphub',
     DATABASE_URL: 'postgresql://postgres.example.test/shiphub?sslmode=verify-full',
