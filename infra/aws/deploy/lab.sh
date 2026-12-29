@@ -4,7 +4,7 @@
 set -Eeuo pipefail
 umask 077
 
-usage='Usage: lab.sh snapshot | bootstrap | preflight | foundation | release | alarms | status | redis-check | probe | event | failure | rotate-admin-password [previous-version] | destroy'
+usage='Usage: lab.sh snapshot | bootstrap | preflight | foundation | release | enable-bulk | alarms | status | redis-check | probe | event | failure | rotate-admin-password [previous-version] | destroy'
 action=${1:?$usage}
 cd "$(git rev-parse --show-toplevel)"
 deploy_dir=infra/aws/deploy
@@ -14,6 +14,7 @@ foundation_stack=shiphub-lab-foundation
 events=shiphub-lab-events
 runtime=shiphub-lab-runtime
 services=shiphub-lab-services
+bulk=shiphub-lab-bulk
 observability=shiphub-lab-observability
 prefix=/shiphub-lab/runtime
 export AWS_PAGER=""
@@ -268,7 +269,7 @@ preflight() {
     [[ $prefix_list =~ ^pl-[a-f0-9]+$ ]] ||
       { echo 'The AWS-managed CloudFront origin-facing prefix list is unavailable in this region.' >&2; return 1; }
   fi
-  for stack in "$foundation_stack" "$events" "$runtime" "$services" "$observability"; do check_stack_name "$stack"; done
+  for stack in "$foundation_stack" "$events" "$runtime" "$services" "$bulk" "$observability"; do check_stack_name "$stack"; done
   [[ $(aws ssm get-parameter --name "$MONGO_PARAMETER_NAME" --query Parameter.Type --output text) == SecureString ]] ||
     { echo "Create a SecureString at $MONGO_PARAMETER_NAME in $AWS_REGION or set MONGO_PARAMETER_NAME to another path." >&2; return 1; }
   check_auth_redis
@@ -377,6 +378,24 @@ deploy_runtime() {
   outputs "$runtime" > "$state/runtime.json"
 }
 
+deploy_bulk() {
+  local registry=$1 api_role execution_role queue mongo_parameter
+  api_role=$(out events ApiTaskRoleArn)
+  execution_role=$(out runtime ApiExecutionRoleArn)
+  queue=$(out events TrackingQueueUrl)
+  mongo_parameter=${SHIPHUB_TASK_MONGO_PARAMETER:-$prefix/api/mongodb-uri}
+  local ssm="arn:aws:ssm:$AWS_REGION:$account:parameter"
+  deploy_stack "$bulk" "$deploy_dir/cloudformation/bulk-jobs.yml" --parameter-overrides \
+    ResourcePrefix="$lab" ApiTaskRoleName="${api_role##*/}" \
+    TrackingQueueArn="arn:aws:sqs:$AWS_REGION:$account:${queue##*/}" TrackingQueueName="${queue##*/}" \
+    AlarmTopicArn="$(out events AlarmTopicArn)" WorkerImage="$registry/$(out foundation AppRepository):$IMAGE_SHA" \
+    WorkerExecutionRoleArn="$execution_role" ClusterName="$(out foundation Cluster)" \
+    PrivateSubnetIds="$(out foundation PrivateSubnets)" WorkerSecurityGroupId="$(out foundation ApiGroup)" \
+    CarrierApiUrl="http://carrier.$lab.internal:4010" DatabaseUrlParameterArn="$ssm$prefix/api/database-url" \
+    MongoUriParameterArn="$ssm$mongo_parameter" CarrierKeyParameterArn="$ssm$prefix/shared/carrier-mock-api-key" \
+    RedisUrlParameterArn="$ssm$prefix/api/redis-url"
+}
+
 network() {
   local subnets security_group
   subnets=$(out foundation PrivateSubnets) || return
@@ -386,11 +405,11 @@ network() {
 }
 
 settings() {
-  local hostname migration_network
+  local bulk_outputs=$1 hostname migration_network
   hostname=$(cat "$state/hostname") || return
   migration_network=$(network MigrationGroup) || return
   jq -cs --arg account "$account" --arg region "$AWS_REGION" --arg prefix "$lab" \
-    --arg origin "https://$hostname" --arg email "$ADMIN_EMAIL" --arg net "$migration_network" '
+    --arg origin "https://$hostname" --arg email "$ADMIN_EMAIL" --arg net "$migration_network" --argjson bulk "$bulk_outputs" '
     . as [$f,$e,$r] | ($prefix + ".internal") as $dns | {
       AWS_REGION:$region,AWS_ACCOUNT_ID:$account,APP_REPOSITORY:$f.AppRepository,CARRIER_REPOSITORY:$f.CarrierRepository,
       ECS_CLUSTER:$f.Cluster,API_SERVICE:($prefix + "-api"),TRACKING_SERVICE:($prefix + "-tracking"),
@@ -405,7 +424,10 @@ settings() {
       TRACKING_EXECUTION_ROLE_ARN:$r.TrackingExecutionRoleArn,TRACKING_TASK_ROLE_ARN:$e.TrackingServiceTaskRoleArn,
       CARRIER_EXECUTION_ROLE_ARN:$r.CarrierExecutionRoleArn,CARRIER_TASK_ROLE_ARN:$r.CarrierTaskRoleArn,
       MIGRATION_EXECUTION_ROLE_ARN:$r.MigrationExecutionRoleArn,MIGRATION_TASK_ROLE_ARN:$r.MigrationTaskRoleArn
-    }' "$state/foundation.json" "$state/events.json" "$state/runtime.json"
+    } + (if $bulk == {} then {} else {
+      BULK_UPLOAD_BUCKET:$bulk.UploadBucket, BULK_ORDER_QUEUE_URL:$bulk.BulkOrdersQueueUrl,
+      BULK_LABEL_QUEUE_URL:$bulk.BulkLabelsQueueUrl
+    } end)' "$state/foundation.json" "$state/events.json" "$state/runtime.json"
 }
 
 push_image() (
@@ -506,6 +528,13 @@ register_release_task() {
   printf '%s\n' "$checksum" > "$dir/$name.sha256"
 }
 
+render_release_tasks() {
+  local dir=$1 bulk_outputs=$2 deploy_settings
+  deploy_settings=$(settings "$bulk_outputs") || return
+  DEPLOY_SETTINGS="$deploy_settings" node "$deploy_dir/planning/plan.mjs" render "$dir"
+  node "$deploy_dir/planning/prepare.mjs" tasks "$dir"
+}
+
 release() {
   check_release_inputs
   if [[ ! -s "$state/foundation.json" || ! -s "$state/events.json" || ! -s "$state/runtime.json" || ! -s "$state/hostname" ]]; then
@@ -524,16 +553,15 @@ release() {
   deploy_runtime
 
   local dir registry="$account.dkr.ecr.$AWS_REGION.amazonaws.com"
-  local name cluster task_arn termination deploy_settings migration_token unauthorized attempt=1 started=$SECONDS
+  local name cluster task_arn termination migration_token unauthorized attempt=1 started=$SECONDS
+  local bulk_rc=0 bulk_outputs='{}'
+  require_owned_stack "$bulk" || bulk_rc=$?
+  (( bulk_rc < 2 )) || return "$bulk_rc"
+  if (( bulk_rc == 0 )); then bulk_outputs=$(outputs "$bulk"); fi
   dir=$(release_directory)
   cluster=$(out foundation Cluster)
   mkdir -p "$dir"
-  if ! deploy_settings=$(settings); then
-    echo 'Could not build ECS deployment settings from the foundation, events, and runtime outputs.' >&2
-    return 1
-  fi
-  DEPLOY_SETTINGS="$deploy_settings" node "$deploy_dir/planning/plan.mjs" render "$dir"
-  node "$deploy_dir/planning/prepare.mjs" tasks "$dir"
+  render_release_tasks "$dir" "$bulk_outputs"
 
   publish_images "$registry"
   echo "Images finished in $((SECONDS - started))s."
@@ -573,6 +601,12 @@ release() {
     echo "Migration finished in $((SECONDS - started))s."
   else
     echo "Migration exit code 0 was recorded for this foundation and release at $(cat "$dir/migration.passed")."
+  fi
+  if [[ $action == enable-bulk ]] || (( bulk_rc == 0 )); then
+    deploy_bulk "$registry"
+    bulk_outputs=$(outputs "$bulk")
+    render_release_tasks "$dir" "$bulk_outputs"
+    register_release_task "$dir" api
   fi
   recover_failed_services_stack
   deploy_stack "$services" "$deploy_dir/cloudformation/services.yml" --parameter-overrides Cluster="$cluster" \
@@ -731,7 +765,7 @@ destroy() {
   local rc=0 cluster task_arn name result count stack snapshot
   local -a tasks=()
   echo "ShipHub teardown started at $(date -u +%FT%TZ) in $AWS_REGION."
-  for stack in "$foundation_stack" "$events" "$runtime" "$services" "$observability"; do check_stack_name "$stack"; done
+  for stack in "$foundation_stack" "$events" "$runtime" "$services" "$bulk" "$observability"; do check_stack_name "$stack"; done
   require_owned_stack "$foundation_stack" || rc=$?
   (( rc < 2 )) || return "$rc"
   if (( rc == 0 )); then
@@ -743,6 +777,15 @@ destroy() {
   fi
   delete_stack "$observability"
   delete_stack "$services"
+  local bulk_rc=0 bulk_bucket
+  require_owned_stack "$bulk" || bulk_rc=$?
+  (( bulk_rc < 2 )) || return "$bulk_rc"
+  if (( bulk_rc == 0 )); then
+    if bulk_bucket=$(outputs "$bulk" | jq -er '.UploadBucket'); then
+      aws s3 rm "s3://$bulk_bucket/" --recursive --only-show-errors
+    fi
+    delete_stack "$bulk"
+  fi
   if (( rc == 0 )) && cluster=$(jq -er '.Cluster' <<<"$snapshot"); then
     if result=$(aws ecs list-tasks --cluster "$cluster" --output json 2>&1); then
       mapfile -t tasks < <(jq -r '.taskArns[]' <<<"$result")
@@ -831,7 +874,7 @@ case "$action" in
   bootstrap) bootstrap ;;
   preflight) preflight ;;
   foundation) foundation ;;
-  release) release ;;
+  release|enable-bulk) release ;;
   alarms) alarms ;;
   rotate-admin-password) rotate_admin_password "${@:2}" ;;
   status) status ;;

@@ -81,6 +81,9 @@ async function runtimeTemplate() {
       },
     }
   }
+  const apiLogs = template.Resources.ApiExecutionRole.Properties.Policies[0].PolicyDocument.Statement
+    .find(({ Action }) => Array.isArray(Action) && Action.includes('logs:PutLogEvents'))
+  apiLogs.Resource.push({ 'Fn::Sub': 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/ecs/shiphub-lab/bulk-workers:log-stream:*' })
   for (const name of Object.keys(monitored)) {
     const title = name[0].toUpperCase() + name.slice(1)
     const [{ Ref: role }] = template.Resources[title + 'TelemetryPolicy'].Properties.Roles

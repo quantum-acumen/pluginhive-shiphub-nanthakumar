@@ -85,7 +85,7 @@ export function loadConfig(env = process.env, { worker = false, bulkWorker = fal
   }
   const adminPassword = useDevAdminPassword
     ? secret(env, 'DEV_ADMIN_PASSWORD', { minimumBytes: 8 })
-    : secret(env, 'ADMIN_PASSWORD', { required: nodeEnv === 'production', minimumBytes: 12 })
+    : secret(env, 'ADMIN_PASSWORD', { required: nodeEnv === 'production' && !worker, minimumBytes: 12 })
   if (Boolean(adminEmail) !== Boolean(adminPassword)) {
     throw new Error('ADMIN_EMAIL and ADMIN_PASSWORD must be configured together.')
   }

@@ -106,7 +106,7 @@ For a safe create retry, send the same `Idempotency-Key` with the same normalize
 
 ## AWS deployment and observability
 
-The CloudFormation lab runs on ECS Fargate in `ap-southeast-2`. Its default front door is CloudFront with a VPC origin backed by an internal ALB. The runbook also supports a public HTTPS ALB using ACM and Route 53. MongoDB and shared Redis are supplied externally. The lab provisions private RDS PostgreSQL, queues, document storage, and scoped AWS roles. The bulk-worker stack is separate.
+The CloudFormation lab runs on ECS Fargate in `ap-southeast-2`. Its default front door is CloudFront with a VPC origin backed by an internal ALB. The runbook also supports a public HTTPS ALB using ACM and Route 53. MongoDB and shared Redis are supplied externally. The lab provisions private RDS PostgreSQL, queues, document storage, and scoped AWS roles. To enable bulk imports and labels on an existing lab, run `bash infra/aws/deploy/lab.sh enable-bulk`. This adds two ECS workers, SQS queues and a private uploads bucket. Later releases update the workers if the bulk stack exists.
 
 1. Follow the [deployment runbook](infra/aws/deploy/runbooks/deployment.md#deployment-runbook) to select the AWS account, configure the Budget alert and SSM prerequisites, and preserve a single `SHIPHUB_DEPLOY_STATE` directory.
 2. Run `lab.sh preflight`, `foundation`, then `release` using the tested checkout SHA or the hash from `lab.sh snapshot`. The release script publishes immutable images, runs the one-off migration, and rolls out the services after migration succeeds.
