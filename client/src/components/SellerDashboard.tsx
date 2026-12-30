@@ -14,7 +14,6 @@ import ErrorBoundary from './common/ErrorBoundary'
 import CreateOrderForm from './CreateOrderForm'
 import DashboardOrderDetail from './DashboardOrderDetail'
 import DashboardOrderList from './DashboardOrderList'
-// import IntegrationSettings from './IntegrationSettings'
 
 const SellerCarriersPanel = lazy(() => import('./SellerCarriersPanel'))
 const ReferenceManager = lazy(() => import('./ReferenceManager'))
@@ -25,7 +24,6 @@ export default function SellerDashboard() {
   const { user, role, getAccessToken, logout } = useAuth()
   const isAdmin = role === 'admin'
   const [activeSection, setActiveSection] = useState<'orders' | 'sellers' | 'carriers'>('orders')
-  const [integrationsOpen, setIntegrationsOpen] = useState(false)
 
   const showOrders = () => {
     setActiveSection('orders')
@@ -38,7 +36,7 @@ export default function SellerDashboard() {
     isAdmin, ordersActive: activeSection === 'orders', getAccessToken, userId: user?.id, showOrders,
   })
   const draft = useCreateOrderForm(isAdmin, assignedSellerId, addCreatedOrder)
-  const bulk = useBulkOrderActions(list.orders, (activeSection === 'orders' && !selectedId) || integrationsOpen)
+  const bulk = useBulkOrderActions(list.orders, activeSection === 'orders' && !selectedId)
 
   function onCreateSellerChange(id: string) {
     setAssignedSellerId(id)
@@ -98,7 +96,6 @@ export default function SellerDashboard() {
             />
             <span className="account-label">{user?.name}</span>
           </span>
-          {!isAdmin && <button className="secondary-button" type="button" onClick={() => setIntegrationsOpen(true)}>Integrations</button>}
           <button className="secondary-button" type="button" onClick={logout}>
             Sign out
           </button>
@@ -136,7 +133,6 @@ export default function SellerDashboard() {
         )}
       </main>
       <BulkOrderDialogs actions={bulk} sellers={isAdmin ? activeSellers : undefined} onChanged={refreshOrders} />
-      {/* {integrationsOpen && <IntegrationSettings webhookEnabled={bulk.webhookEnabled} onClose={() => setIntegrationsOpen(false)} />} */}
       <ToastContainer />
     </div>
   )
