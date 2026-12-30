@@ -349,8 +349,7 @@ export async function searchOrders(query, auth, { repository = orderRepository, 
   // Order Filter Step 03 -> Replace any seller filter with the authenticated seller scope.
   if (auth.role === 'seller') filters.sellerId = auth.sellerId
   let rankedIds
-  if (filters.text) {
-    if (!searchIndex) throw new HttpError(503, 'ORDER_SEARCH_UNAVAILABLE', 'Free-text order search is unavailable.')
+  if (filters.text && searchIndex) {
     try {
       rankedIds = await searchIndex.search(filters.text, filters.sellerId)
     } catch (error) {

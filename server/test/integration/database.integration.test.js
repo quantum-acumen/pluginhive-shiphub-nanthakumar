@@ -763,7 +763,13 @@ integration('database integration boundaries (dedicated test databases only)', (
     }
     const literal = await withoutSearch.get('/api/v1/orders').query({ customerName: 'Chris.*' }).expect(200)
     expect(literal.body.data).toEqual([])
-    await withoutSearch.get('/search/orders?q=compas').expect(503)
+    const fallback = await withoutSearch.get('/search/orders').query({ q: 'cOmPaS', sellerId: otherSellerId }).expect(200)
+    const fallbackWithShipment = await withoutSearch.get(`/search/orders?q=CHEN&${filters}`).expect(200)
+    for (const response of [fallback, fallbackWithShipment]) {
+      expect(response.body).toMatchObject({ data: [{ id: own.id }], pagination: { totalRecords: 1 } })
+    }
+    const literalText = await withoutSearch.get('/search/orders').query({ q: 'Chris.*' }).expect(200)
+    expect(literalText.body.data).toEqual([])
   })
 
   test('serves seller-scoped dashboard rows from the view and applies only newer events', async () => {

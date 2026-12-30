@@ -16,9 +16,11 @@ const searchSorts = {
   createdOldest: { createdAt: 1, _id: 1 },
 }
 
-export function orderSearchFilter({ customerName, sellerId, status, shipmentDate, orderId, createdAt, productName, shipmentType, source }) {
+export function orderSearchFilter({ customerName, sellerId, status, shipmentDate, orderId, createdAt, productName, shipmentType, source }, text) {
+  const textMatch = text ? { $regex: escapeRegex(text), $options: 'i' } : undefined
   return {
     ...liveOrder,
+    ...(textMatch ? { $or: [{ customerName: textMatch }, { productName: textMatch }] } : {}),
     ...(customerName ? { customerName: { $regex: escapeRegex(customerName), $options: 'i' } } : {}),
     ...(sellerId ? { sellerId } : {}),
     ...(status ? { status } : {}),
@@ -252,7 +254,7 @@ export const orderRepository = {
     ).lean(),
   searchOrders: async (query, page = 1, limit = 10, rankedIds) => {
     const skip = (page - 1) * limit
-    const filter = orderSearchFilter(query)
+    const filter = orderSearchFilter(query, rankedIds ? undefined : query.text)
     const viaShipment = Boolean(query.carrier || query.trackingNumber || query.shipmentStatus || query.service)
     const searchSort = searchSorts[query.sort ?? 'shipmentNewest']
     let data
