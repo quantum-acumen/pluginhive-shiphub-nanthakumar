@@ -190,6 +190,13 @@ export const orderRepository = {
       .select('+requestHash +idempotencyKey')
       .lean()
   },
+  findImportedRowHashes: (hashes, sellerId) => Order.distinct('importRowHash', {
+    idempotencySellerId: sellerId, importRowHash: { $in: hashes, $type: 'string' },
+  }),
+  findLegacyImportedRow: (hash, sellerId) => Order.exists({
+    source: 'import', requestHash: { $eq: hash, $type: 'string' }, importRowHash: { $exists: false },
+    $or: [{ idempotencySellerId: sellerId }, { idempotencySellerId: { $exists: false }, sellerId }],
+  }),
   // Order Step 14 -> One MongoDB insert stores the order and its pending OrderCreated projection revision. Creation uses no SQS publish.
   create: (order) => Order.create({
     ...order, ...dashboardEvent('OrderCreated'), dashboardRevision: 1,
@@ -272,7 +279,7 @@ export const orderRepository = {
       { _id: id, ...liveOrder, status: 'Pending', 'selectedRate.rateId': { $exists: false } },
       withDashboardEvent('OrderDeleted', {
         $set: { dashboardDeleted: true },
-        $unset: { idempotencyKey: 1, idempotencySellerId: 1, requestHash: 1 },
+        $unset: { idempotencyKey: 1, idempotencySellerId: 1, requestHash: 1, importRowHash: 1 },
       }),
       { returnDocument: 'after' },
     ).lean(),

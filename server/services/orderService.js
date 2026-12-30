@@ -4,7 +4,7 @@ import mongoose from 'mongoose'
 import { randomUUID } from 'node:crypto'
 import { logger } from '../logger.js'
 import { recordOrderCreated } from '../../observability/metrics.js'
-import { HttpError, notFound } from '../errors.js'
+import { duplicateImportRow, HttpError, notFound } from '../errors.js'
 import { orderRepository } from '../repositories/orderRepository.js'
 import { parseOrderListQuery, parseOrderSearchQuery, validateIdempotencyKey, validateOrderInput, validateOrderStatusInput } from '../utils/validations.js'
 import { legacyNumericSellerIdPattern, sellerIdPattern } from '../utils/regex.js';
@@ -207,12 +207,14 @@ export async function createOrder(
   // Order Step 10 -> Fingerprint the normalized draft and effective seller so changed intent is detectable on retry.
   // Preserve fingerprints created by earlier versions for structured domestic orders.
   const fingerprint = data.shipmentType ? { ...data, customs: null } : data
-  const hash = requestHash({ ...fingerprint, ...product, ...metadata, sellerId: sellerId ?? null })
+  const { importRowHash, ...orderMetadata } = metadata ?? {}
+  const hash = requestHash({ ...fingerprint, ...product, ...orderMetadata, sellerId: sellerId ?? null })
   if (idempotencyKey) {
     // Order Step 11 -> Look for a live order in the seller's key scope before inserting.
     const existing = await repository.findByIdempotencyKey(idempotencyKey, sellerId)
     if (existing) return replayResult(existing, hash, sellerId)
   }
+  if (importRowHash && await repository.findLegacyImportedRow(hash, sellerId)) throw duplicateImportRow()
 
   try {
     // Order Step 13 -> On a miss, insert the order, hash and key together. Omitting the key opts out of duplicate protection.
@@ -233,6 +235,7 @@ export async function createOrder(
     if (error?.code === 11000 && idempotencyKey) {
       const existing = await repository.findByIdempotencyKey(idempotencyKey, sellerId)
       if (existing) return replayResult(existing, hash, sellerId)
+      if (importRowHash && error.keyPattern?.importRowHash) throw duplicateImportRow()
       if (error.keyPattern?.idempotencyKey && Object.keys(error.keyPattern).length === 1) {
         throw new HttpError(409, 'IDEMPOTENCY_CONFLICT', 'This idempotency key is unavailable.')
       }

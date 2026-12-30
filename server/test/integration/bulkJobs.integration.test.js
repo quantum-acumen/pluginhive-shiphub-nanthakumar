@@ -24,19 +24,26 @@ import { startBulkQueues } from '../../queue/bulkQueue.js'
 
 const integration = process.env.TEST_MONGODB_URI ? describe : describe.skip
 const seller = { role: 'seller', sellerId: randomUUID() }
+const secondSeller = { role: 'seller', sellerId: randomUUID() }
 const references = {
   referenceService: { getSeller: async () => ({ isActive: true }) },
   userService: { getSellerAccount: async () => ({ isActive: true }) },
 }
 const order = { customerName: 'River', origin: 'Chennai', destination: 'Delhi',
   shipmentDate: '2027-01-03', estimatedDelivery: '2027-01-04', weightKg: 5, packageCount: 1 }
+const csv = (...names) => ({
+  format: 'csv',
+  content: ['customerName,origin,destination,shipmentDate,estimatedDelivery,weightKg,packageCount',
+    ...names.map((name) => [name, order.origin, order.destination, order.shipmentDate, order.estimatedDelivery, 5, 1].join(','))].join('\n'),
+})
 
 integration('bulk jobs and integration keys with MongoDB', () => {
   beforeAll(() => connectMongo(process.env.TEST_MONGODB_URI))
   afterAll(async () => {
     if (mongoose.connection.readyState === 1) {
-      await Promise.all([Order.deleteMany({ $or: [{ sellerId: seller.sellerId }, { idempotencySellerId: seller.sellerId }] }),
-        BulkJob.deleteMany({ sellerId: seller.sellerId }), Shipment.deleteMany({ sellerId: seller.sellerId }),
+      const sellers = { $in: [seller.sellerId, secondSeller.sellerId] }
+      await Promise.all([Order.deleteMany({ $or: [{ sellerId: sellers }, { idempotencySellerId: sellers }] }),
+        BulkJob.deleteMany({ sellerId: sellers }), Shipment.deleteMany({ sellerId: seller.sellerId }),
         IntegrationKey.deleteMany({ sellerId: seller.sellerId }), WebhookSubscription.deleteMany({ sellerId: seller.sellerId }),
         WebhookDelivery.deleteMany({ sellerId: seller.sellerId })])
     }
@@ -69,6 +76,125 @@ integration('bulk jobs and integration keys with MongoDB', () => {
     await Promise.all([1, 2, 3].map(() => jobs.process('import', { jobId: job.jobId, generation: 2 }, async () => {})))
     expect(await jobs.get('import', job.jobId, seller)).toMatchObject({ status: 'Completed with errors', successful: 1, processed: 2 })
     expect(await Order.countDocuments({ idempotencyKey: `bulk.${job.jobId}.0` })).toBe(1)
+  })
+
+  test('accepts one concurrent CSV upload per seller and replays the winning request key', async () => {
+    const bulkJobs = tools()
+    const api = request(createApp({ ...references, orderService, bulkJobs, authService: {
+      authenticate: async (header) => header === 'Bearer other' ? secondSeller : seller,
+    } }))
+    const submit = (key, filename, role = 'seller') => api.post('/api/v1/orders/bulk')
+      .set('Authorization', 'Bearer ' + role).set('Idempotency-Key', key)
+      .send({ ...csv('File identity'), filename, dryRun: false })
+    const keys = [randomUUID(), randomUUID()]
+    const results = await Promise.all(keys.map((key, index) => submit(key, index + '.csv')))
+    expect(results.map(({ status }) => status).sort()).toEqual([202, 409])
+    const winner = results.findIndex(({ status }) => status === 202)
+    const jobId = results[winner].body.jobId
+    expect(results[1 - winner].body.error).toEqual({
+      code: 'DUPLICATE_BULK_UPLOAD',
+      message: 'This file has already been uploaded. Please upload a different file.',
+    })
+    const replay = await submit(keys[winner], 'renamed.csv').expect(202)
+    expect(replay.body.jobId).toBe(jobId)
+    const other = await submit(randomUUID(), 'renamed.csv', 'other').expect(202)
+    await Promise.all([jobId, other.body.jobId].map((id) => bulkJobs.process('import', { jobId: id, generation: 1 }, async () => {})))
+    expect(await Order.countDocuments({ customerName: 'File identity', sellerId: { $in: [seller.sellerId, secondSeller.sellerId] } })).toBe(2)
+  })
+
+  test('reports duplicate rows during validation and catches concurrent inserts across modified CSVs', async () => {
+    let arrive
+    let competingRows = 0
+    const ready = new Promise((resolve) => { arrive = resolve })
+    const jobs = tools({ orderService: {
+      async createOrder(input, ...args) {
+        if (input.customerName === 'Shared row') {
+          if (++competingRows === 2) arrive()
+          await ready
+        }
+        return orderService.createOrder(input, ...args)
+      },
+    } })
+    const first = await jobs.create('import', seller, csv('Shared row', '" Shared row "', 'First-only row'), randomUUID())
+    await jobs.process('import', { jobId: first.jobId, generation: 1 }, async () => {})
+    await expect(jobs.get('import', first.jobId, seller)).resolves.toMatchObject({
+      canConfirm: true, successful: 2, failed: 1,
+      rows: [{ state: 'valid' }, { state: 'invalid', code: 'DUPLICATE_IMPORT_ROW' }, { state: 'valid' }],
+    })
+    await jobs.restart('import', first.jobId, seller, true)
+    const second = await jobs.create('import', seller, { ...csv('Shared row', 'Second-only row'), dryRun: false }, randomUUID())
+    await Promise.all([
+      jobs.process('import', { jobId: first.jobId, generation: 2 }, async () => {}),
+      jobs.process('import', { jobId: second.jobId, generation: 1 }, async () => {}),
+    ])
+    expect(await Order.countDocuments({ sellerId: seller.sellerId, customerName: { $in: ['Shared row', 'First-only row', 'Second-only row'] } })).toBe(3)
+    const [firstResult, secondResult] = await Promise.all([first, second].map(({ jobId }) => jobs.get('import', jobId, seller)))
+    expect(firstResult.successful + secondResult.successful).toBe(3)
+    expect([firstResult.rows[0], secondResult.rows[0]].map(({ state }) => state).sort()).toEqual(['invalid', 'succeeded'])
+    const modified = csv('Third-only row', 'Shared row')
+    const reordered = await jobs.create('import', seller, {
+      ...modified, content: modified.content.replaceAll('\n', '\r\n').replaceAll(',5,1', ',5.0,1'), dryRun: false,
+    }, randomUUID())
+    await jobs.process('import', { jobId: reordered.jobId, generation: 1 }, async () => {})
+    await expect(jobs.get('import', reordered.jobId, seller)).resolves.toMatchObject({
+      rows: [{ state: 'succeeded' }, { state: 'invalid', code: 'DUPLICATE_IMPORT_ROW' }],
+    })
+  })
+
+  test('retries a failed CSV job and recovers a row committed before its result was saved', async () => {
+    let fail = true
+    const calls = []
+    const jobs = tools({ orderService: {
+      async createOrder(input, ...args) {
+        calls.push(input.customerName)
+        if (input.customerName === 'Retry row' && fail) throw new Error('Temporary database error')
+        const created = await orderService.createOrder(input, ...args)
+        if (input.customerName === 'Committed row') throw new Error('Write response lost')
+        return created
+      },
+    } })
+    const payload = { ...csv('Committed row', 'Retry row'), dryRun: false }
+    const { jobId } = await jobs.create('import', seller, payload, randomUUID())
+    await jobs.process('import', { jobId, generation: 1 }, async () => {})
+    await expect(jobs.get('import', jobId, seller)).resolves.toMatchObject({ successful: 1, failed: 1 })
+    fail = false
+    await jobs.restart('import', jobId, seller)
+    await jobs.process('import', { jobId, generation: 2 }, async () => {})
+    await expect(jobs.get('import', jobId, seller)).resolves.toMatchObject({ successful: 2, failed: 0 })
+    expect(calls.filter((name) => name === 'Committed row')).toHaveLength(1)
+    expect(await Order.countDocuments({ sellerId: seller.sellerId, customerName: { $in: ['Committed row', 'Retry row'] } })).toBe(2)
+  })
+
+  test('detects earlier imported orders whose rows have no CSV hash', async () => {
+    const customerName = 'Legacy CSV row'
+    await orderService.createOrder({ ...order, customerName }, 'bulk.' + new mongoose.Types.ObjectId() + '.0',
+      undefined, seller.sellerId, { source: 'import' })
+    const jobs = tools()
+    const { jobId } = await jobs.create('import', seller, { ...csv(customerName), dryRun: false }, randomUUID())
+    await jobs.process('import', { jobId, generation: 1 }, async () => {})
+    await expect(jobs.get('import', jobId, seller)).resolves.toMatchObject({
+      rows: [{ state: 'invalid', code: 'DUPLICATE_IMPORT_ROW' }],
+    })
+    expect(await Order.countDocuments({ sellerId: seller.sellerId, customerName })).toBe(1)
+  })
+
+  test('allows a fresh upload after the original CSV object becomes unavailable', async () => {
+    const objects = new Map()
+    const jobs = tools({ s3: { async send({ input }) {
+      if (input.Body) objects.set(input.Key, input.Body)
+      if (!objects.has(input.Key)) throw Object.assign(new Error('Expired upload'), { name: 'NoSuchKey' })
+      return { Body: { transformToString: async () => objects.get(input.Key) } }
+    } } })
+    const payload = { ...csv('Expired CSV row'), dryRun: false }
+    const first = await jobs.create('import', seller, payload, randomUUID())
+    objects.clear()
+    await jobs.process('import', { jobId: first.jobId, generation: 1 }, async () => {})
+    await expect(jobs.get('import', first.jobId, seller)).resolves.toMatchObject({
+      status: 'Failed', rows: [{ code: 'UPLOAD_UNAVAILABLE' }],
+    })
+    const second = await jobs.create('import', seller, payload, randomUUID())
+    await jobs.process('import', { jobId: second.jobId, generation: 1 }, async () => {})
+    await expect(jobs.get('import', second.jobId, seller)).resolves.toMatchObject({ successful: 1 })
   })
 
   test('recovers a lost lease and retries only transient label failures', async () => {

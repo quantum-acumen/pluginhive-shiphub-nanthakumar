@@ -62,6 +62,7 @@ const businessErrors = new Map<string, readonly [number, string?]>([
   ['INVALID_REFERENCE', [400, 'A selected record is no longer available. Refresh and try again.']],
   ['SELLER_ACCOUNT_INACTIVE', [409, 'The seller account is inactive. Ask an administrator to reactivate it.']],
   ['IDEMPOTENCY_CONFLICT', [409, 'This submission conflicts with a previous attempt. Refresh the order list and check whether the order was created.']],
+  ['DUPLICATE_BULK_UPLOAD', [409, 'This file has already been uploaded. Please upload a different file.']],
   ['ORDER_LABEL_ALREADY_GENERATED', [409, 'This order cannot be edited because its shipping label has already been generated.']],
   ['ORDER_CHANGED_DURING_LABEL', [409, 'The order changed during label generation. Refresh the order and try again.']],
   ['LABEL_REQUEST_CONFLICT', [409, 'The order changed or a label is being generated. Refresh the order and try again.']],

@@ -14,7 +14,7 @@ import ErrorBoundary from './common/ErrorBoundary'
 import CreateOrderForm from './CreateOrderForm'
 import DashboardOrderDetail from './DashboardOrderDetail'
 import DashboardOrderList from './DashboardOrderList'
-import IntegrationSettings from './IntegrationSettings'
+// import IntegrationSettings from './IntegrationSettings'
 
 const SellerCarriersPanel = lazy(() => import('./SellerCarriersPanel'))
 const ReferenceManager = lazy(() => import('./ReferenceManager'))
@@ -136,7 +136,7 @@ export default function SellerDashboard() {
         )}
       </main>
       <BulkOrderDialogs actions={bulk} sellers={isAdmin ? activeSellers : undefined} onChanged={refreshOrders} />
-      {integrationsOpen && <IntegrationSettings webhookEnabled={bulk.webhookEnabled} onClose={() => setIntegrationsOpen(false)} />}
+      {/* {integrationsOpen && <IntegrationSettings webhookEnabled={bulk.webhookEnabled} onClose={() => setIntegrationsOpen(false)} />} */}
       <ToastContainer />
     </div>
   )

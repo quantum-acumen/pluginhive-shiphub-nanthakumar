@@ -163,7 +163,7 @@ sequenceDiagram
 
 ## Bulk jobs and public integrations
 
-Uploads accept CSV or JSON with up to 250 rows and 256 KiB. CSV supports JSON-encoded structured addresses and dimensions. The seller UI validates first, shows row errors, and confirms valid rows for execution. The public bulk order endpoint submits external orders for execution. Job identity is scoped to seller, kind, and idempotency key. Generations, publication claims, worker leases, and per-row order keys support retry and resume. An expired upload requires a new file.
+Uploads accept CSV or JSON with up to 250 rows and 256 KiB. CSV supports JSON-encoded structured addresses and dimensions. The seller UI validates first, shows row errors, and confirms valid rows for execution. The public bulk order endpoint submits external orders for execution. Job identity is scoped to seller, kind, and idempotency key. For CSV imports, a seller-scoped hash of the file content rejects repeat uploads. A separate fingerprint of each normalized order catches duplicate rows within a file and across imports. Different normalized order details represent a new row. Generations, publication claims, worker leases, and per-job row keys support retry and resume. If an import reports that its source file is unavailable, upload it again to start a replacement job.
 
 Bulk labels use an existing selected quote or an explicitly chosen cheapest-rate policy. Mixed-currency quotes require manual selection. Bulk imports and labels use the shared domestic validation, seller permissions, rate service, and fulfilment rules.
 

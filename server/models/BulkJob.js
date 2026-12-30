@@ -16,6 +16,7 @@ const schema = new mongoose.Schema({
   kind: { type: String, enum: ['import', 'labels'], required: true },
   key: { type: String, required: true, select: false },
   fingerprint: { type: String, required: true, select: false },
+  uploadHash: { type: String, select: false },
   format: String,
   external: Boolean,
   objectKey: String,
@@ -34,6 +35,11 @@ const schema = new mongoose.Schema({
 }, { timestamps: true })
 
 schema.index({ sellerId: 1, kind: 1, key: 1 }, { unique: true })
+schema.index({ sellerId: 1, uploadHash: 1 }, {
+  name: 'unique_csv_upload_by_seller',
+  unique: true,
+  partialFilterExpression: { uploadHash: { $type: 'string' } },
+})
 schema.index({ kind: 1, publishAfter: 1 }, { sparse: true })
 
 export const BulkJob = mongoose.model('BulkJob', schema)
