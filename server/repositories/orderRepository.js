@@ -16,8 +16,32 @@ const searchSorts = {
   createdOldest: { createdAt: 1, _id: 1 },
 }
 
+function orderTextPattern(text) {
+  const literal = escapeRegex(text)
+  const characters = [...text]
+  if (characters.length < 4 || characters.length > 32 || !/^[\p{L}\p{M}\p{N}]+$/u.test(text)) {
+    return literal
+  }
+
+  const wordCharacter = '[\\p{L}\\p{M}\\p{N}]'
+  const edits = [text + wordCharacter]
+  for (const [index, character] of characters.entries()) {
+    const prefix = characters.slice(0, index).join('')
+    const suffix = characters.slice(index + 1).join('')
+    edits.push(
+      prefix + wordCharacter + character + suffix,
+      prefix + suffix,
+      prefix + wordCharacter + suffix,
+    )
+    const next = characters[index + 1]
+    if (next && next !== character) edits.push(prefix + next + character + characters.slice(index + 2).join(''))
+  }
+  // Keep substring matching for exact text and apply typo tolerance to whole words.
+  return literal + '|(?<!' + wordCharacter + ')(?:' + edits.join('|') + ')(?!' + wordCharacter + ')'
+}
+
 export function orderSearchFilter({ customerName, sellerId, status, shipmentDate, orderId, createdAt, productName, shipmentType, source }, text) {
-  const textMatch = text ? { $regex: escapeRegex(text), $options: 'i' } : undefined
+  const textMatch = text ? { $regex: orderTextPattern(text), $options: 'i' } : undefined
   return {
     ...liveOrder,
     ...(textMatch ? { $or: [{ customerName: textMatch }, { productName: textMatch }] } : {}),

@@ -764,9 +764,13 @@ integration('database integration boundaries (dedicated test databases only)', (
     const literal = await withoutSearch.get('/api/v1/orders').query({ customerName: 'Chris.*' }).expect(200)
     expect(literal.body.data).toEqual([])
     const fallback = await withoutSearch.get('/search/orders').query({ q: 'cOmPaS', sellerId: otherSellerId }).expect(200)
-    const fallbackWithShipment = await withoutSearch.get(`/search/orders?q=CHEN&${filters}`).expect(200)
+    const fallbackWithShipment = await withoutSearch.get(`/search/orders?q=CEHN&${filters}`).expect(200)
     for (const response of [fallback, fallbackWithShipment]) {
       expect(response.body).toMatchObject({ data: [{ id: own.id }], pagination: { totalRecords: 1 } })
+    }
+    for (const q of ['comass', 'commpass', 'compess']) {
+      const typo = await withoutSearch.get('/search/orders').query({ q, sellerId: otherSellerId }).expect(200)
+      expect(typo.body).toMatchObject({ data: [{ id: own.id }], pagination: { totalRecords: 1 } })
     }
     const literalText = await withoutSearch.get('/search/orders').query({ q: 'Chris.*' }).expect(200)
     expect(literalText.body.data).toEqual([])
