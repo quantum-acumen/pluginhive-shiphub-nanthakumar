@@ -31,7 +31,7 @@ export default function SellerDashboard() {
   }
 
   const sellersState = useDashboardSellers(isAdmin)
-  const { activeSellers, assignedSellerId, setAssignedSellerId, refreshSellers, setSellers } = sellersState
+  const { activeSellers, assignedSellerId, setAssignedSellerId, setSellers } = sellersState
   const { liveStatus, selectedId, list, detail, refreshOrders, addCreatedOrder } = useDashboardOrders({
     isAdmin, ordersActive: activeSection === 'orders', getAccessToken, userId: user?.id, showOrders,
   })
@@ -109,10 +109,7 @@ export default function SellerDashboard() {
         {activeSection === 'sellers' && isAdmin ? (
           <ErrorBoundary key={"seller-accounts"} title="Seller accounts could not load.">
             <Suspense fallback={<p className="message" role="status">Loading seller accounts…</p>}>
-              <AdminSellersPanel
-                onRefresh={refreshSellers}
-                onSellerChange={setSellers}
-              />
+              <AdminSellersPanel onSellerChange={setSellers} />
             </Suspense>
           </ErrorBoundary>
         ) : activeSection === 'carriers' ? (

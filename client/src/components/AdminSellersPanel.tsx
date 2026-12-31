@@ -18,7 +18,6 @@ import type { BusinessCategorySelection, Carrier, Seller } from '../api/referenc
 import SellerBusinessCategories from './SellerBusinessCategories'
 
 interface AdminSellersPanelProps {
-  onRefresh: () => void
   onSellerChange: Dispatch<SetStateAction<Seller[]>>
 }
 
@@ -79,9 +78,7 @@ function CarrierPicker({ carriers, value, onChange, label, showLegend = false }:
   )
 }
 
-function AdminSellersPanel({
-  onRefresh, onSellerChange,
-}: AdminSellersPanelProps) {
+function AdminSellersPanel({ onSellerChange }: AdminSellersPanelProps) {
   const directory = useReferencePage(listSellerPage)
   const sellers = directory.result?.data ?? []
   const { loading, error: loadError } = directory
@@ -211,21 +208,6 @@ function AdminSellersPanel({
           <h1 id="sellers-heading">Seller accounts</h1>
         </div>
         <div className="reference-actions">
-          {/* <button
-            className="secondary-button"
-            type="button"
-            disabled={loading}
-            onClick={() => {
-              setError(null)
-              onRefresh()
-              directory.refresh()
-              setCarriers(null)
-              setCarrierError(null)
-              setCarrierRevision((current) => current + 1)
-            }}
-          >
-            Refresh
-          </button> */}
           <button className="create-button" type="button" aria-haspopup="dialog" onClick={() => setCreateOpen(true)}>
             <span aria-hidden="true">+</span> Create seller
           </button>
