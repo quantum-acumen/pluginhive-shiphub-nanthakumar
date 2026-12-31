@@ -26,4 +26,7 @@ groups:
         for: 5m
         annotations:
           summary: 'Mappls address search is near the ShipHub monthly limit'
-          description: 'Compare ShipHub usage with the Mappls project console. Manual address entry remains available.'
+          description: |-
+            docs/RUNBOOK.md#local-prometheus-mappls-budget-nearly-used. First command:
+            curl -fsS --get --data-urlencode 'query=max(shiphub_mappls_monthly_usage_ratio)' http://127.0.0.1:9090/api/v1/query
+            ShipHub has reserved at least 90% of its monthly Mappls request budget for five minutes.
