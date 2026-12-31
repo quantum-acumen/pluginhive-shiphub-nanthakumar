@@ -4,7 +4,7 @@
 set -Eeuo pipefail
 umask 077
 
-usage='Usage: lab.sh snapshot | bootstrap | preflight | foundation | release | enable-bulk | alarms | status | redis-check | probe | event | failure | rotate-admin-password [previous-version] | destroy'
+usage='Usage: lab.sh snapshot | bootstrap | preflight | foundation | release | configure-mappls | enable-bulk | alarms | status | redis-check | probe | event | failure | rotate-admin-password [previous-version] | destroy'
 action=${1:?$usage}
 cd "$(git rev-parse --show-toplevel)"
 deploy_dir=infra/aws/deploy
@@ -17,6 +17,7 @@ services=shiphub-lab-services
 bulk=shiphub-lab-bulk
 observability=shiphub-lab-observability
 prefix=/shiphub-lab/runtime
+mappls_parameter="$prefix/api/mappls-world-api-key"
 export AWS_PAGER=""
 AWS_REGION=${AWS_REGION:-${AWS_DEFAULT_REGION:-}}
 if [[ -z "$AWS_REGION" ]]; then
@@ -89,15 +90,33 @@ put_parameter() (
 )
 
 check_mappls() {
-  case ${SHIPHUB_MAPPLS_ENABLED:-0} in
+  local mode=${SHIPHUB_MAPPLS_ENABLED:-auto} type
+  case $mode in
     0) return 0 ;;
-    1)
-      local name="$prefix/api/mappls-world-api-key"
-      [[ $(aws ssm get-parameter --name "$name" --query Parameter.Type --output text) == SecureString ]] ||
-        { echo "Create a Mappls SecureString at $name." >&2; return 1; }
-      ;;
-    *) echo 'Set SHIPHUB_MAPPLS_ENABLED to 0 or 1.' >&2; return 1 ;;
+    auto|1) ;;
+    *) echo 'Set SHIPHUB_MAPPLS_ENABLED to auto, 0 or 1.' >&2; return 1 ;;
   esac
+  if type=$(aws ssm get-parameter --name "$mappls_parameter" --query Parameter.Type --output text 2>&1); then
+    [[ $type == SecureString ]] || { echo "$mappls_parameter must be a SecureString." >&2; return 1; }
+    export SHIPHUB_MAPPLS_ENABLED=1
+    echo 'Mappls SecureString will be injected into the API task.'
+  elif [[ $mode == auto && $type == *ParameterNotFound* ]]; then
+    export SHIPHUB_MAPPLS_ENABLED=0
+    echo 'Mappls SecureString is missing. Address entry will be manual.'
+  else
+    echo "Could not read Mappls parameter metadata at $mappls_parameter." >&2
+    return 1
+  fi
+}
+
+configure_mappls() {
+  require_owned_stack "$foundation_stack"
+  local key=
+  IFS= read -r key || [[ -n $key ]]
+  [[ $key =~ ^mpk_[a-zA-Z0-9_-]+$ ]] ||
+    { echo 'Provide a publishable Mappls World key on stdin.' >&2; return 1; }
+  printf '%s' "$key" | put_parameter "$mappls_parameter" false >/dev/null
+  echo "Created Mappls SecureString at $mappls_parameter."
 }
 
 check_auth_redis() {
@@ -889,6 +908,7 @@ case "$action" in
   preflight) preflight ;;
   foundation) foundation ;;
   release|enable-bulk) release ;;
+  configure-mappls) configure_mappls ;;
   alarms) alarms ;;
   rotate-admin-password) rotate_admin_password "${@:2}" ;;
   status) status ;;

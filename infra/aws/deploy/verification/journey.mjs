@@ -79,7 +79,7 @@ async function createOrder() {
   const carrier = carriers.data.find(({ code, isActive }) => code === 'parcelpost' && isActive) ??
     await (await request('POST', carrierPath, {
       token,
-      body: { name: 'ParcelPost', code: 'parcelpost', trackingUrlTemplate: 'https://example.test/track/{trackingNumber}' },
+      body: { name: 'ParcelPost', code: 'parcelpost' },
     })).json()
   const email = 'verification-' + randomUUID() + '@example.test'
   const password = randomBytes(24).toString('hex')
@@ -165,6 +165,68 @@ async function verifyDelivery() {
   }
 }
 
+async function verifyMappls() {
+  const adminToken = await admin()
+  async function addressFor(token) {
+    const response = await request('POST', '/api/v1/addresses/suggestions', { token, body: { query: 'Indiranagar Bengaluru' } })
+    if (!response.headers.get('cache-control')?.includes('no-store')) throw new Error('Address lookup must be private and uncached.')
+    const { items } = await response.json()
+    const match = items?.find(({ countryCode, street, city, region, postalCode }) =>
+      countryCode === 'IN' && street && city && region && /^[1-9]\d{5}$/.test(postalCode))
+    if (!match) throw new Error('Mappls did not return a complete Indian address.')
+    const { street, city, region, postalCode, countryCode } = match
+    return { name: 'Mappls Verification', street, city, region, postalCode, countryCode }
+  }
+
+  const adminAddress = await addressFor(adminToken)
+  const email = 'mappls-verification-' + randomUUID() + '@example.test'
+  const password = randomBytes(24).toString('hex')
+  const { id: sellerId } = await (await request('POST', '/api/v1/sellers', {
+    token: adminToken, body: { name: 'Mappls Verification Seller', email, password },
+  })).json()
+  const drafts = []
+  try {
+    const sellerToken = await login(email, password, true)
+    const sellerAddress = await addressFor(sellerToken)
+    const { id: productId } = await (await request('POST', '/api/v1/products', {
+      token: sellerToken, body: { name: 'Mappls Verification Product', category: 'Packaging' },
+    })).json()
+    const manual = { name: 'Manual Verification', street: 'Verification Street', street2: 'Unit 2', city: 'Chennai',
+      region: 'Tamil Nadu', postalCode: '600001', countryCode: 'IN' }
+    const date = new Date().toISOString().slice(0, 10)
+    const query = `mutation ($input: CreateOrderInput!, $sellerId: ID, $key: String) {
+      createOrder(input: $input, sellerId: $sellerId, idempotencyKey: $key) {
+        id senderAddress { city region postalCode } receiverAddress { city region postalCode street2 }
+      }
+    }`
+    for (const [role, token, senderAddress] of [['Admin', adminToken, adminAddress], ['Seller', sellerToken, sellerAddress]]) {
+      const input = { customerName: 'Mappls Verification', origin: senderAddress.city, destination: manual.city,
+        shipmentDate: date, estimatedDelivery: date, packageCount: 1, weightKg: 1, senderAddress, receiverAddress: manual,
+        productId, productQuantity: 1, dimensions: { lengthCm: 30, widthCm: 20, heightCm: 10 } }
+      const response = await request('POST', '/graphql', {
+        token, body: { query, variables: { input, key: randomUUID(), ...(role === 'Admin' ? { sellerId } : {}) } },
+      })
+      const { data, errors } = await response.json()
+      const order = data?.createOrder
+      if (!order?.id) {
+        const code = errors?.[0]?.extensions?.code
+        throw new Error(role + ' order creation failed (' + (/^[A-Z_]+$/.test(code ?? '') ? code : 'GRAPHQL_ERROR') + ').')
+      }
+      drafts.push(order.id)
+      if (!['city', 'region', 'postalCode'].every((key) => order.senderAddress[key] === senderAddress[key] &&
+          order.receiverAddress[key] === manual[key]) || order.receiverAddress.street2 !== manual.street2) {
+        throw new Error(role + ' saved address fields did not match the submitted addresses.')
+      }
+      console.log(role + ' Mappls lookup and order creation with a manual receiver address passed.')
+    }
+  } finally {
+    const cleanup = await Promise.allSettled(drafts.map((id) => request('DELETE', orders + '/' + id, { token: adminToken })))
+    await request('DELETE', '/api/v1/sellers/' + sellerId, { token: adminToken })
+    if (cleanup.some(({ status }) => status === 'rejected')) throw new Error('Could not delete one or more verification orders.')
+    console.log('Verification drafts removed and synthetic seller access disabled.')
+  }
+}
+
 async function until(check, message) {
   const deadline = Date.now() + 60_000
   do {
@@ -178,6 +240,8 @@ if (phase === 'order') {
   console.log(JSON.stringify((await createOrder()).shipment))
 } else if (phase === 'verify') {
   await verifyDelivery()
+} else if (phase === 'mappls') {
+  await verifyMappls()
 } else if (phase === 'check') {
   if (!/^[a-f0-9]{24}$/i.test(orderId ?? '')) throw new Error('Pass the order ID printed by the order phase.')
   const token = await admin()
@@ -193,5 +257,5 @@ if (phase === 'order') {
   }
   throw new Error('The order did not show the PickedUp carrier event before the deadline.')
 } else {
-  throw new Error('Usage: journey.mjs order [correlation-id] | verify <correlation-id> | check <correlation-id> <order-id>')
+  throw new Error('Usage: journey.mjs order [correlation-id] | verify <correlation-id> | mappls [correlation-id] | check <correlation-id> <order-id>')
 }

@@ -1062,13 +1062,15 @@ integration('database integration boundaries (dedicated test databases only)', (
 
   test('reads and writes PostgreSQL carrier and seller references', async () => {
     const suffix = randomUUID()
-    const trackingUrlTemplate = 'https://carrier.example/track/{trackingNumber}'
+    const trackingUrlTemplate = 'https://shiphub.example/api/v1/tracking?trackingNumber={trackingNumber}'
     const code = `carrier_${suffix.slice(0, 12)}`
-    const carrier = await references.createCarrier({
-      name: `Carrier ${suffix}`, code, trackingUrlTemplate,
+    const service = createReferenceService(references, { trackingOrigin: 'https://shiphub.example' })
+    const carrier = await service.createCarrier({
+      name: `Carrier ${suffix}`, code,
       contactEmail: `carrier-${suffix}@example.test`, phone: '555-0100',
     })
     expect(carrier).toMatchObject({ code, carrierCode: code.toUpperCase(), trackingUrlTemplate })
+    expect(await references.getCarrier(carrier.id)).toMatchObject({ trackingUrlTemplate })
     const updatedCode = `${code}_new`
     const newTemplate = 'https://carrier.example/find?id={trackingNumber}'
     expect(await references.updateCarrier(carrier.id, { code: updatedCode, trackingUrlTemplate: newTemplate }))

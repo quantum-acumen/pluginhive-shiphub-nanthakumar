@@ -17,7 +17,10 @@ function carrierResponse(carrier) {
   return { ...carrier, hasRateIntegration: carrier.hasRateIntegration ?? false }
 }
 
-export function createReferenceService(repository, { quoteCache } = {}) {
+export function createReferenceService(repository, { quoteCache, trackingOrigin } = {}) {
+  const trackingPath = '/api/v1/tracking'
+  const trackingEndpoint = trackingOrigin ? new URL(trackingPath, trackingOrigin).href : trackingPath
+  const defaultTrackingTemplate = trackingEndpoint + '?trackingNumber={trackingNumber}'
   async function audit(action, id, actor, fields = {}) {
     logger.info('Admin reference change', { action, entityId: id, actor, ...fields })
   }
@@ -88,7 +91,10 @@ export function createReferenceService(repository, { quoteCache } = {}) {
       return carrierResponse(carrier)
     },
     async createCarrier(input, actor) {
-      const carrier = await repository.createCarrier(validateFields(input, 'carrier'))
+      const data = validateFields(input, 'carrier')
+      const carrier = await repository.createCarrier({
+        ...data, trackingUrlTemplate: data.trackingUrlTemplate ?? defaultTrackingTemplate,
+      })
       await quoteCache?.invalidate({ carrierId: carrier.id })
       await audit('carrier.create', carrier.id, actor)
       return carrierResponse(carrier)

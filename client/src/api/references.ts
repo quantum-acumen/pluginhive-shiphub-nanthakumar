@@ -83,7 +83,6 @@ export interface CarrierInput {
   isActive?: boolean
   name: string
   code: string
-  trackingUrlTemplate: string
   contactEmail?: string | null
   phone?: string | null
 }

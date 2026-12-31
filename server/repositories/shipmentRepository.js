@@ -57,8 +57,8 @@ async function applyShipmentEvent(shipmentFilter, allowedStatuses, event) {
 
 export const shipmentRepository = {
   findByOrder: (orderId) => Shipment.findOne({ orderId }).lean(),
-  findByTrackingNumber: (trackingNumber) =>
-    Shipment.findOne({ trackingNumber }).lean(),
+  findByTrackingNumber: (trackingNumber, sellerId) =>
+    Shipment.findOne({ trackingNumber, ...(sellerId === undefined ? {} : { sellerId }) }).lean(),
   create: (shipment, labelMessage) => Shipment.create(newShipment(shipment, labelMessage)),
   createIfMissingForOrder: async (shipment, labelMessage) => {
     try {

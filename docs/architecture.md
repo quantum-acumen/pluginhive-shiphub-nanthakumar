@@ -136,6 +136,8 @@ The Order API calls `https://api.mappls.world/v1/search/autosuggest` with the se
 
 The published free-plan limits are 50,000 requests per project per month and 60 requests per key per minute. The existing PostgreSQL database atomically reserves each request across API replicas with a 45,000 UTC monthly limit and 25 requests per fixed UTC minute. Configure a lower monthly limit with `MAPPLS_MONTHLY_LIMIT`. An explicit timeout and temporary circuit breaker keep provider failure from repeatedly spending requests. Use a publishable `mpk_` key even on the server. It stops at the provider’s free allowance. Use a dedicated project so its console usage can be compared with ShipHub’s reservations, which conservatively count attempted calls.
 
+The hosted frontend calls the Order API on its own origin. CloudFront forwards authenticated POST requests to the ALB with caching disabled. ECS injects the existing SSM SecureString as `MAPPLS_WORLD_API_KEY` into the API container only. The lab release discovers a configured parameter by default, and `SHIPHUB_MAPPLS_ENABLED=1` makes the binding mandatory. The task uses the existing private-subnet NAT route for DNS and outbound HTTPS to Mappls. [AWS configuration and smoke test](../infra/aws/deploy/runbooks/deployment.md#optional-mappls-address-search)
+
 Only autocomplete calls the provider. Creating or editing an order, bulk uploads, rate comparison, and labels use the entered address and existing domestic and carrier rules. Indian addresses still require a city, state and six-digit PIN. A manually typed combination is not verified against a postal catalogue. The former PIN projection routes, dataset, import and startup seed are retired. Previously deployed catalogue tables are left in place for rollback. Existing address records require no backfill.
 
 ### Tracking, live delivery, and dashboard projection
@@ -198,6 +200,7 @@ The following paths are relative to the Order API origin. REST uses structured `
 | Authentication | `POST /api/v1/auth/login`, `POST /api/v1/auth/password/change`, and `GET /api/v1/auth/me`. Admins provision sellers through `POST /api/v1/sellers`. |
 | User and seller administration | `GET/POST /api/v1/users` and `/api/v1/sellers`. `GET/PATCH/DELETE` on each `/:id`. `GET /api/v1/sellers/business-categories` supplies category choices. |
 | Carrier administration and seller reads | `GET/POST /api/v1/carriers`, `GET/PATCH/DELETE /api/v1/carriers/:id`, and seller-only `GET /api/v1/carriers/permitted`. Deleting a carrier deactivates it. |
+| Shipment tracking by number | `GET /api/v1/tracking?trackingNumber=…` accepts an Admin or Seller session token. Sellers can look up their own shipments. |
 | Admin carrier services and rates | `GET /api/v1/carriers/:id/rate-card`. `GET/POST /api/v1/carriers/:id/services` and `PATCH .../services/:serviceId`. Under `.../rate-card/configurations`, list or create at the base, preview with `POST /preview`, edit with `PATCH /:configurationId`, toggle with `PATCH /:configurationId/status`, and read with `GET /:configurationId/history`. |
 | Indian address search | Authenticated `POST /api/v1/addresses/suggestions`. See [Mappls World address search](#mappls-world-address-search). |
 | Seller product catalog | `GET/POST /api/v1/products` for the seller's own catalog or an authorized Admin's selected seller. |

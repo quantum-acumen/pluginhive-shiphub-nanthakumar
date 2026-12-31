@@ -218,6 +218,27 @@ A five-minute migration at 0.25 vCPU and 0.5 GB adds about $0.00123. Other one-o
 
 ## Optional Mappls address search
 
-Create a free Mappls World project and use a publishable `mpk_` key with search access. Store the key as an SSM SecureString using the AWS console or your existing secure input workflow. For the lab, use `/shiphub-lab/runtime/api/mappls-world-api-key` and set `SHIPHUB_MAPPLS_ENABLED=1` in `.env.deploy` before preflight and release. For another environment using the task renderer, store it at `/shiphub/prod/api/mappls-world-api-key` and set `MAPPLS_WORLD_API_KEY_PARAMETER_ARN` to that parameter ARN in deployment settings. The API execution role reads that parameter on task startup. Rotate the key by writing a new version and replacing the API tasks. The API needs outbound HTTPS to `api.mappls.world` through its existing egress path.
+Create a free Mappls World project and use a publishable `mpk_` key with search access. Use a key without website or app restrictions for server-side calls. Store the key as a standard SSM SecureString at `/shiphub-lab/runtime/api/mappls-world-api-key`. The command below reads the already verified key from the root server `.env` and refuses to overwrite a parameter. It does not echo the key.
 
-The release migration adds the usage counter in the existing PostgreSQL database. The existing metrics endpoint and lab collector publish `shiphub_mappls_requests_total` by outcome, `shiphub_mappls_rejected_total`, request duration and `shiphub_mappls_monthly_usage_ratio`. Compare usage with the Mappls project console. Validate by opening Create order in the deployed UI, selecting a public address suggestion, and confirming that manual entry still works if lookup is unavailable. Without the optional SSM binding the app runs with manual entry.
+```bash
+node --env-file=.env -e 'process.stdout.write(process.env.MAPPLS_WORLD_API_KEY || "")' | bash infra/aws/deploy/lab.sh configure-mappls
+bash infra/aws/deploy/lab.sh release
+```
+
+Lab preflight and release automatically discover the SecureString. Set `SHIPHUB_MAPPLS_ENABLED=1` in `.env.deploy` to fail deployment when it is missing. Set `0` for manual entry only. For GitHub’s production task renderer, store the key at `/shiphub/prod/api/mappls-world-api-key` and add its ARN as `MAPPLS_WORLD_API_KEY_PARAMETER_ARN` in `SHIPHUB_DEPLOY_SETTINGS`. The API execution role has scoped `ssm:GetParameters` access. The AWS-managed `aws/ssm` key needs no additional decrypt policy. If an existing customer-managed key is used, grant the API execution role `kms:Decrypt` for that key and permit it in the key policy. Rotate by writing a new SecureString version and rolling the API tasks. [ECS execution role permissions](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task_execution_IAM_role.html)
+
+With the correct `AWS_PROFILE` and `AWS_REGION` selected, confirm the parameter type, the running API revision, and the secret ARN attached to its container. These commands return metadata only.
+
+```bash
+aws ssm describe-parameters --parameter-filters 'Key=Name,Option=Equals,Values=/shiphub-lab/runtime/api/mappls-world-api-key' --query 'Parameters[].{Type:Type,KeyId:KeyId,Version:Version}'
+aws ecs describe-services --cluster "$ECS_CLUSTER" --services shiphub-lab-api --query 'services[0].{TaskDefinition:taskDefinition,Running:runningCount,Desired:desiredCount}'
+aws ecs describe-task-definition --task-definition "$API_TASK_DEFINITION" --query 'taskDefinition.containerDefinitions[?name==`api`].secrets[?name==`MAPPLS_WORLD_API_KEY`]'
+```
+
+For an authenticated live check through CloudFront and the ALB, export `SHIPHUB_ORIGIN` as the lab HTTPS origin and set `ADMIN_EMAIL` and the lab AWS profile and region. The smoke test creates two synthetic drafts, verifies both Admin and Seller address lookups and the saved fields, deletes the drafts, and disables the synthetic seller.
+
+```bash
+node infra/aws/deploy/verification/journey.mjs mappls
+```
+
+An authenticated `503 ADDRESS_SEARCH_NOT_CONFIGURED` indicates the running API lacks the key binding. For `ADDRESS_SEARCH_KEY_REJECTED`, check the Mappls project’s key type and search access. For `ADDRESS_SEARCH_LIMITED`, compare the ShipHub counters with the project console. For `ADDRESS_SEARCH_UNAVAILABLE`, check the API subnet’s NAT route, VPC DNS, and outbound TCP 443 to `api.mappls.world`. The existing metrics include `shiphub_mappls_requests_total` by outcome, `shiphub_mappls_rejected_total`, request duration and `shiphub_mappls_monthly_usage_ratio`. Users can still enter addresses manually on an outage or quota failure.

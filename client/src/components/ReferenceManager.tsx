@@ -261,7 +261,7 @@ function SellersPanel() {
   )
 }
 
-const emptyCarrier = { name: '', code: '', trackingUrlTemplate: '', contactEmail: '', phone: '' }
+const emptyCarrier = { name: '', code: '', contactEmail: '', phone: '' }
 
 function CarriersPanel() {
   const directory = useReferencePage(listCarrierPage)
@@ -294,7 +294,6 @@ function CarriersPanel() {
     setForm({
       name: carrier.name,
       code: carrier.code,
-      trackingUrlTemplate: carrier.trackingUrlTemplate ?? '',
       contactEmail: carrier.contactEmail ?? '',
       phone: carrier.phone ?? '',
     })
@@ -311,15 +310,13 @@ function CarriersPanel() {
     const input: CarrierInput = {
       name: form.name,
       code: form.code.trim(),
-      trackingUrlTemplate: form.trackingUrlTemplate.trim(),
       contactEmail: form.contactEmail?.trim() || null,
       phone: form.phone?.trim() || null,
     }
 
     try {
-      const { trackingUrlTemplate, ...details } = input
       if (editingId) {
-        await updateCarrier(editingId, trackingUrlTemplate ? input : details)
+        await updateCarrier(editingId, input)
         toast.success('Carrier updated.')
         resetForm()
         directory.refresh()
@@ -404,23 +401,6 @@ function CarriersPanel() {
           setForm((current) => ({ ...current, phone: event.target.value }))
         }
       />
-    </label>
-    <label className="tracking-template-field">
-      Tracking URL template
-      <input
-        type="url"
-        required={!editingId || Boolean(editingCarrier?.trackingUrlTemplate)}
-        maxLength={500}
-        aria-describedby="tracking-template-help"
-        value={form.trackingUrlTemplate}
-        placeholder='https://tracking.abc.courier.example/{trackingNumber}'
-        onChange={(event) =>
-          setForm((current) => ({ ...current, trackingUrlTemplate: event.target.value }))
-        }
-      />
-      <span id="tracking-template-help" className="reference-secondary">
-        Use an HTTPS address with {'{trackingNumber}'} where the tracking number goes.
-      </span>
     </label>
   </div>
 
