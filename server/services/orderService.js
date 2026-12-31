@@ -195,6 +195,7 @@ export async function createOrder(
   repository = orderRepository,
   sellerId,
   metadata,
+  locations,
 ) {
   // Order Step 09 -> Validate and normalize the create fields, then validate the optional key.
   const data = validateOrderInput(input)
@@ -228,6 +229,7 @@ export async function createOrder(
     const existing = await repository.findByIdempotencyKey(idempotencyKey, sellerId)
     if (existing) return replay(existing)
   }
+  await locations?.validateShipment(data, { allowDraft: true })
   const product = await sellerProductSnapshot(data.productId, sellerId)
   const hash = legacyHash(product)
   if (importRowHash && await repository.findLegacyImportedRow(hash, sellerId)) throw duplicateImportRow()
@@ -264,7 +266,7 @@ export async function createOrder(
   }
 }
 
-export async function updateOrder(id, input, repository = orderRepository, sellerId) {
+export async function updateOrder(id, input, repository = orderRepository, sellerId, locations) {
   if (!mongoose.isObjectIdOrHexString(id)) {
     throw new HttpError(400, 'INVALID_ORDER_ID', 'Order ID must be a valid identifier.')
   }
@@ -284,6 +286,7 @@ export async function updateOrder(id, input, repository = orderRepository, selle
   if (current.shipmentType && !changes.shipmentType) {
     throw new HttpError(400, 'SHIPMENT_DETAILS_REQUIRED', 'Keep the sender, receiver, product and package details when editing this order.')
   }
+  await locations?.validateShipment(changes, { allowDraft: true })
   Object.assign(changes, await sellerProductSnapshot(changes.productId, current.sellerId))
   const updated = await repository.updateDetails(id, changes, current.sellerId ?? sellerId, current)
   if (!updated) {

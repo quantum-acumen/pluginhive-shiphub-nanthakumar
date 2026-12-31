@@ -1,10 +1,12 @@
 import IconButton from './common/IconButton'
 import ErrorMessage from './common/ErrorMessage'
+import FormModal from './common/FormModal'
 import { errorMessage } from '../utils/errorHandler'
 import { ReferencePagination } from './ReferencePagination'
 import { useReferencePage } from '../hooks/useReferencePage'
 import { Fragment, memo, useEffect, useState } from 'react'
-import type { Dispatch, FormEvent, SetStateAction } from 'react'
+import type { Dispatch, SetStateAction } from 'react'
+import { toast } from 'react-toastify'
 import {
   createSellerAccount,
   getCarriers,
@@ -116,7 +118,8 @@ function AdminSellersPanel({
     return () => { active = false }
   }, [categoryRevision])
 
-  const [submitting, setSubmitting] = useState(false)
+  const [createOpen, setCreateOpen] = useState(false)
+  const [createError, setCreateError] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [name, setName] = useState('')
   const [email, setEmail] = useState('')
@@ -129,31 +132,34 @@ function AdminSellersPanel({
     address: '',
   })
 
-  const createAccount = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault()
+  function closeCreate() {
+    setCreateOpen(false)
+    setCreateError(null)
+    setName('')
+    setEmail('')
+    setAddress('')
+    setPassword('')
+    setCarrierIds([])
+    setNewCategories(emptyBusinessCategories)
+  }
+
+  const createAccount = async () => {
     const validationError = validateBusinessCategorySelection(newCategories, categoryOptions)
     if (validationError) {
-      setError(validationError)
+      setCreateError(validationError)
       return
     }
-    setSubmitting(true)
-    setError(null)
+    setCreateError(null)
     try {
       const selectedCarrierIds = rateCarriers.filter(({ id }) => carrierIds.includes(id)).map(({ id }) => id)
       const seller = await createSellerAccount({ name, email, address, password,
         carrierIds: selectedCarrierIds, ...newCategories })
       onSellerChange((current) => [seller, ...current])
-      directory.refresh()
-      setName('')
-      setEmail('')
-      setAddress('')
-      setPassword('')
-      setCarrierIds([])
-      setNewCategories(emptyBusinessCategories)
+      directory.refresh(true)
+      closeCreate()
+      toast.success('Seller account created.')
     } catch (cause) {
-      setError(errorMessage(cause, 'Unable to create the seller account.', true))
-    } finally {
-      setSubmitting(false)
+      setCreateError(errorMessage(cause, 'Unable to create the seller account.', true))
     }
   }
 
@@ -205,7 +211,7 @@ function AdminSellersPanel({
           <h1 id="sellers-heading">Seller accounts</h1>
         </div>
         <div className="reference-actions">
-          <button
+          {/* <button
             className="secondary-button"
             type="button"
             disabled={loading}
@@ -219,12 +225,15 @@ function AdminSellersPanel({
             }}
           >
             Refresh
+          </button> */}
+          <button className="create-button" type="button" aria-haspopup="dialog" onClick={() => setCreateOpen(true)}>
+            <span aria-hidden="true">+</span> Create seller
           </button>
         </div>
       </div>
 
-      <form className="create-form" onSubmit={createAccount}>
-        <h2>Create a seller account</h2>
+      {createOpen && <FormModal title="Create seller" submitLabel="Create seller"
+        error={createError} onClose={closeCreate} onSubmit={createAccount}>
         <div className="form-grid">
           <label htmlFor="admin-seller-name">
             Seller name
@@ -233,6 +242,7 @@ function AdminSellersPanel({
               autoComplete="organization"
               maxLength={120}
               required
+              pattern=".*\S.*"
               value={name}
               onChange={(event) => setName(event.target.value)}
             />
@@ -286,17 +296,12 @@ function AdminSellersPanel({
           setCarrierError(null)
           setCarrierRevision((current) => current + 1)
         }} />}
-        <SellerBusinessCategories options={categoryOptions} value={newCategories} onChange={setNewCategories} disabled={submitting} />
+        <SellerBusinessCategories options={categoryOptions} value={newCategories} onChange={setNewCategories} />
         <ErrorMessage message={categoryError} onRetry={() => {
           setCategoryError('')
           setCategoryRevision((current) => current + 1)
         }} />
-        <div className="form-actions">
-          <button className="create-button" type="submit" disabled={submitting}>
-            {submitting ? 'Creating…' : 'Create seller'}
-          </button>
-        </div>
-      </form>
+      </FormModal>}
 
       <ErrorMessage message={error} onClose={() => setError(null)} />
       <ErrorMessage message={loadError} onRetry={() => directory.refresh()} />

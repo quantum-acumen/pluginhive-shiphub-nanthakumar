@@ -126,6 +126,36 @@ Local startup can apply schema and index setup. Hosted tasks use `RUN_STARTUP_MI
 - Label generation reserves the order, validates the selected rate and permissions, and protects repeat requests. A saved label leaves an immutable shipment snapshot, locks order editing, and can be replayed in the authorized flow. A pending labelled shipment can receive a manifest before pickup. Existing cross-border shipments can be read and tracked, while new cross-border fulfilment is rejected.
 - Label revalidation checks the selected carrier. The circuit breaker counts transport failures and leaves request-specific rejections visible to the caller.
 
+### Indian address catalogue
+
+The existing Order API serves the catalogue from PostgreSQL. State, city and post-office records have separate tables. A post-office row ties its PIN and state to a city when the source supports the association. The `location_pin_settlements` table stores direct PIN-to-place mappings from the Local Government Directory (LGD). These rows do not assign a post office to a place. An order stores the selected names and optional locality in its existing address fields. Existing orders need no backfill. Other countries retain their existing postal-format rules.
+
+Sender and receiver share the same component and lookup cache. PIN and place searches debounce by 250 ms and cancel unused requests. An unambiguous lookup fills the state and city, town or village. Manual selections remain editable and take precedence over delayed replies. Select a place when a PIN has multiple matches. Changing the state clears the city. Changing the PIN, state or city clears any previously saved locality. City selection leaves the PIN unchanged.
+
+The API caches master data for five minutes in process and uses the configured Redis connection when available. Redis failures fall back to PostgreSQL. Concurrent requests for the same PIN share a lookup, including repeated addresses in bulk jobs. The browser does not receive the full catalogue. Lookup and shipping validation run locally without a live postal-provider dependency.
+
+**API.** All three routes require a ShipHub session JWT and use the existing error envelope.
+
+| Route | Response |
+| --- | --- |
+| `GET /api/v1/locations/states` | Array of `{ id, name }` records for all states and union territories. |
+| `GET /api/v1/locations/cities?stateId=1&q=chen` | `{ cities: [{ id, name }], hasMore }` for one state. Search is optional and results are capped at 50. |
+| `GET /api/v1/locations/pincode/600001` | `{ pincode, locations: [{ stateId, state, cityId, city, locality }] }`. `cityId` and `city` are nullable for offices without a place mapping. `locality` is null for direct place mappings. |
+
+Lookup returns `400 INVALID_PINCODE` for invalid format, `404 PINCODE_NOT_FOUND` for a PIN absent from the local directory and `503 LOCATION_LOOKUP_UNAVAILABLE` when the catalogue cannot be queried. Order create and edit reject known invalid PINs or mismatches with `400`, including `PINCODE_MISMATCH`. Pending orders can be saved during a temporary lookup failure or when a known city has no verified association for that PIN. Rate comparison, rate selection, carrier-availability checks and new labels require verified Indian locations. Bulk imports use strict validation and report errors per row. Existing city-only orders have no PIN to check and retain their current workflow.
+
+**Source and refresh.** The bundled catalogue covers 36 states and union territories, 19,300 PINs and 157,087 post-office records. The existing India Post and GeoNames matches remain in place. For PIN and state pairs without a city match, the builder reads the Ministry of Panchayati Raj LGD urban and village PIN reports archived on 8 December 2026. An LGD mapping must match both the PIN and state in the postal directory. District names never supply a city. The updated catalogue has at least one mapped city, town or village for 18,686 PINs. The other 614 PINs have postal state coverage and still need a place mapping. [India Post directory](https://data.gov.in/resource/all-india-pincode-directory-till-last-month) · [2024 CSV mirror](https://github.com/dropdevrahul/pincodes-india) · [GeoNames postal data](https://download.geonames.org/export/zip/) · [GeoNames place data and attribution](https://download.geonames.org/export/dump/) · [LGD urban PIN report](https://data.gov.in/resource/local-government-directory-lgd-local-bodies-pin-codes) · [LGD village PIN report](https://data.gov.in/resource/local-government-directory-lgd-villages-pin-codes) · [LGD archives](https://ramseraph.github.io/opendata/lgd/archives/)
+
+The existing migration seeds an empty catalogue and upgrades the previous bundled version. It preserves operator-imported versions with a different checksum. To rebuild, download the India Post CSV, the GeoNames postal and place ZIPs, and the LGD `pincode_urban` and `pincode_villages` CSVs. The builder records input checksums and also accepts an optional reviewed `--verified-cities` CSV with `pincode,state,city,locality` columns. Reviewed entries must refer to an office in the same India Post input. Use Python 3.11 or later for this command.
+
+```bash
+python3 server/scripts/build-india-locations.py india-post.csv postal-IN.zip places-IN.zip /tmp/india-locations.json.gz \
+  --lgd-urban pincode_urban.csv --lgd-villages pincode_villages.csv
+npm run locations:import -- /tmp/india-locations.json.gz
+```
+
+Run the import against the existing order `DATABASE_URL` after the schema migration. Imports are transactional, preserve IDs for unchanged places, leave MongoDB orders untouched, and skip an unchanged catalogue. Let the five-minute server cache expire after a refresh before judging changed results. Check a known PIN, a multi-office PIN, and any reviewed mappings before promoting the refreshed dataset.
+
 ### Tracking, live delivery, and dashboard projection
 
 Carrier callback deduplication uses the carrier, tracking number, and event ID. Existing completed queue records remain eligible for deduplication when their stored carrier and tracking number match. The release migration removes the obsolete global MongoDB event-ID index. Each shipment update still checks for duplicate events atomically.

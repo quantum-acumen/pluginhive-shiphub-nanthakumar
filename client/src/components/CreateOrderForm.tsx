@@ -1,7 +1,7 @@
 import type { Seller } from '../api/references'
 import type { useCreateOrderForm } from '../hooks/useCreateOrderForm'
 import { countriesDiffer, domesticRouteMessage } from '../utils/shipmentDraft'
-import ErrorMessage from './common/ErrorMessage'
+import FormModal from './common/FormModal'
 import { PackageDimensionFields, ProductPicker, ProductQuantityField, ShippingAddressFields } from './ShipmentFields'
 
 interface CreateOrderFormProps {
@@ -14,11 +14,11 @@ interface CreateOrderFormProps {
 }
 
 export default function CreateOrderForm({ isAdmin, activeSellers, assignedSellerId, onSellerChange, sellerId, draft }: CreateOrderFormProps) {
-  const { submitOrder, setCreateError, form, updateForm, formErrors, createError, closeCreate, createLoading } = draft
+  const { submitOrder, form, updateForm, formErrors, createError, closeCreate, dirty } = draft
   return (
-    <form className="order-create-form" onSubmit={submitOrder}
-      onInvalid={() => setCreateError('Check the required order, address and package fields.')}>
-      <h2>Create Order</h2>
+    <FormModal title="Create order" size="wide" submitLabel="Create order" dirty={dirty}
+      error={createError} invalidMessage="Check the required order, address and package fields."
+      onClose={closeCreate} onSubmit={submitOrder}>
       <section className="order-form-card" aria-labelledby="create-order-details">
         <h3 id="create-order-details">Order Details</h3>
         <div className="form-grid order-details-grid" data-admin={isAdmin}>
@@ -110,13 +110,6 @@ export default function CreateOrderForm({ isAdmin, activeSellers, assignedSeller
         </div>
       </section>
 
-      <ErrorMessage message={createError} />
-      <div className="form-actions">
-        <button className="secondary-button" type="button" disabled={createLoading} onClick={closeCreate}>Cancel</button>
-        <button className="create-button" type="submit" disabled={createLoading}>
-          {createLoading ? 'Creating…' : 'Create order'}
-        </button>
-      </div>
-    </form>
+    </FormModal>
   )
 }

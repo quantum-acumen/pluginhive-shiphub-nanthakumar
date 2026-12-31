@@ -8,6 +8,7 @@ import { createApp } from './app.js'
 import { createInternalEventsApp } from './internalEventsApp.js'
 import { connectMongo, disconnectMongo, loadLegacyCarrierRateCards } from './db/mongo.js'
 import { createPostgresPool, initializePostgres } from './db/postgres.js'
+import { importIndiaLocations } from './db/indiaLocationImport.js'
 import { connectWithRetry } from './db/retry.js'
 import { createReferenceRepository } from './repositories/referenceRepository.js'
 import { userRepository } from './repositories/userRepository.js'
@@ -23,7 +24,9 @@ import { createRateService } from './services/rateService.js'
 import { createRateCache } from './services/rateCache.js'
 import { createShipmentService } from './services/shipmentService.js'
 import { startShipmentDocumentOutbox } from './services/shipmentDocumentOutbox.js'
-import * as orderService from './services/orderService.js'
+import * as orderOperations from './services/orderService.js'
+import { createLocationRepository } from './repositories/locationRepository.js'
+import { createLocationService } from './services/locations.js'
 import { loadConfig } from './config.js'
 import { configureLogger, logger } from './logger.js'
 import { createOutboundWebhooks } from './services/outboundWebhooks.js'
@@ -122,7 +125,10 @@ export async function startServer() {
       ),
       connectWithRetry(async () => {
         await pool.query('SELECT 1')
-        if (config.runStartupMigrations) await initializePostgres(pool)
+        if (config.runStartupMigrations) {
+          await initializePostgres(pool)
+          await importIndiaLocations(pool, undefined, { preserveCustom: true })
+        }
       }, 'PostgreSQL', {
         attempts: config.databaseConnectAttempts,
         delayMs: config.databaseRetryDelayMs,
@@ -143,6 +149,14 @@ export async function startServer() {
   }
 
   const quoteCache = createRateCache({ url: config.redisUrl })
+  const authRedis = workerOnly ? undefined : connectAuthRedis(config.redisUrl)
+  const locations = createLocationService(createLocationRepository(pool), { redis: authRedis })
+  const orderService = {
+    ...orderOperations,
+    createOrder: (input, key, repository, sellerId, metadata) =>
+      orderOperations.createOrder(input, key, repository, sellerId, metadata, locations),
+    updateOrder: (id, input, repository, sellerId) => orderOperations.updateOrder(id, input, repository, sellerId, locations),
+  }
   const referenceService = createReferenceService(createReferenceRepository(pool), { quoteCache })
   const baseRates = createCarrierBaseRateService({ referenceService, quoteCache, repository: createCarrierRateCatalogRepository(pool) })
   const carrierClient = createCarrierClient({
@@ -164,7 +178,7 @@ export async function startServer() {
     ? createTrackingQueue({ queueUrl: config.trackingQueueUrl, region: config.awsRegion })
     : undefined
   const rateService = createRateService({
-    orderService, carrierClient, baseRates, quoteCache, listPermittedCarriers: referenceService.listPermittedCarriers,
+    orderService, carrierClient, baseRates, quoteCache, locations, listPermittedCarriers: referenceService.listPermittedCarriers,
   })
   const shipmentService = createShipmentService({
     orderService,
@@ -217,7 +231,6 @@ export async function startServer() {
     internalSecret: config.internalEventSecret,
   })
   const searchIndex = config.openSearchUrl ? createOrderSearchIndex({ url: config.openSearchUrl }) : null
-  const authRedis = connectAuthRedis(config.redisUrl)
   const app = createApp({
     orderService,
     searchIndex,
@@ -225,6 +238,7 @@ export async function startServer() {
     userService,
     authService,
     authRedis,
+    locations,
     trustProxyHops: config.trustProxyHops,
     loginPrivateKey: config.loginPrivateKey,
     baseRates,

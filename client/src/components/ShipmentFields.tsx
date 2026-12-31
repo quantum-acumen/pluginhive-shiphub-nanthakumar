@@ -4,9 +4,10 @@ import { addSellerProduct, getSellerProducts } from '../api/orders'
 import type { SellerProduct } from '../api/orders'
 import { errorMessage } from '../utils/errorHandler'
 import ErrorMessage from './common/ErrorMessage'
+import IndianLocationFields from './IndianLocationFields'
 import { defaultPackageDimensions, countriesDiffer, domesticRouteMessage } from '../utils/shipmentDraft'
 
-const emptyAddress: ShippingAddress = { name: '', street: '', city: '', region: '', postalCode: '', countryCode: '' }
+const emptyAddress: ShippingAddress = { name: '', street: '', city: '', region: '', postalCode: '', countryCode: 'IN' }
 const dimensions = [['lengthCm', 'Length'], ['widthCm', 'Width'], ['heightCm', 'Height']] as const
 
 function AddressFields({ title, value, onChange, role }: {
@@ -24,15 +25,21 @@ function AddressFields({ title, value, onChange, role }: {
     ['postalCode', 'Postal code', 20, regionRequired],
     ['countryCode', role ? 'Country code' : 'Two-letter country code', 2, true],
   ] as const
-  const orderedFields = role ? [fields[0], fields[5], ...fields.slice(1, 5)] : fields
+  const indian = value.countryCode === 'IN'
+  const orderedFields = indian ? [fields[0], fields[5], fields[1]] : role ? [fields[0], fields[5], ...fields.slice(1, 5)] : fields
   const inputs = <div className={role ? 'form-grid order-address-fields' : 'form-grid'}>
     {orderedFields.map(([key, label, maxLength, required]) => <label key={key} data-field={key}>
       <span>{label}{role && required && <span className="order-field-required" aria-hidden="true"> *</span>}</span>
       <input required={required} maxLength={maxLength} value={value[key] ?? ''}
-        pattern={key === 'countryCode' ? '[A-Za-z]{2}' : undefined}
+        pattern={key === 'countryCode' ? '[A-Za-z]{2}' : role && required ? '.*\\S.*' : undefined}
         placeholder={role && key === 'countryCode' ? 'e.g. IN' : undefined}
-        onChange={(event) => onChange({ ...value, [key]: key === 'countryCode' ? event.target.value.toUpperCase() : event.target.value })} />
+        onChange={(event) => {
+          if (key === 'countryCode') {
+            onChange({ ...value, countryCode: event.target.value.toUpperCase(), city: '', region: '', postalCode: '', locality: undefined })
+          } else onChange({ ...value, [key]: event.target.value })
+        }} />
     </label>)}
+    {indian && <IndianLocationFields value={value} onChange={onChange} />}
   </div>
   if (role) return <div className="order-address" data-address={role} role="group" aria-label={title}>
     <h4>{title}</h4>
@@ -136,7 +143,8 @@ export function ProductPicker({ sellerId, value, onChange, compact }: {
       if (adding) void addProduct()
       else setAdding(true)
     }}>{adding ? 'Save product' : 'Add a product'}</button>
-    {adding && <button type="button" className="secondary-button" disabled={saving} onClick={() => setAdding(false)}>Cancel</button>}
+    {adding && <button type="button" className="secondary-button" aria-label={compact ? 'Cancel adding product' : undefined}
+      disabled={saving} onClick={() => setAdding(false)}>Cancel</button>}
   </fieldset>
 }
 

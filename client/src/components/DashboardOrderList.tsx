@@ -9,10 +9,7 @@ interface DashboardOrderListProps {
   list: ReturnType<typeof useDashboardOrders>['list']
   sellers: ReturnType<typeof useDashboardSellers>
   isAdmin: boolean
-  createOpen: boolean
-  createLoading: boolean
-  toggleCreate: () => void
-  setCreateOpen: (open: boolean) => void
+  onCreate: () => void
   onShowSellers: () => void
   onImport: () => void
   createForm: ReactNode
@@ -21,7 +18,7 @@ interface DashboardOrderListProps {
 }
 
 export default function DashboardOrderList({
-  list, sellers, isAdmin, createOpen, createLoading, toggleCreate, setCreateOpen, onShowSellers,
+  list, sellers, isAdmin, onCreate, onShowSellers,
   onImport, createForm, bulkToolbar, selection,
 }: DashboardOrderListProps) {
   const { pagination, filtered, applySearch, searchText, setSearchText, filters, applyFilters, loading, error, retryOrders,
@@ -40,10 +37,9 @@ export default function DashboardOrderList({
               <svg aria-hidden="true" width="14" height="14"><use href="/icons.svg#upload-icon" /></svg>
               Import orders
             </button>
-            <button className="create-button" type="button"
-              disabled={createLoading || (isAdmin && activeSellers.length === 0)} onClick={toggleCreate}>
-              {!createOpen && <span aria-hidden="true">+</span>}
-              {createOpen ? 'Cancel' : 'Create order'}
+            <button className="create-button" type="button" aria-haspopup="dialog"
+              disabled={isAdmin && activeSellers.length === 0} onClick={onCreate}>
+              <span aria-hidden="true">+</span> Create order
             </button>
           </div>
         </div>
@@ -105,7 +101,8 @@ export default function DashboardOrderList({
             <button
               className="secondary-button"
               type="button"
-              onClick={() => setCreateOpen(true)}
+              aria-haspopup="dialog"
+              onClick={onCreate}
             >
               Create your first order
             </button>

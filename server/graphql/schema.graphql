@@ -155,6 +155,7 @@ type ShippingAddress {
   city: String!
   region: String
   postalCode: String
+  locality: String
   countryCode: String!
 }
 
@@ -165,6 +166,7 @@ input ShippingAddressInput {
   city: String!
   region: String
   postalCode: String
+  locality: String
   countryCode: String!
 }
 

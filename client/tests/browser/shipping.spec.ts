@@ -8,10 +8,11 @@ const product = { id: 'product-1', name: 'Shipping box', category: 'Packaging' }
 const password = 'fixture-password'
 const token = 'fixture-session'
 
-async function mockShippingApi(page: Page, role: 'admin' | 'seller') {
+async function mockShippingApi(page: Page, role: 'admin' | 'seller', expectedInput: Partial<ShippingOrder> = {}, failFirstCreate = false) {
   const email = `${role}@example.test`
   let createdOrder: ShippingOrder | null = null
   let createdShipment: ShippingShipment | null = null
+  let failedCreateKey: string | undefined
   const pagination = () => ({ page: 1, pageSize: 10, totalRecords: createdOrder ? 1 : 0, totalPages: createdOrder ? 1 : 0 })
 
   await page.routeWebSocket('**/socket.io/**', (socket) => socket.close())
@@ -29,6 +30,7 @@ async function mockShippingApi(page: Page, role: 'admin' | 'seller') {
     }
 
     expect(request.headers().authorization).toBe(`Bearer ${token}`)
+    if (method === 'GET' && path === '/api/v1/locations/states') return json([{ id: 1, name: 'Tamil Nadu' }])
     if (method === 'GET' && path === '/api/v1/features') return json({ bulkJobs: true, outboundWebhooks: false })
     if (method === 'GET' && path === '/api/v1/search/orders') {
       const params = new URL(request.url()).searchParams
@@ -50,8 +52,13 @@ async function mockShippingApi(page: Page, role: 'admin' | 'seller') {
         expect(variables.idempotencyKey).toMatch(/^[\da-f-]{36}$/i)
         expect(variables.sellerId).toBe(role === 'admin' ? seller.id : undefined)
         expect(variables.input).toMatchObject({
-          customerName: order.customerName, productId: product.id, origin: order.origin, destination: order.destination,
+          customerName: order.customerName, productId: product.id, origin: order.origin, destination: order.destination, ...expectedInput,
         })
+        if (failFirstCreate && !failedCreateKey) {
+          failedCreateKey = variables.idempotencyKey
+          return json({ errors: [{ extensions: {} }] })
+        }
+        if (failedCreateKey) expect(variables.idempotencyKey).toBe(failedCreateKey)
         createdOrder = { ...order, ...variables.input }
         return json({ data: { createOrder: createdOrder } })
       }
@@ -89,6 +96,61 @@ async function fillAddress(group: Locator, name: string, city: string, postalCod
   await group.getByLabel('Postal code').fill(postalCode)
 }
 
+test('defaults both addresses to India and supports PIN lookup and manual city selection in one order', async ({ page }) => {
+  const from = { name: 'Sender', street: 'First Street', countryCode: 'IN', postalCode: '221012', region: 'Uttar Pradesh', city: 'Varanasi' }
+  const to = { name: 'Receiver', street: 'Second Street', countryCode: 'IN', postalCode: '600001', region: 'Tamil Nadu', city: 'Chennai' }
+  await mockShippingApi(page, 'seller', { origin: from.city, destination: to.city, senderAddress: from, receiverAddress: to }, true)
+  await page.route('**/api/v1/locations/**', (route) => {
+    const url = new URL(route.request().url())
+    if (url.pathname.endsWith('/states')) return route.fulfill({ json: [{ id: 1, name: from.region }, { id: 2, name: to.region }] })
+    if (url.pathname.endsWith('/cities')) {
+      const cities = url.searchParams.get('stateId') === '2' ? [{ id: 4, name: to.city }] : [{ id: 3, name: from.city }]
+      return route.fulfill({ json: { cities, hasMore: false } })
+    }
+    if (url.pathname.endsWith(from.postalCode)) return route.fulfill({ json: { pincode: from.postalCode,
+      locations: [
+        { stateId: 1, state: from.region, cityId: 3, city: from.city, locality: null },
+        { stateId: 1, state: from.region, cityId: null, city: null, locality: 'Postal office' },
+      ],
+    } })
+    return route.fulfill({ status: 503, json: { error: { code: 'LOCATION_LOOKUP_UNAVAILABLE' } } })
+  })
+  await page.goto('/')
+  await page.getByLabel('Email').fill('seller@example.test')
+  await page.getByLabel('Password').fill(password)
+  await page.getByRole('button', { name: 'Sign in' }).click()
+  await page.getByRole('button', { name: 'Create order', exact: true }).click()
+  const modal = page.getByRole('dialog', { name: 'Create order' })
+  await modal.getByRole('combobox', { name: 'Product', exact: true }).selectOption(product.id)
+  await modal.getByLabel('Customer name').fill(order.customerName)
+  const sender = modal.getByRole('group', { name: 'Ship From (Sender)' })
+  const receiver = modal.getByRole('group', { name: 'Ship To (Receiver)' })
+  for (const [group, address] of [[sender, from], [receiver, to]] as const) {
+    await expect(group.getByLabel('Country code')).toHaveValue('IN')
+    await expect(group.getByLabel('City, town or village')).toBeDisabled()
+    await group.getByRole('textbox', { name: 'Name', exact: true }).fill(address.name)
+    await group.getByLabel('Street address').fill(address.street)
+    await group.getByLabel('PIN code').fill(address.postalCode)
+  }
+  await expect(sender.getByLabel('State or union territory')).toHaveValue(from.region)
+  await expect(sender.getByLabel('City, town or village')).toHaveValue(from.city)
+  await expect(sender.getByLabel(/post office/i)).toHaveCount(0)
+  await expect(receiver.getByLabel(/post office/i)).toHaveCount(0)
+  await expect(receiver.getByRole('status')).toContainText('Automatic location detection is unavailable')
+  await receiver.getByLabel('State or union territory').fill(to.region)
+  await expect(receiver.locator('datalist[id$="-cities"] option')).toHaveAttribute('value', to.city)
+  await receiver.getByLabel('City, town or village').fill(to.city)
+  await expect(receiver.getByLabel('PIN code')).toHaveValue(to.postalCode)
+  const submit = modal.getByRole('button', { name: 'Create order', exact: true })
+  await submit.click()
+  await expect(modal.getByRole('alert')).toBeVisible()
+  await expect(sender.getByLabel('City, town or village')).toHaveValue(from.city)
+  await expect(receiver.getByLabel('City, town or village')).toHaveValue(to.city)
+  await submit.click()
+  await expect(modal).toHaveCount(0)
+  await expect(page.getByRole('link', { name: order.orderNumber })).toBeVisible()
+})
+
 for (const role of ['seller', 'admin'] as const) {
   test(`${role} can sign in, create an order, and generate a printable label`, async ({ page }) => {
     if (role === 'seller') {
@@ -105,7 +167,22 @@ for (const role of ['seller', 'admin'] as const) {
     await page.getByLabel('Password').fill(password)
     await page.getByRole('button', { name: 'Sign in' }).click()
 
-    await page.getByRole('button', { name: 'Create order', exact: true }).click()
+    const launchCreate = page.getByRole('button', { name: 'Create order', exact: true })
+    await launchCreate.click()
+    const modal = page.getByRole('dialog', { name: 'Create order' })
+    const submit = modal.getByRole('button', { name: 'Create order', exact: true })
+    await expect(modal.getByRole('button', { name: 'Close', exact: true })).toBeFocused()
+    await expect(page.locator('html')).toHaveCSS('overflow', 'hidden')
+    if (role === 'seller') {
+      const before = await submit.boundingBox()
+      const scroll = await modal.evaluate((dialog) => {
+        const body = dialog.querySelector('.creation-dialog-body')!
+        body.scrollTop = body.scrollHeight
+        return body.scrollTop
+      })
+      expect(scroll).toBeGreaterThan(0)
+      expect((await submit.boundingBox())?.y).toBe(before?.y)
+    }
     await expect(page.getByRole('button', { name: 'Check service availability' })).toHaveCount(0)
     if (role === 'admin') await expect(page.getByRole('combobox', { name: 'Seller', exact: true })).toHaveValue(seller.id)
     await page.getByRole('combobox', { name: 'Product', exact: true }).selectOption(product.id)
@@ -114,7 +191,9 @@ for (const role of ['seller', 'admin'] as const) {
     await page.getByLabel('Estimated delivery').fill(order.estimatedDelivery)
     await fillAddress(page.getByRole('group', { name: 'Ship From (Sender)' }), 'Fixture Warehouse', order.origin, '78701')
     await fillAddress(page.getByRole('group', { name: 'Ship To (Receiver)' }), order.customerName, order.destination, '75201')
-    await page.getByRole('button', { name: 'Create order', exact: true }).click()
+    await submit.click()
+    await expect(modal).toHaveCount(0)
+    await expect(launchCreate).toBeFocused()
 
     const orderLink = page.getByRole('link', { name: order.orderNumber })
     await expect(orderLink).toBeVisible()
@@ -161,6 +240,144 @@ for (const role of ['seller', 'admin'] as const) {
     await expect(page.getByText('Order is locked', { exact: true })).toBeVisible()
   })
 }
+
+test('seller creation preserves a rejected draft and refreshes the list on retry', async ({ page }) => {
+  await mockShippingApi(page, 'admin')
+  const carrier = { id: 'fixture-carrier', name: 'Fixture Carrier', isActive: true, hasRateIntegration: true }
+  const createdSeller = { ...seller, id: 'new-seller', name: 'New Seller', email: 'new@example.test',
+    carrierIds: [carrier.id], businessCategories: ['Other'], otherBusinessCategory: 'Print supplies' }
+  const pagination = { page: 1, pageSize: 10, totalPages: 1, totalRecords: 1 }
+  let attempts = 0
+  let release!: () => void
+  const firstResponse = new Promise<void>((resolve) => { release = resolve })
+
+  await page.route('**/api/v1/carriers', (route) => route.fulfill({ json: { data: [carrier] } }))
+  await page.route('**/api/v1/sellers/business-categories', (route) => route.fulfill({ json: { data: ['Other'] } }))
+  await page.route(/\/api\/v1\/sellers(?:\?page=\d+)?$/, async (route) => {
+    if (route.request().method() === 'GET') {
+      return route.fulfill({ json: { data: attempts === 2 ? [createdSeller] : [], pagination } })
+    }
+    expect(route.request().postDataJSON()).toMatchObject({
+      name: createdSeller.name, email: createdSeller.email, password,
+      carrierIds: [carrier.id], businessCategories: ['Other'], otherBusinessCategory: 'Print supplies',
+    })
+    if (++attempts === 1) {
+      await firstResponse
+      return route.fulfill({ status: 409, json: { error: { code: 'CONFLICT' } } })
+    }
+    return route.fulfill({ status: 201, json: createdSeller })
+  })
+
+  await page.goto('/')
+  await page.getByLabel('Email').fill('admin@example.test')
+  await page.getByLabel('Password').fill(password)
+  await page.getByRole('button', { name: 'Sign in' }).click()
+  await page.getByRole('button', { name: 'Sellers', exact: true }).click()
+  const opener = page.getByRole('button', { name: 'Create seller' })
+  await opener.click()
+
+  const modal = page.getByRole('dialog', { name: 'Create seller' })
+  const submit = modal.getByRole('button', { name: 'Create seller' })
+  await submit.click()
+  await expect(modal.getByRole('alert')).toBeVisible()
+  expect(attempts).toBe(0)
+  await modal.getByLabel('Seller name').fill(createdSeller.name)
+  await modal.getByLabel('Email').fill(createdSeller.email)
+  await modal.getByLabel('Temporary password').fill(password)
+  await modal.getByLabel(carrier.name).check()
+  await modal.getByLabel('Other', { exact: true }).check()
+  await modal.getByLabel('Custom business category').fill('Print supplies')
+
+  page.once('dialog', async (confirmation) => {
+    expect(confirmation.message()).toBe('Discard your unsaved changes?')
+    await confirmation.dismiss()
+  })
+  await page.keyboard.press('Escape')
+  await expect(modal.getByLabel('Seller name')).toHaveValue(createdSeller.name)
+  await submit.click()
+  await expect(modal.getByRole('button', { name: 'Creating…' })).toBeDisabled()
+  await expect(modal.getByRole('button', { name: 'Cancel', exact: true })).toBeDisabled()
+  await page.keyboard.press('Escape')
+  await expect(modal).toBeVisible()
+  release()
+  await expect(modal.getByRole('alert')).toBeVisible()
+  await expect(modal.getByLabel('Custom business category')).toHaveValue('Print supplies')
+  await expect(modal.getByLabel(carrier.name)).toBeChecked()
+  expect(attempts).toBe(1)
+  await submit.click()
+  await expect(modal).toHaveCount(0)
+  await expect(page.getByRole('row', { name: /New Seller/ })).toBeVisible()
+  await expect(page.getByText('Seller account created.', { exact: true })).toBeVisible()
+  await expect(opener).toBeFocused()
+  await opener.click()
+  await expect(modal.getByLabel('Temporary password')).toHaveValue('')
+  await modal.getByRole('button', { name: 'Close', exact: true }).click()
+  await expect(modal).toHaveCount(0)
+})
+
+test('carrier creation closes and leaves service and rate configuration available', async ({ page }) => {
+  await mockShippingApi(page, 'admin')
+  const carrier = { id: 'new-carrier', name: 'Fixture Courier', code: 'fixture', carrierCode: 'fixture',
+    trackingUrlTemplate: 'https://carrier.example.test/{trackingNumber}', isActive: true, hasRateIntegration: false }
+  const service = { id: 'new-service', name: 'Express', code: 'express', isActive: true }
+  let created = false
+  let serviceAdded = false
+  await page.route(/\/api\/v1\/carriers(?:\?page=\d+)?$/, async (route) => {
+    if (route.request().method() === 'GET') {
+      return route.fulfill({ json: { data: created ? [carrier] : [],
+        pagination: { page: 1, pageSize: 10, totalPages: 1, totalRecords: Number(created) } } })
+    }
+    expect(route.request().postDataJSON()).toMatchObject({
+      name: carrier.name, code: carrier.code, trackingUrlTemplate: carrier.trackingUrlTemplate,
+    })
+    created = true
+    return route.fulfill({ status: 201, json: carrier })
+  })
+  const carrierPath = `/api/v1/carriers/${carrier.id}`
+  await page.route(`**${carrierPath}/services`, (route) => {
+    if (route.request().method() === 'GET') return route.fulfill({ json: { data: serviceAdded ? [service] : [] } })
+    expect(route.request().postDataJSON()).toMatchObject({ name: service.name, code: service.code })
+    serviceAdded = true
+    return route.fulfill({ status: 201, json: service })
+  })
+  await page.route(`**${carrierPath}/rate-card`, (route) => route.fulfill({ json: { data: { currency: 'INR' } } }))
+  await page.route(`**${carrierPath}/rate-card/configurations`, (route) => route.fulfill({ json: { data: [], currencies: ['INR'] } }))
+
+  await page.goto('/')
+  await page.getByLabel('Email').fill('admin@example.test')
+  await page.getByLabel('Password').fill(password)
+  await page.getByRole('button', { name: 'Sign in' }).click()
+  await page.getByRole('button', { name: 'Carriers', exact: true }).click()
+  const opener = page.getByRole('button', { name: 'Add carrier', exact: true })
+  await opener.click()
+  const modal = page.getByRole('dialog', { name: 'Add carrier' })
+  await modal.getByLabel('Carrier name').fill('Discard me')
+  page.once('dialog', (confirmation) => confirmation.accept())
+  await modal.getByRole('button', { name: 'Cancel', exact: true }).click()
+  await expect(modal).toHaveCount(0)
+  await expect(opener).toBeFocused()
+  await opener.click()
+  await expect(modal.getByLabel('Carrier name')).toHaveValue('')
+  await modal.getByLabel('Carrier name').fill(carrier.name)
+  await modal.getByLabel('Carrier code').fill(carrier.code)
+  await modal.getByLabel('Tracking URL template').fill(carrier.trackingUrlTemplate)
+  await modal.getByRole('button', { name: 'Create carrier' }).click()
+  await expect(modal).toHaveCount(0)
+  await expect(page.getByRole('row', { name: /Fixture Courier/ })).toBeVisible()
+  await expect(page.getByText('Carrier added.', { exact: true })).toBeVisible()
+  const services = page.getByRole('region', { name: 'Carrier services' })
+  await services.getByLabel('Service name').fill(service.name)
+  await services.getByLabel('Service code').fill(service.code)
+  await services.getByRole('button', { name: 'Add service' }).click()
+  await expect(services.getByText(/Express \(express\)/)).toBeVisible()
+  await page.getByRole('button', { name: `Edit rate configuration for ${carrier.name}` }).click()
+  const rateDialog = page.getByRole('dialog', { name: 'Rate configuration' })
+  await expect(rateDialog.getByText(service.name, { exact: true })).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(rateDialog).toHaveCount(0)
+  await services.getByRole('button', { name: 'Done' }).click()
+  await expect(services).toHaveCount(0)
+})
 
 test('seller carrier cards load only their page data', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 })

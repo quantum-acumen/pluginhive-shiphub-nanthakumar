@@ -283,7 +283,9 @@ export function createBulkJobs({ bucket, region, orderService, shipmentService, 
             row.code = error instanceof HttpError ? error.code : 'ROW_PROCESSING_FAILED'
             row.message = error instanceof HttpError && error.status < 500
               ? (Array.isArray(error.details) ? error.details.join(' ') : error.message).slice(0, 400)
-              : 'Processing failed temporarily. Retry this row from the job.'
+              : error?.code === 'LOCATION_LOOKUP_UNAVAILABLE'
+                ? 'Postal verification is unavailable for this address. Check the location or retry this row.'
+                : 'Processing failed temporarily. Retry this row from the job.'
           }
           if (row.state === 'valid' || row.state === 'succeeded') {
             delete row.code

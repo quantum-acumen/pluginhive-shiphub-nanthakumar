@@ -559,12 +559,6 @@ td {
   min-width: 0;
 }
 
-.order-create-form {
-  display: grid;
-  gap: 16px;
-  margin-bottom: 24px;
-}
-
 @media (max-width: 640px) {
   .topbar {
     height: auto;

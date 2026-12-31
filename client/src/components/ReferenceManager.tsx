@@ -1,5 +1,6 @@
 import IconButton from './common/IconButton'
 import ErrorMessage from './common/ErrorMessage'
+import FormModal from './common/FormModal'
 import { errorMessage } from '../utils/errorHandler'
 import { ReferencePagination } from './ReferencePagination'
 import { useReferencePage } from '../hooks/useReferencePage'
@@ -260,6 +261,8 @@ function SellersPanel() {
   )
 }
 
+const emptyCarrier = { name: '', code: '', trackingUrlTemplate: '', contactEmail: '', phone: '' }
+
 function CarriersPanel() {
   const directory = useReferencePage(listCarrierPage)
   const carriers = directory.result?.data ?? []
@@ -267,15 +270,24 @@ function CarriersPanel() {
   const [rateCarrier, setRateCarrier] = useState<Carrier | null>(null)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [createOpen, setCreateOpen] = useState(false)
+  const [createError, setCreateError] = useState<string | null>(null)
   const [editingId, setEditingId] = useState<string | null>(null)
-  const [form, setForm] = useState<CarrierInput>({
-    name: '', code: '', trackingUrlTemplate: '', contactEmail: '', phone: '',
-  })
+  const [serviceCarrier, setServiceCarrier] = useState<Carrier | null>(null)
+  const [form, setForm] = useState<CarrierInput>(emptyCarrier)
   const editingCarrier = carriers.find((carrier) => carrier.id === editingId)
 
   const resetForm = () => {
-    setForm({ name: '', code: '', trackingUrlTemplate: '', contactEmail: '', phone: '' })
+    setForm(emptyCarrier)
     setEditingId(null)
+    setServiceCarrier(null)
+    setError(null)
+  }
+
+  function closeCreate() {
+    setCreateOpen(false)
+    setForm(emptyCarrier)
+    setCreateError(null)
   }
 
   const editCarrier = (carrier: Carrier) => {
@@ -287,13 +299,15 @@ function CarriersPanel() {
       phone: carrier.phone ?? '',
     })
     setEditingId(carrier.id)
+    setServiceCarrier(carrier)
     setError(null)
   }
 
-  const submitCarrier = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault()
-    setSaving(true)
-    setError(null)
+  const submitCarrier = async () => {
+    if (saving) return
+    if (editingId) setSaving(true)
+    const reportError = editingId ? setError : setCreateError
+    reportError(null)
     const input: CarrierInput = {
       name: form.name,
       code: form.code.trim(),
@@ -308,13 +322,16 @@ function CarriersPanel() {
         await updateCarrier(editingId, trackingUrlTemplate ? input : details)
         toast.success('Carrier updated.')
         resetForm()
+        directory.refresh()
       } else {
-        editCarrier(await createCarrier(input))
+        const carrier = await createCarrier(input)
+        closeCreate()
+        setServiceCarrier(carrier)
         toast.success('Carrier added.')
+        directory.refresh(true)
       }
-      directory.refresh()
     } catch (cause: unknown) {
-      setError(errorMessage(cause, 'Unable to save this carrier.', true))
+      reportError(errorMessage(cause, 'Unable to save this carrier.', true))
     } finally {
       setSaving(false)
     }
@@ -334,103 +351,109 @@ function CarriersPanel() {
     }
   }
 
-  return (
-    <div className="reference-layout">
-      {rateCarrier && <RateConfigurationDialog carrier={rateCarrier} onClose={() => setRateCarrier(null)} />}
-      <form className="create-form" onSubmit={submitCarrier}>
-        <h2>{editingId ? 'Edit carrier' : 'Add a carrier'}</h2>
-        <div className="form-grid">
-          <label>
-            Carrier name
-            <input
-              required
-              maxLength={120}
-              value={form.name}
-              placeholder="e.g. ABC Courier"
-              onChange={(event) =>
-                setForm((current) => ({ ...current, name: event.target.value }))
-              }
-            />
-          </label>
-          <label>
-            Carrier code
-            <input
-              required
-              maxLength={30}
-              pattern="[A-Za-z0-9](?:[A-Za-z0-9_]|\x2d){0,29}"
-              readOnly={editingCarrier?.hasRateIntegration}
-              value={form.code}
-              placeholder="e.g. ABC"
-              onChange={(event) =>
-                setForm((current) => ({ ...current, code: event.target.value }))
-              }
-            />
-          </label>
-          <label>
-            Contact email
-            <input
-              type="email"
-              maxLength={254}
-              value={form.contactEmail ?? ''}
-              placeholder="contact@carrier.example.com"
-              onChange={(event) =>
-                setForm((current) => ({
-                  ...current,
-                  contactEmail: event.target.value,
-                }))
-              }
-            />
-          </label>
-          <label>
-            Phone
-            <input
-              maxLength={40}
-              value={form.phone ?? ''}
-              placeholder="+1 555-555-5555"
-              onChange={(event) =>
-                setForm((current) => ({ ...current, phone: event.target.value }))
-              }
-            />
-          </label>
-          <label className="tracking-template-field">
-            Tracking URL template
-            <input
-              type="url"
-              required={!editingId || Boolean(editingCarrier?.trackingUrlTemplate)}
-              maxLength={500}
-              aria-describedby="tracking-template-help"
-              value={form.trackingUrlTemplate}
-              placeholder='https://tracking.abc.courier.example/{trackingNumber}'
-              onChange={(event) =>
-                setForm((current) => ({ ...current, trackingUrlTemplate: event.target.value }))
-              }
-            />
-            <span id="tracking-template-help" className="reference-secondary">
-              Use an HTTPS address with {'{trackingNumber}'} where the tracking number goes.
-            </span>
-          </label>
-        </div>
-        {error && <ErrorMessage message={error} />}
-        <div className="form-actions">
-          {editingId && (
-            <button
-              className="secondary-button"
-              type="button"
-              onClick={resetForm}
-              disabled={saving}
-            >
-              Cancel
-            </button>
-          )}
-          <button className="create-button" type="submit" disabled={saving}>
-            {saving ? 'Saving…' : editingId ? 'Save changes' : 'Add carrier'}
-          </button>
-        </div>
-      </form>
-      {editingId && <CarrierServicesPanel key={editingId} carrierId={editingId} onChange={() => directory.refresh()} />}
+  const fields = <div className="form-grid">
+    <label>
+      Carrier name
+      <input
+        required
+        maxLength={120}
+        pattern=".*\S.*"
+        value={form.name}
+        placeholder="e.g. ABC Courier"
+        onChange={(event) =>
+          setForm((current) => ({ ...current, name: event.target.value }))
+        }
+      />
+    </label>
+    <label>
+      Carrier code
+      <input
+        required
+        maxLength={30}
+        pattern="[A-Za-z0-9](?:[A-Za-z0-9_]|\x2d){0,29}"
+        readOnly={editingCarrier?.hasRateIntegration}
+        value={form.code}
+        placeholder="e.g. ABC"
+        onChange={(event) =>
+          setForm((current) => ({ ...current, code: event.target.value }))
+        }
+      />
+    </label>
+    <label>
+      Contact email
+      <input
+        type="email"
+        maxLength={254}
+        value={form.contactEmail ?? ''}
+        placeholder="contact@carrier.example.com"
+        onChange={(event) =>
+          setForm((current) => ({
+            ...current,
+            contactEmail: event.target.value,
+          }))
+        }
+      />
+    </label>
+    <label>
+      Phone
+      <input
+        maxLength={40}
+        value={form.phone ?? ''}
+        placeholder="+1 555-555-5555"
+        onChange={(event) =>
+          setForm((current) => ({ ...current, phone: event.target.value }))
+        }
+      />
+    </label>
+    <label className="tracking-template-field">
+      Tracking URL template
+      <input
+        type="url"
+        required={!editingId || Boolean(editingCarrier?.trackingUrlTemplate)}
+        maxLength={500}
+        aria-describedby="tracking-template-help"
+        value={form.trackingUrlTemplate}
+        placeholder='https://tracking.abc.courier.example/{trackingNumber}'
+        onChange={(event) =>
+          setForm((current) => ({ ...current, trackingUrlTemplate: event.target.value }))
+        }
+      />
+      <span id="tracking-template-help" className="reference-secondary">
+        Use an HTTPS address with {'{trackingNumber}'} where the tracking number goes.
+      </span>
+    </label>
+  </div>
 
+  return (
+    <section className="reference-layout" aria-labelledby="carriers-heading">
+      <div className="page-heading carrier-directory-heading">
+        <h1 id="carriers-heading">Carriers</h1>
+        <button className="create-button" type="button" aria-haspopup="dialog" disabled={Boolean(editingId) || saving}
+          onClick={() => setCreateOpen(true)}>
+          <span aria-hidden="true">+</span> Add carrier
+        </button>
+      </div>
+      {rateCarrier && <RateConfigurationDialog carrier={rateCarrier} onClose={() => setRateCarrier(null)} />}
+      {createOpen && <FormModal title="Add carrier" submitLabel="Create carrier"
+        error={createError} onClose={closeCreate} onSubmit={submitCarrier}>
+        {fields}
+      </FormModal>}
+      {editingId && <form className="create-form" onSubmit={(event) => {
+        event.preventDefault()
+        void submitCarrier()
+      }}>
+        <h2>Edit carrier</h2>
+        {fields}
+        <div className="form-actions">
+          <button className="secondary-button" type="button" onClick={resetForm} disabled={saving}>Cancel</button>
+          <button className="create-button" type="submit" disabled={saving}>{saving ? 'Saving…' : 'Save changes'}</button>
+        </div>
+      </form>}
+      {serviceCarrier && <CarrierServicesPanel key={serviceCarrier.id} carrierId={serviceCarrier.id}
+        carrierName={serviceCarrier.name} onChange={() => directory.refresh()}
+        onClose={editingId ? undefined : () => setServiceCarrier(null)} />}
       <div>
-        <h2 className="reference-list-heading">Carriers</h2>
+        <ErrorMessage message={error} />
         <ErrorMessage message={directory.error} onRetry={() => directory.refresh()} />
         {loading && <p className="message" role="status">Loading carriers…</p>}
         {!loading && !directory.error && carriers.length === 0 && (
@@ -494,7 +517,7 @@ function CarriersPanel() {
         )}
         <ReferencePagination pagination={directory.result?.pagination} onChange={directory.changePage} label="Carrier pages" />
       </div>
-    </div>
+    </section>
   )
 }
 

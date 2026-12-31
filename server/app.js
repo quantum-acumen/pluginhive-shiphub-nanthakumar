@@ -10,6 +10,7 @@ import { createOrdersRouter } from './routes/orders.js'
 import { createOrderController } from './controllers/orderController.js'
 import { createSellersRouter } from './routes/sellers.js'
 import { createProductsRouter } from './routes/products.js'
+import { createLocationsRouter } from './routes/locations.js'
 import { createCarriersRouter } from './routes/carriers.js'
 import { createGraphqlHandler } from './graphql/index.js'
 import { createRateLimiter } from './middleware/rateLimit.js'
@@ -47,6 +48,7 @@ export function createApp({
   trackingClient,
   searchIndex,
   authRedis,
+  locations,
   trustProxyHops = 0,
   loginPrivateKey,
   clientOrigin = 'http://localhost:5173',
@@ -160,6 +162,7 @@ export function createApp({
   )
 
   const authenticate = createSellerAuth(authService)
+  if (locations) app.use('/api/v1/locations', createLocationsRouter(authenticate, locations))
   app.get(['/search/orders', '/api/v1/search/orders'], authenticate,
     createOrderController(orderService, referenceService, userService, searchIndex).searchOrders)
   app.get(['/dashboard/orders', '/api/v1/dashboard/orders'], authenticate, async (request, response) => {

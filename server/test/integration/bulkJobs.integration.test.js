@@ -7,6 +7,7 @@ import { connectMongo, disconnectMongo } from '../../db/mongo.js'
 import { BulkJob } from '../../models/BulkJob.js'
 import { Order } from '../../models/Order.js'
 import { Shipment } from '../../models/Shipment.js'
+import { Product } from '../../models/Product.js'
 import { setTimeout as delay } from 'node:timers/promises'
 import { WebhookSubscription, WebhookDelivery } from '../../models/OutboundWebhook.js'
 import { createOutboundWebhooks } from '../../services/outboundWebhooks.js'
@@ -14,6 +15,7 @@ import { IntegrationKey } from '../../models/IntegrationKey.js'
 import { createBulkJobs } from '../../services/bulkJobs.js'
 import { createShipmentService } from '../../services/shipmentService.js'
 import { createRateService } from '../../services/rateService.js'
+import { createLocationService } from '../../services/locations.js'
 import { createMockLabel } from '../../../carrier-mock/rates.js'
 import { carrierCodes, fixtureCatalog } from '../fixtures/carrierCatalog.js'
 import { createIntegrationKeys } from '../../services/integrationKeys.js'
@@ -44,7 +46,7 @@ integration('bulk jobs and integration keys with MongoDB', () => {
       const sellers = { $in: [seller.sellerId, secondSeller.sellerId] }
       await Promise.all([Order.deleteMany({ $or: [{ sellerId: sellers }, { idempotencySellerId: sellers }] }),
         BulkJob.deleteMany({ sellerId: sellers }), Shipment.deleteMany({ sellerId: seller.sellerId }),
-        IntegrationKey.deleteMany({ sellerId: seller.sellerId }), WebhookSubscription.deleteMany({ sellerId: seller.sellerId }),
+        IntegrationKey.deleteMany({ sellerId: seller.sellerId }), Product.deleteMany({ sellerId: sellers }), WebhookSubscription.deleteMany({ sellerId: seller.sellerId }),
         WebhookDelivery.deleteMany({ sellerId: seller.sellerId })])
     }
     await disconnectMongo()
@@ -76,6 +78,23 @@ integration('bulk jobs and integration keys with MongoDB', () => {
     await Promise.all([1, 2, 3].map(() => jobs.process('import', { jobId: job.jobId, generation: 2 }, async () => {})))
     expect(await jobs.get('import', job.jobId, seller)).toMatchObject({ status: 'Completed with errors', successful: 1, processed: 2 })
     expect(await Order.countDocuments({ idempotencyKey: `bulk.${job.jobId}.0` })).toBe(1)
+  })
+
+  test('reports invalid PIN codes and city mismatches per bulk row before contacting carriers', async () => {
+    const product = await Product.create({ sellerId: seller.sellerId, name: 'Postal test', category: 'Packaging' })
+    const address = { name: 'Recipient', street: 'Main Street', city: 'Chennai', region: 'Tamil Nadu', countryCode: 'IN', postalCode: '600001' }
+    const draft = { ...order, senderAddress: address, receiverAddress: address, productId: String(product._id), productQuantity: 1,
+      dimensions: { lengthCm: 20, widthCm: 15, heightCm: 10 } }
+    const locations = createLocationService({ postalLocations: async () => [{ stateId: 1, state: 'Tamil Nadu', city: 'Chennai', locality: 'Chennai GPO' }] })
+    const rateService = createRateService({ locations, listPermittedCarriers: async () => { throw new Error('Carrier should not be called') } })
+    const jobs = tools({ rateService })
+    const rows = [{ ...draft, receiverAddress: { ...address, postalCode: '60001' } },
+      { ...draft, receiverAddress: { ...address, city: 'Madurai' } }]
+    const job = await jobs.create('import', seller, { format: 'json', content: JSON.stringify(rows) }, randomUUID())
+    await jobs.process('import', { jobId: job.jobId, generation: 1 }, async () => {})
+    await expect(jobs.get('import', job.jobId, seller)).resolves.toMatchObject({ rows: [
+      { state: 'invalid', code: 'INVALID_PINCODE' }, { state: 'invalid', code: 'PINCODE_MISMATCH' },
+    ] })
   })
 
   test('accepts one concurrent CSV upload per seller and replays the winning request key', async () => {

@@ -17,6 +17,7 @@
     "test:tracking-integration": "npm test -- --runTestsByPath server/test/integration/trackingService.integration.test.js",
     "test:carrier": "node --test carrier-mock/test/*.test.js",
     "migrate:order-idempotency": "node server/scripts/finalize-order-idempotency.js",
+    "locations:import": "node --env-file-if-exists=.env server/scripts/import-india-locations.js",
     "validate:migrations": "node server/scripts/validate-postgres-schema.js",
     "lint": "eslint server tracking-service observability"
   },

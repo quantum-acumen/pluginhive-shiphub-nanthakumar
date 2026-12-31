@@ -13,3 +13,9 @@
   margin-top: 10px;
   margin-right: 8px;
 }
+
+.location-message {
+  grid-column: 1 / -1;
+  color: #46556c;
+  margin: 0;
+}

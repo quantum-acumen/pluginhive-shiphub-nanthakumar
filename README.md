@@ -102,6 +102,8 @@ Restore `PROJECTION_DELAY_MS=0` after the exercise. To observe search indexing s
 
 Browser order workflows use session JWTs and GraphQL for operations such as creating and reading orders. Admin reference endpoints also support the configured legacy admin API key where the route permits it. Carrier rate and service administration uses an Admin JWT. External integrations use a separate seller API key. See the [API inventory](docs/architecture.md#api-inventory) for endpoint details and request examples.
 
+The sender and receiver forms default to India. Enter a six-digit PIN code to fill the state and a uniquely matched city, town or village. If several places share the PIN, select the one in the address. Indian addresses with a known mismatch cannot be saved. If verification is unavailable, a pending order can be saved and verified before comparing rates or creating a label. See [Indian address catalogue](docs/architecture.md#indian-address-catalogue) for API details, coverage and refresh commands.
+
 Changing a password or disabling an account invalidates its existing browser tokens. An open Socket.IO connection checks account access again every 30 seconds. Tracking documents become available asynchronously after the shipment save. Use the [tracking recovery runbook](docs/RUNBOOK.md#tracking-dead-letter-queue) if a document event reaches the dead-letter queue.
 
 For a safe create retry, send the same `Idempotency-Key` with the same normalized order and seller. REST returns HTTP 201 for a new order and HTTP 200 with `Idempotency-Replayed: true` for an accepted replay. Different sellers may use the same key. An order transfer preserves the original key scope, and the original seller cannot replay the transferred order to regain access.

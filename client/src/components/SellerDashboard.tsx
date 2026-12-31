@@ -35,7 +35,10 @@ export default function SellerDashboard() {
   const { liveStatus, selectedId, list, detail, refreshOrders, addCreatedOrder } = useDashboardOrders({
     isAdmin, ordersActive: activeSection === 'orders', getAccessToken, userId: user?.id, showOrders,
   })
-  const draft = useCreateOrderForm(isAdmin, assignedSellerId, addCreatedOrder)
+  const draft = useCreateOrderForm(isAdmin, assignedSellerId, (order) => {
+    addCreatedOrder(order)
+    refreshOrders()
+  })
   const bulk = useBulkOrderActions(list.orders, activeSection === 'orders' && !selectedId)
 
   function onCreateSellerChange(id: string) {
@@ -122,11 +125,11 @@ export default function SellerDashboard() {
           <DashboardOrderDetail detail={detail} sellersState={sellersState} isAdmin={isAdmin} showOrders={showOrders} />
         ) : (
           <DashboardOrderList list={list} sellers={sellersState} isAdmin={isAdmin}
-            createOpen={draft.createOpen} createLoading={draft.createLoading} toggleCreate={draft.toggleCreate}
-            setCreateOpen={draft.setCreateOpen} onShowSellers={() => {
-              setActiveSection('sellers')
-              draft.setCreateError(null)
-            }} onImport={() => bulk.setBulkOpen('import')}
+            onCreate={() => {
+              if (isAdmin) setAssignedSellerId(activeSellers[0]?.id ?? '')
+              draft.openCreate()
+            }}
+            onShowSellers={() => setActiveSection('sellers')} onImport={() => bulk.setBulkOpen('import')}
             createForm={draft.createOpen && <CreateOrderForm isAdmin={isAdmin} activeSellers={activeSellers}
               assignedSellerId={assignedSellerId} sellerId={user?.sellerId} onSellerChange={onCreateSellerChange} draft={draft} />}
             bulkToolbar={<BulkOrderToolbar actions={bulk} />} selection={bulk.selection} />

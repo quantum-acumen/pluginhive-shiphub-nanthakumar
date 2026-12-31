@@ -9,6 +9,7 @@ const postalPatterns = new Map([
   ['IN', /^[1-9]\d{5}$/],
   ['AU', /^\d{4}$/],
 ])
+export const isIndiaPin = (value) => typeof value === 'string' && postalPatterns.get('IN').test(value)
 const object = (value) => value && typeof value === 'object' && !Array.isArray(value)
 const clean = (value) => typeof value === 'string' ? value.trim() : ''
 const text = (value, max) => clean(value).length > 0 && clean(value).length <= max && ![...value].some((character) => character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127)
@@ -51,15 +52,22 @@ function address(input, label) {
   const countryCode = normalizeCountry(input.countryCode, `${label} country`)
   const fields = { name: 120, street: 150, city: 120, region: 120, postalCode: 20 }
   const optional = ['region', 'postalCode']
-  if (Object.keys(input).some((key) => key !== 'countryCode' && !Object.hasOwn(fields, key)) ||
+  if (Object.keys(input).some((key) => key !== 'countryCode' && key !== 'locality' && !Object.hasOwn(fields, key)) ||
+      (input.locality != null && input.locality !== '' && !text(input.locality, 120)) ||
       !Object.entries(fields).every(([key, max]) => optional.includes(key) && (input[key] == null || input[key] === '') || text(input[key], max))) {
     throw new HttpError(400, 'INVALID_ADDRESS', `Check the ${label.toLowerCase()} address. Name, street and city are required.`)
   }
   const postalPattern = postalPatterns.get(countryCode)
+  if (countryCode === 'IN' && !isIndiaPin(clean(input.postalCode))) {
+    throw new HttpError(400, 'INVALID_PINCODE', `${label} requires a valid six-digit Indian PIN code.`)
+  }
   if (postalPattern && (!clean(input.region) || !postalPattern.test(clean(input.postalCode)))) {
     throw new HttpError(400, 'INVALID_ADDRESS', `${label} state/province and a valid postal code are required for ${countryCode}.`)
   }
-  return { countryCode, ...Object.fromEntries(Object.keys(fields).map((key) => [key, clean(input[key])])) }
+  const locality = clean(input.locality)
+  return { countryCode, ...Object.fromEntries(Object.keys(fields).map((key) => [key, clean(input[key])])),
+    ...(locality ? { locality } : {}),
+  }
 }
 
 export const structuredOrderFields = ['senderAddress', 'receiverAddress', 'productId', 'productQuantity', 'dimensions']
