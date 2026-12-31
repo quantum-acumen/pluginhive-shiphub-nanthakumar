@@ -103,15 +103,16 @@ async function waitFor(signal, check, timeout = 300_000) {
   } while (true)
 }
 
-export function deliveryLogs(results, { correlationId, eventId, startedAt }) {
+export function deliveryLogs(results, { correlationId, eventId, trackingEventId, startedAt }) {
   const evidence = {}
   for (const [i, task] of tasks.entries()) {
     const service = services[task]
+    const eventIds = task === 'tracking' ? ['carrier:' + eventId, ...(trackingEventId ? [trackingEventId] : [])] : [eventId]
     for (const { message, timestamp } of results[i].events ?? []) {
       let entry
       try { entry = JSON.parse(message) } catch { continue }
       if (timestamp < startedAt || entry.correlationId !== correlationId || entry.service !== service ||
-          entry.eventId !== (task === 'tracking' ? 'carrier:' + eventId : eventId) ||
+          !eventIds.includes(entry.eventId) ||
           entry.outcome !== 'verification_delivery' || !Number.isSafeInteger(entry.observedAt) ||
           entry.observedAt < startedAt) continue
       evidence[service] = {

@@ -48,7 +48,7 @@ export function createShippingController(rateService, shipmentService, trackingC
       if (!['label', 'manifest'].includes(type)) {
         throw new HttpError(400, 'INVALID_DOCUMENT_TYPE', 'Select a label or manifest.')
       }
-      const shipment = await shipmentService.getShipment(id, request.auth.sellerId)
+      const shipment = await shipmentService.getShipment(id, request.auth.sellerId, { includeDocumentId: true })
       if (!shipment || (type === 'manifest' && !shipment.manifestReference)) {
         throw new HttpError(404, 'DOCUMENT_NOT_FOUND', 'Shipment document was not found.')
       }
@@ -61,7 +61,7 @@ export function createShippingController(rateService, shipmentService, trackingC
         response.status(503).json({ error: { code: 'TRACKING_SERVICE_UNAVAILABLE', message: 'Shipment documents are temporarily unavailable.' } })
         return
       }
-      const scope = { shipmentId: shipment.id, sellerId: shipment.sellerId }
+      const scope = { shipmentId: shipment.documentShipmentId, sellerId: shipment.sellerId }
       if (preview) return response.json(await trackingClient.getDocument(shipment.orderId, type, scope))
       response.json(await trackingClient.getDocumentUrl(shipment.orderId, type, scope))
     }),

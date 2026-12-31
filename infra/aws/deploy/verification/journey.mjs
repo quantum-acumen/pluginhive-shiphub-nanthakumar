@@ -4,6 +4,7 @@ import { promisify } from 'node:util'
 import { fileURLToPath } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 import { io } from 'socket.io-client'
+import { carrierEventKey } from '../../../../tracking-service/message.js'
 
 const exec = promisify(execFile)
 const base = new URL(process.env.SHIPHUB_ORIGIN)
@@ -142,16 +143,22 @@ async function verifyDelivery() {
     }
     await until(() => liveUpdate?.eventId === deliveryEventId && liveUpdate.orderStatus === 'Delivered',
       'Seller did not receive the matching Delivered event over Socket.IO.')
+    let labelFailure
     await until(async () => {
       try {
         const label = await request('GET', path + '/documents/label?format=preview', { token: sellerToken })
         return Boolean(await label.json())
       } catch (error) {
-        if (/ returned (404|503) /.test(error.message)) return false
+        const status = / returned ((?:404|503) \([A-Z_]+\))\.$/.exec(error.message)
+        if (status) {
+          labelFailure = status[1]
+          return false
+        }
         throw error
       }
-    }, 'The stored label document could not be read.')
-    console.log(JSON.stringify({ correlationId, orderId: shipment.orderId, eventId: deliveryEventId,
+    }, () => 'The stored label document could not be read.' + (labelFailure ? ' Last response: ' + labelFailure + '.' : ''))
+    const trackingEventId = carrierEventKey(shipment.carrierCode, { trackingNumber: shipment.trackingNumber, eventId: deliveryEventId })
+    console.log(JSON.stringify({ correlationId, orderId: shipment.orderId, eventId: deliveryEventId, trackingEventId,
       status: 'Delivered', labelDocument: 'read', sellerNotification: 'received' }))
   } finally {
     socket.close()
@@ -164,7 +171,7 @@ async function until(check, message) {
     if (await check()) return
     await delay(2_000)
   } while (Date.now() < deadline)
-  throw new Error(message)
+  throw new Error(typeof message === 'function' ? message() : message)
 }
 
 if (phase === 'order') {

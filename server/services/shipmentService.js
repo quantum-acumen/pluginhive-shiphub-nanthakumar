@@ -78,11 +78,14 @@ export function createShipmentService({
   const publishManifestEvent = (shipment, correlationId) =>
     publishDocumentEvent(shipment, 'manifest', manifestMessage(shipment, correlationId))
   return {
-    async getShipment(orderId, sellerId) {
+    async getShipment(orderId, sellerId, { includeDocumentId = false } = {}) {
       validateOrderId(orderId)
       const order = await orderService.getOrder(orderId, undefined, sellerId)
       const owningSellerId = sellerId ?? order.sellerId
-      return toResponse(await repository.findByOrder(order.id, owningSellerId))
+      const shipment = await repository.findByOrder(order.id, owningSellerId)
+      const response = toResponse(shipment)
+      if (response && includeDocumentId) response.documentShipmentId = String(shipment.id)
+      return response
     },
     async createLabel(orderId, sellerId, correlationId) {
       validateOrderId(orderId)

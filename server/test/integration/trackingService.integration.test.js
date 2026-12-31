@@ -185,6 +185,24 @@ mongoTest('label and manifest outbox survives a failed publish and sends after a
       labelDocument: { sentAt: expect.any(Date) }, manifestDocument: { sentAt: expect.any(Date) },
     })
     expect(publish).toHaveBeenCalledTimes(4)
+
+    const archived = publish.mock.calls.find(([message]) => message.type === 'shipment.label-created')[0].payload
+    const getDocument = jest.fn(async (requestedOrder, type, scope) => {
+      expect([requestedOrder, type, scope]).toEqual([archived.orderId, 'label', {
+        shipmentId: archived.shipmentId, sellerId: archived.sellerId,
+      }])
+      return archived.label
+    })
+    const api = request(createApp({
+      shipmentService: service, trackingClient: { getDocument },
+      authService: { authenticate: async () => ({ role: 'seller', sellerId }) },
+    }))
+    const path = `/api/v1/orders/${orderId}/shipment`
+    const publicShipment = await api.get(path).expect(200)
+    expect(publicShipment.body.id).toBe(String(queued._id))
+    expect(publicShipment.body).not.toHaveProperty('documentShipmentId')
+    const preview = await api.get(`${path}/documents/label?format=preview`).expect(200)
+    expect(preview.body).toEqual(document)
   } finally {
     await stopOutbox?.()
     if (mongoose.connection.readyState === 1) await Shipment.deleteOne({ id })
