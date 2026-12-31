@@ -110,6 +110,8 @@ To enable search, create a publishable `mpk_` key in a free project in the [Mapp
 
 If the form says Mappls is not configured, check that the server was restarted after adding the key. If Mappls rejects the key, check that the project has search access and that the key allows server-side requests. Search for a street or locality and select a suggestion. A city-only result may leave Address Line 1 and PIN empty.
 
+For AWS, provision the API’s Mappls SecureString and release the API task with that binding. A working local `.env` does not configure ECS. The lab release detects the parameter automatically. [AWS setup and verification](infra/aws/deploy/runbooks/deployment.md#optional-mappls-address-search)
+
 To verify locally, sign in, open Create order, search for a public street or locality, and choose a result. Check the populated fields and fill any missing values. Save an order, reopen its address in Edit, and verify that Address line 2 persists. Stop or disable the provider key and verify a manually entered Indian address with a six-digit PIN still saves. Automated tests mock Mappls to avoid spending quota.
 
 Changing a password or disabling an account invalidates its existing browser tokens. An open Socket.IO connection checks account access again every 30 seconds. Tracking documents become available asynchronously after the shipment save. Use the [tracking recovery runbook](docs/RUNBOOK.md#tracking-dead-letter-queue) if a document event reaches the dead-letter queue.
