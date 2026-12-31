@@ -148,7 +148,7 @@ export async function startServer() {
   const authRedis = workerOnly ? undefined : connectAuthRedis(config.redisUrl)
   const addressSearch = createMapplsService({ ...config.mappls, usage: createMapplsUsageRepository(pool) })
   const orderService = orderOperations
-  const referenceService = createReferenceService(createReferenceRepository(pool), { quoteCache })
+  const referenceService = createReferenceService(createReferenceRepository(pool), { quoteCache, trackingOrigin: config.clientOrigin })
   const baseRates = createCarrierBaseRateService({ referenceService, quoteCache, repository: createCarrierRateCatalogRepository(pool) })
   const carrierClient = createCarrierClient({
     baseUrl: config.carrierApiUrl,

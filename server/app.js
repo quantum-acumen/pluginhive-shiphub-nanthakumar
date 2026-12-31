@@ -163,6 +163,12 @@ export function createApp({
 
   const authenticate = createSellerAuth(authService)
   app.use('/api/v1/addresses', createAddressSearchRouter(authenticate, addressSearch))
+  if (shipmentService?.getTrackingByNumber) {
+    app.get('/api/v1/tracking', authenticate, async (request, response) => {
+      response.set('Cache-Control', 'private, no-store')
+      response.json(await shipmentService.getTrackingByNumber(request.query.trackingNumber, request.auth))
+    })
+  }
   app.get(['/search/orders', '/api/v1/search/orders'], authenticate,
     createOrderController(orderService, referenceService, userService, searchIndex).searchOrders)
   app.get(['/dashboard/orders', '/api/v1/dashboard/orders'], authenticate, async (request, response) => {

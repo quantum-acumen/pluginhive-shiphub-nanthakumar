@@ -79,7 +79,7 @@ async function createOrder() {
   const carrier = carriers.data.find(({ code, isActive }) => code === 'parcelpost' && isActive) ??
     await (await request('POST', carrierPath, {
       token,
-      body: { name: 'ParcelPost', code: 'parcelpost', trackingUrlTemplate: 'https://example.test/track/{trackingNumber}' },
+      body: { name: 'ParcelPost', code: 'parcelpost' },
     })).json()
   const email = 'verification-' + randomUUID() + '@example.test'
   const password = randomBytes(24).toString('hex')

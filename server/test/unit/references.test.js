@@ -3,6 +3,8 @@ import request from 'supertest'
 import { createApp } from '../../app.js'
 import { createReferenceRepository } from '../../repositories/referenceRepository.js'
 import { createReferenceService } from '../../services/referenceService.js'
+import { createShipmentService } from '../../services/shipmentService.js'
+import { HttpError } from '../../errors.js'
 
 const sellerId = 'c0a80101-0000-4000-8000-000000000001'
 const carrierId = 'c0a80101-0000-4000-8000-000000000002'
@@ -78,6 +80,7 @@ function createTestApp(referenceService, overrides = {}) {
     getShipment: async () => null,
     createLabel: async () => ({ shipment: {}, replayed: false }),
     processCarrierEvent: async () => ({}),
+    ...overrides.shipmentService,
   }
   return createApp({
     orderService,
@@ -275,9 +278,39 @@ test.each([
   expect(response.body.error.details).toEqual([expect.stringContaining('trackingUrlTemplate')])
 })
 
-test('carrier creation requires a code and tracking URL template', async () => {
+test('carrier creation requires a code', async () => {
   const api = request(createTestApp(createReferenceService(referenceRepository())))
   const response = await api.post('/api/v1/carriers').set('Authorization', adminAuthorization)
     .send({ name: 'Parcel Path' }).expect(400)
-  expect(response.body.error.details).toEqual(['code is required.', 'trackingUrlTemplate is required.'])
+  expect(response.body.error.details).toEqual(['code is required.'])
+})
+
+test('creates a ShipHub tracking template and resolves it within the authenticated seller scope', async () => {
+  const repository = referenceRepository()
+  const service = createReferenceService(repository, { trackingOrigin: 'https://shiphub.example' })
+  const shipment = { trackingNumber: 'TRK-TEST-1', sellerId, orderId: 'test-order', status: 'InTransit',
+    createdAt: new Date(), updatedAt: new Date() }
+  const shipmentService = createShipmentService({ repository: {
+    findByTrackingNumber: async (number, owner) =>
+      number === shipment.trackingNumber && (owner === undefined || owner === sellerId) ? shipment : null,
+  } })
+  const api = request(createTestApp(service, { shipmentService, authService: {
+    authenticate: async (header) => {
+      if (!header) throw new HttpError(401, 'UNAUTHORIZED', 'Sign in.')
+      if (header === 'Bearer admin-session') return { role: 'admin' }
+      return { role: 'seller', sellerId: header === 'Bearer owner-session' ? sellerId : 'other-seller' }
+    },
+  } }))
+  const { body: carrier } = await api.post('/api/v1/carriers').set('Authorization', adminAuthorization)
+    .send({ name: 'Parcel Path', code: 'parcel_path' }).expect(201)
+  expect(carrier.trackingUrlTemplate).toBe('https://shiphub.example/api/v1/tracking?trackingNumber={trackingNumber}')
+  expect(repository.carriers.get(carrier.id).trackingUrlTemplate).toBe(carrier.trackingUrlTemplate)
+  const lookup = new URL(carrier.trackingUrlTemplate.replace('{trackingNumber}', encodeURIComponent(shipment.trackingNumber)))
+  const path = lookup.pathname + lookup.search
+  await api.get(path).expect(401)
+  await api.get(path).set('Authorization', 'Bearer other-session').expect(404)
+  await api.get(path).set('Authorization', 'Bearer admin-session').expect(200)
+  const result = await api.get(path).set('Authorization', 'Bearer owner-session').expect('Cache-Control', 'private, no-store').expect(200)
+  expect(result.body).toMatchObject({ trackingNumber: shipment.trackingNumber, status: 'InTransit' })
+  await api.get(path + '&trackingNumber=EXTRA').set('Authorization', 'Bearer owner-session').expect(400)
 })

@@ -188,7 +188,7 @@ export function validateFields(input, kind, partial = false) {
   }
   for (const field of allowed) {
     if (!Object.hasOwn(input, field)) {
-      if (!partial && ['name', 'email', 'code', 'trackingUrlTemplate'].includes(field)) {
+      if (!partial && ['name', 'email', 'code'].includes(field)) {
         errors.push(`${field} is required.`)
       }
       continue

@@ -102,6 +102,8 @@ Restore `PROJECTION_DELAY_MS=0` after the exercise. To observe search indexing s
 
 Browser order workflows use session JWTs and GraphQL for operations such as creating and reading orders. Admin reference endpoints also support the configured legacy admin API key where the route permits it. Carrier rate and service administration uses an Admin JWT. External integrations use a separate seller API key. See the [API inventory](docs/architecture.md#api-inventory) for endpoint details and request examples.
 
+When an admin adds a carrier, the backend saves a ShipHub tracking template under the configured `CLIENT_ORIGIN`. The template resolves to `/api/v1/tracking?trackingNumber={trackingNumber}`. Replace the placeholder with the encoded shipment tracking number and include a session bearer token. Sellers can look up only their own shipments. Existing carrier templates remain available to API clients.
+
 ### Indian address autocomplete
 
 Sender, receiver and seller forms offer Mappls World address search. Enter at least three characters, then choose a suggestion to fill the available address parts. Enter apartment numbers or landmarks in Address line 2. You can always enter the address manually.

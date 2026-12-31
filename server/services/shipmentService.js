@@ -78,6 +78,17 @@ export function createShipmentService({
   const publishManifestEvent = (shipment, correlationId) =>
     publishDocumentEvent(shipment, 'manifest', manifestMessage(shipment, correlationId))
   return {
+    async getTrackingByNumber(trackingNumber, { role, sellerId }) {
+      if (role !== 'admin' && (role !== 'seller' || !sellerId)) {
+        throw new HttpError(403, 'FORBIDDEN', 'Shipment tracking requires an admin or seller account.')
+      }
+      if (typeof trackingNumber !== 'string' || !trackingNumber.trim() || trackingNumber.length > 80) {
+        throw new HttpError(400, 'INVALID_TRACKING_NUMBER', 'Enter a tracking number of up to 80 characters.')
+      }
+      const shipment = await repository.findByTrackingNumber(trackingNumber, role === 'seller' ? sellerId : undefined)
+      if (!shipment) throw notFound('Shipment')
+      return toResponse(shipment)
+    },
     async getShipment(orderId, sellerId, { includeDocumentId = false } = {}) {
       validateOrderId(orderId)
       const order = await orderService.getOrder(orderId, undefined, sellerId)

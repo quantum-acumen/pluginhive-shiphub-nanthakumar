@@ -329,7 +329,7 @@ test('seller creation preserves a rejected draft and refreshes the list on retry
 test('carrier creation closes and leaves service and rate configuration available', async ({ page }) => {
   await mockShippingApi(page, 'admin')
   const carrier = { id: 'new-carrier', name: 'Fixture Courier', code: 'fixture', carrierCode: 'fixture',
-    trackingUrlTemplate: 'https://carrier.example.test/{trackingNumber}', isActive: true, hasRateIntegration: false }
+    trackingUrlTemplate: 'https://shiphub.example/api/v1/tracking?trackingNumber={trackingNumber}', isActive: true, hasRateIntegration: false }
   const service = { id: 'new-service', name: 'Express', code: 'express', isActive: true }
   let created = false
   let serviceAdded = false
@@ -338,8 +338,8 @@ test('carrier creation closes and leaves service and rate configuration availabl
       return route.fulfill({ json: { data: created ? [carrier] : [],
         pagination: { page: 1, pageSize: 10, totalPages: 1, totalRecords: Number(created) } } })
     }
-    expect(route.request().postDataJSON()).toMatchObject({
-      name: carrier.name, code: carrier.code, trackingUrlTemplate: carrier.trackingUrlTemplate,
+    expect(route.request().postDataJSON()).toEqual({
+      name: carrier.name, code: carrier.code, contactEmail: null, phone: null,
     })
     created = true
     return route.fulfill({ status: 201, json: carrier })
@@ -371,7 +371,7 @@ test('carrier creation closes and leaves service and rate configuration availabl
   await expect(modal.getByLabel('Carrier name')).toHaveValue('')
   await modal.getByLabel('Carrier name').fill(carrier.name)
   await modal.getByLabel('Carrier code').fill(carrier.code)
-  await modal.getByLabel('Tracking URL template').fill(carrier.trackingUrlTemplate)
+  await expect(modal.getByLabel('Tracking URL template')).toHaveCount(0)
   await modal.getByRole('button', { name: 'Create carrier' }).click()
   await expect(modal).toHaveCount(0)
   await expect(page.getByRole('row', { name: /Fixture Courier/ })).toBeVisible()

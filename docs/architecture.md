@@ -200,6 +200,7 @@ The following paths are relative to the Order API origin. REST uses structured `
 | Authentication | `POST /api/v1/auth/login`, `POST /api/v1/auth/password/change`, and `GET /api/v1/auth/me`. Admins provision sellers through `POST /api/v1/sellers`. |
 | User and seller administration | `GET/POST /api/v1/users` and `/api/v1/sellers`. `GET/PATCH/DELETE` on each `/:id`. `GET /api/v1/sellers/business-categories` supplies category choices. |
 | Carrier administration and seller reads | `GET/POST /api/v1/carriers`, `GET/PATCH/DELETE /api/v1/carriers/:id`, and seller-only `GET /api/v1/carriers/permitted`. Deleting a carrier deactivates it. |
+| Shipment tracking by number | `GET /api/v1/tracking?trackingNumber=…` accepts an Admin or Seller session token. Sellers can look up their own shipments. |
 | Admin carrier services and rates | `GET /api/v1/carriers/:id/rate-card`. `GET/POST /api/v1/carriers/:id/services` and `PATCH .../services/:serviceId`. Under `.../rate-card/configurations`, list or create at the base, preview with `POST /preview`, edit with `PATCH /:configurationId`, toggle with `PATCH /:configurationId/status`, and read with `GET /:configurationId/history`. |
 | Indian address search | Authenticated `POST /api/v1/addresses/suggestions`. See [Mappls World address search](#mappls-world-address-search). |
 | Seller product catalog | `GET/POST /api/v1/products` for the seller's own catalog or an authorized Admin's selected seller. |
