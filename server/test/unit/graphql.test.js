@@ -384,6 +384,12 @@ describe('GraphQL API', () => {
     expect(response.body.errors[0].extensions.code).toBe('GRAPHQL_DEPTH_LIMIT_EXCEEDED')
   })
 
+  test('limits the aggregate cost of aliased list selections before execution', async () => {
+    const fields = Array.from({ length: 60 }, (_, index) => `list${index}: orders { data { id } }`).join(' ')
+    const response = await request(createTestApp()).post('/graphql').send({ query: `{ ${fields} }` })
+    expect(response.body.errors[0].extensions.code).toBe('GRAPHQL_COST_LIMIT_EXCEEDED')
+  })
+
   test('batches seller relationship lookups once per request', async () => {
     const secondSellerId = 'b7f74b15-b2e1-4d3b-ae28-78ca9724ef7a'
     const getSellersByIds = jest.fn(async (ids) => ids.map((id) => ({
@@ -391,6 +397,7 @@ describe('GraphQL API', () => {
       name: id === secondSellerId ? 'Second Seller' : 'Acme Goods',
       email: 'sales@acme.example',
     })))
+    const getSellerStatuses = jest.fn(async (ids) => ids.map((sellerId) => ({ sellerId, isActive: sellerId !== secondSellerId })))
     const app = createTestApp({
       orderService: {
         listOrders: async () => ({
@@ -399,11 +406,12 @@ describe('GraphQL API', () => {
         }),
       },
       referenceService: { getSellersByIds },
+      userService: { getSellerStatuses },
     })
     const response = await request(app)
       .post('/graphql')
       .set('Authorization', 'Bearer test-admin-jwt')
-      .send({ query: '{ orders { data { id seller { id name } } } }' })
+      .send({ query: '{ orders { data { id seller { id name isActive } } } }' })
 
     expect(response.body.errors).toBeUndefined()
     expect(response.body.data.orders.data.map(({ seller }) => seller.name)).toEqual([
@@ -412,5 +420,7 @@ describe('GraphQL API', () => {
     ])
     expect(getSellersByIds).toHaveBeenCalledTimes(1)
     expect(getSellersByIds).toHaveBeenCalledWith([order.sellerId, secondSellerId])
+    expect(getSellerStatuses).toHaveBeenCalledTimes(1)
+    expect(response.body.data.orders.data.map(({ seller }) => seller.isActive)).toEqual([true, false])
   })
 })

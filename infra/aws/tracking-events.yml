@@ -98,6 +98,23 @@ Resources:
       VersioningConfiguration:
         Status: Enabled
 
+  TrackingDocumentsBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref TrackingDocumentsBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Deny
+            Principal: '*'
+            Action: 's3:*'
+            Resource:
+              - !GetAtt TrackingDocumentsBucket.Arn
+              - !Sub '${TrackingDocumentsBucket.Arn}/*'
+            Condition:
+              Bool:
+                'aws:SecureTransport': 'false'
+
   # API role: allows API to send tracking events
   ApiTaskRole:
     Type: AWS::IAM::Role
@@ -157,6 +174,14 @@ Resources:
                   - s3:PutObject
                   - s3:GetObject
                 Resource: !Sub '${TrackingDocumentsBucket.Arn}/*'
+              - Effect: Allow
+                Action: s3:ListBucket
+                Resource: !GetAtt TrackingDocumentsBucket.Arn
+                Condition:
+                  StringLike:
+                    's3:prefix': 'orders/*/shipments/*/*.json'
+                  NumericLessThanEquals:
+                    's3:max-keys': 1
 
   TrackingQueueDepthAlarm:
     Type: AWS::CloudWatch::Alarm

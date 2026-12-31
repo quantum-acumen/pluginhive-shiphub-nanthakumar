@@ -18,6 +18,16 @@ export async function connectMongo(uri, serverSelectionTimeoutMS = 5000, initial
       User.init(), Shipment.init(), OrderStatusView.init(), Product.init(), BulkJob.init(),
       IntegrationKey.init(), WebhookSubscription.init(), WebhookDelivery.init(),
     ])
+    // Shipment updates already reject duplicate IDs atomically within each shipment.
+    // The legacy global index incorrectly rejects valid IDs on other shipments.
+    const indexes = await Shipment.collection.indexes()
+    const globalEventIndex = indexes.find(({ name, key, unique }) =>
+      name === 'events.eventId_1' && unique && key['events.eventId'] === 1 && Object.keys(key).length === 1)
+    if (globalEventIndex) {
+      try { await Shipment.collection.dropIndex(globalEventIndex.name) } catch (error) {
+        if (error.code !== 27) throw error
+      }
+    }
   }
 }
 

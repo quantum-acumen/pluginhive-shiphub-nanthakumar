@@ -74,6 +74,21 @@ test('requires an admin API key and explicit client origin in production', () =>
   ).toThrow('CLIENT_ORIGIN is required.')
 })
 
+test('starts a hosted bulk worker without dashboard administrator credentials', () => {
+  const worker = loadConfig({
+    ...requiredEnvironment,
+    ADMIN_EMAIL: undefined,
+    ADMIN_PASSWORD: undefined,
+    JWT_SECRET: undefined,
+    NODE_ENV: 'production',
+    MONGODB_URI: 'mongodb+srv://mongo.example.test/shiphub',
+    DATABASE_URL: 'postgresql://postgres.example.test/shiphub?sslmode=verify-full',
+    AWS_REGION: 'us-east-1',
+    TRACKING_QUEUE_URL: 'https://sqs.us-east-1.amazonaws.com/123456789012/shiphub-tracking-events',
+  }, { worker: true, bulkWorker: true })
+  expect(worker).toMatchObject({ adminEmail: null, adminPassword: null, jwtSecret: null, runStartupMigrations: false })
+})
+
 test('allows the development admin override only on a loopback listener', () => {
   const development = { ...requiredEnvironment, NODE_ENV: 'development', DEV_ADMIN_PASSWORD: 'dev-only' }
   expect(loadConfig({ ...development, HOST: '127.0.0.1' }).adminPassword).toBe('dev-only')

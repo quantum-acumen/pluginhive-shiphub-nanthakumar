@@ -116,6 +116,9 @@
                       "Fn::Sub": "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/shiphub/prod/api/redis-url"
                     },
                     {
+                      "Fn::Sub": "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/shiphub/prod/api/mappls-world-api-key"
+                    },
+                    {
                       "Fn::Sub": "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/shiphub/prod/api/admin-password"
                     },
                     {

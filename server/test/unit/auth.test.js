@@ -6,7 +6,7 @@ import { createApp } from '../../app.js'
 import { HttpError } from '../../errors.js'
 import { createAuthService } from '../../services/authService.js'
 import { createUserService } from '../../services/userService.js'
-import { verifyAccessToken, verifyPasswordChangeToken, verifySellerToken } from '../../utils/jwt.js'
+import { createAccessToken, verifyAccessToken, verifyPasswordChangeToken, verifySellerToken } from '../../utils/jwt.js'
 
 const sellerId = 'c0a80101-0000-4000-8000-000000000001'
 const userId = '65f1a2b3c4d5e6f7890a1234'
@@ -73,6 +73,22 @@ function createRepositories() {
   }
   return { users, sellers, userRepository, referenceService }
 }
+
+test('admin password changes and account deactivation revoke previously issued tokens', async () => {
+  const { userRepository, referenceService } = createRepositories()
+  const userService = createUserService(userRepository)
+  const authService = createAuthService({ userService, referenceService, users: userRepository, secret })
+  const admin = await userRepository.create({ role: 'admin', sellerId: null })
+  const legacyToken = createAccessToken(admin, secret)
+  await expect(authService.authenticate(`Bearer ${legacyToken}`)).resolves.toMatchObject({ role: 'admin' })
+  await userService.updateUser(admin._id, { password: 'new-admin-password-2027' })
+  await expect(authService.authenticate(`Bearer ${legacyToken}`)).rejects.toMatchObject({ status: 401 })
+  const updatedToken = createAccessToken(admin, secret)
+  await expect(authService.authenticate(`Bearer ${updatedToken}`)).resolves.toMatchObject({ role: 'admin' })
+  await userService.updateUser(admin._id, { isActive: false })
+  await userService.updateUser(admin._id, { isActive: true })
+  await expect(authService.authenticate(`Bearer ${updatedToken}`)).rejects.toMatchObject({ status: 401 })
+})
 
 test('seller registration, login, and JWT authentication use the linked seller account', async () => {
   hashSpy.mockImplementationOnce(bcryptHash)

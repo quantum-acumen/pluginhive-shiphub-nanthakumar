@@ -102,11 +102,25 @@ Restore `PROJECTION_DELAY_MS=0` after the exercise. To observe search indexing s
 
 Browser order workflows use session JWTs and GraphQL for operations such as creating and reading orders. Admin reference endpoints also support the configured legacy admin API key where the route permits it. Carrier rate and service administration uses an Admin JWT. External integrations use a separate seller API key. See the [API inventory](docs/architecture.md#api-inventory) for endpoint details and request examples.
 
+### Indian address autocomplete
+
+Sender, receiver and seller forms offer Mappls World address search. Enter at least three characters, then choose a suggestion to fill the available address parts. Enter apartment numbers or landmarks in Address line 2. You can always enter the address manually.
+
+To enable search, create a publishable `mpk_` key in a free project in the [Mappls World developer console](https://developers.mappls.world/). Enable the `search` API group. Leave website origin and app bundle restrictions empty for this key because ShipHub calls Mappls from Node.js. Set `MAPPLS_WORLD_API_KEY` in the root server `.env`, then stop and restart `npm run dev:server` so Node reads the new value. For Compose, recreate the API container with `docker compose up -d api`. Keep the key out of `client/.env`, logs and source control. ShipHub caps use at 45,000 requests per month. [Mappls key restrictions](https://developers.mappls.world/docs/authentication) · [API and usage details](docs/architecture.md#mappls-world-address-search) · [AWS configuration](infra/aws/deploy/runbooks/deployment.md#optional-mappls-address-search)
+
+If the form says Mappls is not configured, check that the server was restarted after adding the key. If Mappls rejects the key, check that the project has search access and that the key allows server-side requests. Search for a street or locality and select a suggestion. A city-only result may leave Address Line 1 and PIN empty.
+
+To verify locally, sign in, open Create order, search for a public street or locality, and choose a result. Check the populated fields and fill any missing values. Save an order, reopen its address in Edit, and verify that Address line 2 persists. Stop or disable the provider key and verify a manually entered Indian address with a six-digit PIN still saves. Automated tests mock Mappls to avoid spending quota.
+
+Changing a password or disabling an account invalidates its existing browser tokens. An open Socket.IO connection checks account access again every 30 seconds. Tracking documents become available asynchronously after the shipment save. Use the [tracking recovery runbook](docs/RUNBOOK.md#tracking-dead-letter-queue) if a document event reaches the dead-letter queue.
+
 For a safe create retry, send the same `Idempotency-Key` with the same normalized order and seller. REST returns HTTP 201 for a new order and HTTP 200 with `Idempotency-Replayed: true` for an accepted replay. Different sellers may use the same key. An order transfer preserves the original key scope, and the original seller cannot replay the transferred order to regain access.
 
 ## AWS deployment and observability
 
-The CloudFormation lab runs on ECS Fargate in `ap-southeast-2`. Its default front door is CloudFront with a VPC origin backed by an internal ALB. The runbook also supports a public HTTPS ALB using ACM and Route 53. MongoDB and shared Redis are supplied externally. The lab provisions private RDS PostgreSQL, queues, document storage, and scoped AWS roles. The bulk-worker stack is separate.
+The CloudFormation lab runs on ECS Fargate in `ap-southeast-2`. Its default front door is CloudFront with a VPC origin backed by an internal ALB. The runbook also supports a public HTTPS ALB using ACM and Route 53. MongoDB and shared Redis are supplied externally. The lab provisions private RDS PostgreSQL, queues, document storage, and scoped AWS roles. To enable bulk imports and labels on an existing lab, run `bash infra/aws/deploy/lab.sh enable-bulk`. This adds two ECS workers, SQS queues and a private uploads bucket. Later releases update the workers if the bulk stack exists.
+
+Update the tracking CloudFormation stack when releasing changes to `infra/aws/tracking-events.yml`. The ECS application rollout runs database migrations and rolls out tasks. The [production readiness checklist](docs/PRODUCTION-READINESS.md) covers the separate controls for a persistent deployment.
 
 1. Follow the [deployment runbook](infra/aws/deploy/runbooks/deployment.md#deployment-runbook) to select the AWS account, configure the Budget alert and SSM prerequisites, and preserve a single `SHIPHUB_DEPLOY_STATE` directory.
 2. Run `lab.sh preflight`, `foundation`, then `release` using the tested checkout SHA or the hash from `lab.sh snapshot`. The release script publishes immutable images, runs the one-off migration, and rolls out the services after migration succeeds.

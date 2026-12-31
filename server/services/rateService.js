@@ -8,6 +8,8 @@ import { sortRates } from './rateMoney.js'
 import { requireDomesticShipment, validateDimensions } from './shipmentDetails.js'
 import { carrierRejection, requireAvailableServices } from './carrierCapabilities.js'
 
+const carrierTransportFailure = (error) => error.status >= 500 || error.name === 'TimeoutError'
+
 export function createRateService({ orderService, carrierClient, listPermittedCarriers, baseRates, quoteCache }) {
   const breakers = new Map()
 
@@ -15,6 +17,7 @@ export function createRateService({ orderService, carrierClient, listPermittedCa
     if (!breakers.has(code)) breakers.set(code, createCircuitBreaker({
       threshold: 3,
       resetAfterMs: 15000,
+      shouldCountFailure: carrierTransportFailure,
       onStateChange: (state) => logger.warn('Carrier rate circuit state changed', { carrierCode: code, outcome: 'circuit_state', state }),
     }))
     return breakers.get(code)
@@ -33,7 +36,7 @@ export function createRateService({ orderService, carrierClient, listPermittedCa
       try {
         await carrierClient.checkCarrierAvailability(shipment, carrierCode)
       } catch (error) {
-        if (!(error.status >= 500 || error.name === 'TimeoutError')) throw error
+        if (!carrierTransportFailure(error)) throw error
         await new Promise((resolve) => setTimeout(resolve, 100))
         await carrierClient.checkCarrierAvailability(shipment, carrierCode)
       }
@@ -74,9 +77,9 @@ export function createRateService({ orderService, carrierClient, listPermittedCa
     }
   }
 
-  async function authorizedRates(order, shipment, comparing = false) {
+  async function authorizedRates(order, shipment, comparing = false, selectedCarrier) {
     // Service Availability Step 01 -> Load assigned active carriers and enforce route, package and product limits.
-    const permitted = await permittedCarriers(order.sellerId)
+    const permitted = (await permittedCarriers(order.sellerId)).filter(({ code }) => !selectedCarrier || code === selectedCarrier)
     const rejected = permitted.flatMap((carrier) => {
       const reason = carrierRejection(carrier, shipment)
       return reason ? [{ carrierCode: carrier.code, reason }] : []
@@ -148,7 +151,7 @@ export function createRateService({ orderService, carrierClient, listPermittedCa
     },
     async validateForLabel(order) {
       const { shipment } = await getOrderShipment(order.id, order.selectedRate.dimensions, order.sellerId)
-      const { rates } = await authorizedRates(order, shipment)
+      const { rates } = await authorizedRates(order, shipment, false, order.selectedRate.carrierCode)
       if (!rates.some(({ rateId }) => rateId === order.selectedRate.rateId)) {
         throw new HttpError(409, 'RATE_UNAVAILABLE', 'The selected rate changed. Compare rates again before generating a label.')
       }

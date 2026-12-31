@@ -1,5 +1,4 @@
 import { useRef, useState } from 'react'
-import type { FormEvent } from 'react'
 import { toast } from 'react-toastify'
 import { createOrder as createOrderRequest } from '../api/orders'
 import type { CreateOrderInput, ShippingOrder } from '../types/order'
@@ -47,24 +46,33 @@ function emptyOrderForm(): CreateOrderInput {
 
 export function useCreateOrderForm(isAdmin: boolean, assignedSellerId: string, onCreated: (order: ShippingOrder) => void) {
   const [createOpen, setCreateOpen] = useState(false)
-  const [createLoading, setCreateLoading] = useState(false)
   const [createError, setCreateError] = useState<string | null>(null)
   const [formErrors, setFormErrors] = useState<OrderFieldErrors>({})
   const [form, setForm] = useState<CreateOrderInput>(emptyOrderForm)
+  const [dirty, setDirty] = useState(false)
   const submissionKey = useRef<string | null>(null)
+
+  function resetForm() {
+    setForm(emptyOrderForm())
+    setDirty(false)
+    setFormErrors({})
+    setCreateError(null)
+    submissionKey.current = null
+  }
 
   function closeCreate() {
     setCreateOpen(false)
-    setCreateError(null)
+    resetForm()
   }
 
-  function toggleCreate() {
-    setCreateOpen((open) => !open)
-    setCreateError(null)
+  function openCreate() {
+    resetForm()
+    setCreateOpen(true)
   }
 
   const updateForm = (changes: Partial<CreateOrderInput>) => {
     setForm((current) => ({ ...current, ...changes }))
+    setDirty(true)
     setFormErrors((current) => {
       const changedFields = Object.keys(changes) as (keyof CreateOrderInput)[]
       if (!changedFields.some((field) => Object.hasOwn(current, field))) return current
@@ -77,9 +85,7 @@ export function useCreateOrderForm(isAdmin: boolean, assignedSellerId: string, o
     submissionKey.current = null
   }
 
-  // Order Step 01 -> Submitting the create form runs this handler. The submit button is disabled while createLoading is true.
-  const submitOrder = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault()
+  const submitOrder = async () => {
     setCreateError(null)
     // Order Step 02 -> Report field errors locally and require an active seller selection for an Admin submission.
     const validationErrors = validateOrderForm(form)
@@ -88,14 +94,15 @@ export function useCreateOrderForm(isAdmin: boolean, assignedSellerId: string, o
       setCreateError('Please select an active seller before creating the order.')
       return
     }
-    if (Object.keys(validationErrors).length > 0) return
+    if (Object.keys(validationErrors).length > 0) {
+      setCreateError('Check the required order, address and package fields.')
+      return
+    }
 
     if (countriesDiffer(form)) {
       setCreateError(domesticRouteMessage)
       return
     }
-    setCreateLoading(true)
-
     try {
       // Order Step 03 -> Generate one UUID for this submission and retain it for a manual retry while the draft stays mounted.
       submissionKey.current ??= crypto.randomUUID()
@@ -106,13 +113,8 @@ export function useCreateOrderForm(isAdmin: boolean, assignedSellerId: string, o
         isAdmin ? assignedSellerId : undefined,
       )
       onCreated(order)
-      setCreateOpen(false)
-      // Order Step 16A.4 -> Reset the successful draft and release its key for the next order.
-      setForm(emptyOrderForm())
-      submissionKey.current = null
-
+      closeCreate()
       toast.success(`Order ${order.orderNumber} created successfully.`)
-
     } catch (cause: unknown) {
       // Order Failure -> Display validation or request errors. An unchanged draft retains its key even if the response was lost.
       setFormErrors(fieldErrorsFor(cause, Object.keys(form) as (keyof CreateOrderInput)[]))
@@ -125,11 +127,9 @@ export function useCreateOrderForm(isAdmin: boolean, assignedSellerId: string, o
           errorMessage(cause, 'Unable to create order.'),
         )
       }
-    } finally {
-      setCreateLoading(false)
     }
   }
 
-  return { createOpen, createLoading, createError, setCreateOpen, setCreateError, closeCreate, toggleCreate,
+  return { createOpen, createError, closeCreate, openCreate, dirty,
     formErrors, form, updateForm, submitOrder }
 }

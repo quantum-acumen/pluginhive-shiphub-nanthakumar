@@ -25,8 +25,8 @@ const ORDER_FIELDS = `
 const ORDER_DETAILS = `
   ${ORDER_FIELDS}
   senderCountryCode receiverCountryCode productId productQuantity
-  senderAddress { name street city region postalCode countryCode }
-  receiverAddress { name street city region postalCode countryCode }
+  senderAddress { name street street2 city region postalCode locality countryCode }
+  receiverAddress { name street street2 city region postalCode locality countryCode }
   dimensions { lengthCm widthCm heightCm }
 `
 

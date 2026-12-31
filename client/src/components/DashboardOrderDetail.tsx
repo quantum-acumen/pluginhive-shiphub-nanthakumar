@@ -60,14 +60,14 @@ export default function DashboardOrderDetail({ detail, sellersState, isAdmin, sh
               <div>
                 <span className="field-label">From</span>
                 <strong>{selectedOrder.origin}{selectedOrder.senderCountryCode && `, ${selectedOrder.senderCountryCode}`}</strong>
-                {selectedOrder.senderAddress && <span>{[selectedOrder.senderAddress.name, selectedOrder.senderAddress.street,
+                {selectedOrder.senderAddress && <span>{[selectedOrder.senderAddress.name, selectedOrder.senderAddress.street, selectedOrder.senderAddress.street2,
                   selectedOrder.senderAddress.region, selectedOrder.senderAddress.postalCode].filter(Boolean).join(', ')}</span>}
               </div>
               <span className="route-arrow" aria-hidden="true">→</span>
               <div>
                 <span className="field-label">To</span>
                 <strong>{selectedOrder.destination}{selectedOrder.receiverCountryCode && `, ${selectedOrder.receiverCountryCode}`}</strong>
-                {selectedOrder.receiverAddress && <span>{[selectedOrder.receiverAddress.name, selectedOrder.receiverAddress.street,
+                {selectedOrder.receiverAddress && <span>{[selectedOrder.receiverAddress.name, selectedOrder.receiverAddress.street, selectedOrder.receiverAddress.street2,
                   selectedOrder.receiverAddress.region, selectedOrder.receiverAddress.postalCode].filter(Boolean).join(', ')}</span>}
               </div>
             </div>

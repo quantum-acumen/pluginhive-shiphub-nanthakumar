@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { asyncHandler } from '../controllers/asyncHandler.js'
 import { createCarrierWebhookAuth } from '../middleware/carrierWebhookAuth.js'
 import { createRateLimiter } from '../middleware/rateLimit.js'
+import { isTrackingTimestamp } from '../../tracking-service/message.js'
 import { eventStatuses } from '../constants/constant.js'
 import { HttpError } from '../errors.js'
 import { logger } from '../logger.js'
@@ -22,17 +23,18 @@ export function createWebhookRouter(
     asyncHandler(async (request, response) => {
       // Tracking Step 02 -> After webhook authentication, validate and enqueue the carrier event when SQS is configured.
       if (enqueueCarrierEvent) {
-        const event = request.body && typeof request.body === 'object' && !Array.isArray(request.body)
-          ? { ...request.body, eventType: typeof request.body.eventType === 'string' ? request.body.eventType.trim().toUpperCase() : undefined }
-          : null
+        const { eventId, trackingNumber, eventType, occurredAt, message } = request.body ?? {}
+        const event = {
+          eventId, trackingNumber, occurredAt,
+          eventType: typeof eventType === 'string' ? eventType.trim().toUpperCase() : undefined,
+          ...(message !== undefined ? { message } : {}),
+        }
         if (
-          !event || typeof event !== 'object' || Array.isArray(event) ||
           !/^[a-z0-9_-]{1,40}$/i.test(request.params.carrierCode) ||
           typeof event.eventId !== 'string' || !event.eventId.trim() || event.eventId.length > 128 ||
           typeof event.trackingNumber !== 'string' || !event.trackingNumber.trim() || event.trackingNumber.length > 80 ||
           !Object.hasOwn(eventStatuses, event.eventType) ||
-          typeof event.occurredAt !== 'string' || !/^\d{4}-\d{2}-\d{2}T.*(?:Z|[+-]\d{2}:\d{2})$/i.test(event.occurredAt) ||
-          !Number.isFinite(Date.parse(event.occurredAt)) ||
+          !isTrackingTimestamp(event.occurredAt) ||
           Date.parse(event.occurredAt) > Date.now() + 5 * 60 * 1000 ||
           (event.message !== undefined && (typeof event.message !== 'string' || !event.message.trim() || event.message.length > 240))
         ) {

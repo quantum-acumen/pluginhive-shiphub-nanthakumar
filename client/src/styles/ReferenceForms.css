@@ -80,6 +80,10 @@ td .carrier-options {
   font-size: 17px;
 }
 
+.reference-layout > .carrier-directory-heading {
+  margin-bottom: 0;
+}
+
 .reference-secondary {
   display: block;
   margin-top: 5px;

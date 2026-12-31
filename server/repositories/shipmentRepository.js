@@ -1,6 +1,9 @@
 import { webhookEvent } from '../db/webhookOutbox.js'
 import { Shipment } from '../models/Shipment.js'
 import { dashboardEvent, withDashboardEvent } from '../db/dashboardEvents.js'
+import { randomUUID } from 'node:crypto'
+
+const pendingDocument = (message) => ({ message, nextAttemptAt: new Date() })
 
 function statusOutbox(status) {
   if (!process.env.OUTBOUND_WEBHOOK_KEY) return {}
@@ -10,9 +13,10 @@ function statusOutbox(status) {
   return { webhookOutbox: { $each: types.map((type) => webhookEvent(type, undefined, status)) } }
 }
 
-function newShipment(shipment) {
+function newShipment(shipment, labelMessage) {
   return {
     ...shipment, ...dashboardEvent('ShipmentLabelCreated'), dashboardRevision: 1,
+    ...(labelMessage ? { labelDocument: pendingDocument(labelMessage) } : {}),
     ...(process.env.OUTBOUND_WEBHOOK_KEY ? {
       webhookOutbox: [webhookEvent('label.generated', shipment.sellerId, shipment.status)],
     } : {}),
@@ -55,12 +59,12 @@ export const shipmentRepository = {
   findByOrder: (orderId) => Shipment.findOne({ orderId }).lean(),
   findByTrackingNumber: (trackingNumber) =>
     Shipment.findOne({ trackingNumber }).lean(),
-  create: (shipment) => Shipment.create(newShipment(shipment)),
-  createIfMissingForOrder: async (shipment) => {
+  create: (shipment, labelMessage) => Shipment.create(newShipment(shipment, labelMessage)),
+  createIfMissingForOrder: async (shipment, labelMessage) => {
     try {
       const result = await Shipment.findOneAndUpdate(
         { orderId: shipment.orderId },
-        { $setOnInsert: newShipment(shipment) },
+        { $setOnInsert: newShipment(shipment, labelMessage) },
         {
           upsert: true,
           new: true,
@@ -79,7 +83,7 @@ export const shipmentRepository = {
       throw error
     }
   },
-  markManifested: (id, manifestReference, manifestCreatedAt, event) =>
+  markManifested: (id, manifestReference, manifestCreatedAt, event, manifestMessage) =>
     Shipment.findOneAndUpdate(
       { _id: id, status: 'LabelCreated', manifestReference: { $exists: false } },
       withDashboardEvent('ShipmentStatusChanged', {
@@ -87,11 +91,32 @@ export const shipmentRepository = {
           status: 'Manifested',
           manifestReference,
           manifestCreatedAt,
+          ...(manifestMessage ? { manifestDocument: pendingDocument(manifestMessage) } : {}),
         },
         $push: { events: event, ...statusOutbox(event.status) },
       }),
       { new: true, runValidators: true },
     ).lean(),
+  queueDocument: (shipmentId, type, message) => {
+    const path = `${type}Document`
+    return Shipment.updateOne({ id: shipmentId, [path]: { $exists: false } }, {
+      $set: { [path]: pendingDocument(message) },
+    }, { timestamps: false })
+  },
+  async claimDocument(type) {
+    const path = `${type}Document`
+    const leaseToken = randomUUID()
+    const shipment = await Shipment.findOneAndUpdate({ [`${path}.nextAttemptAt`]: { $lte: new Date() } }, {
+      $set: { [`${path}.nextAttemptAt`]: new Date(Date.now() + 30_000), [`${path}.leaseToken`]: leaseToken },
+    }, { sort: { [`${path}.nextAttemptAt`]: 1 }, returnDocument: 'after', timestamps: false }).select(path).lean()
+    if (!shipment) return null
+    return { id: shipment._id, leaseToken, message: shipment[path].message }
+  },
+  finishDocument(type, { id, leaseToken }, sent) {
+    const path = `${type}Document`
+    const update = sent ? { $set: { [path]: { sentAt: new Date() } } } : { $unset: { [`${path}.leaseToken`]: 1 } }
+    return Shipment.updateOne({ _id: id, [`${path}.leaseToken`]: leaseToken }, update, { timestamps: false })
+  },
   applyEvent: async (id, allowedStatuses, event) => {
     const result = await applyShipmentEvent({ _id: id }, allowedStatuses, event)
     return result?.rejected ? null : result

@@ -193,7 +193,24 @@ jq -er '.TrackingQueueUrl, .TrackingDlqUrl' "$SHIPHUB_DEPLOY_STATE/events.json"
 
 - **Fixed when** — The queue drains and Prometheus clears the alert.
 
-These two local Prometheus rules show state in Prometheus. The AWS SNS ALARM and OK actions apply to the three CloudWatch alarms. An SNS topic without a confirmed subscriber gives no human notification.
+### Local Prometheus Mappls budget nearly used
+<!-- alarm: ShipHubMapplsBudgetNearlyUsed -->
+
+- **Meaning** — The Order API reported at least 90% of its configured monthly Mappls request budget for five minutes.
+- **Affected users** — Address search can stop when ShipHub or Mappls reaches its limit. Manual address entry remains available.
+
+1. Check the latest usage ratio in local Prometheus.
+
+   ```bash
+   curl -fsS --get --data-urlencode 'query=max(shiphub_mappls_monthly_usage_ratio)' http://127.0.0.1:9090/api/v1/query
+   ```
+
+2. Compare the ratio with the Mappls project console and the server’s `MAPPLS_MONTHLY_LIMIT`. ShipHub counts reserved attempts, and the project console includes usage from every key on the project.
+3. Pause repeated address-search tests and use manual entry if suggestions stop. The ShipHub budget resets at the start of the next UTC month. The API reports the new month’s ratio when it next reserves a request.
+
+- **Fixed when** — The usage ratio falls below 90% and Prometheus clears the alert.
+
+Local alert state is available in Prometheus. The AWS SNS ALARM and OK actions apply to the CloudWatch alarms. Human notifications require a confirmed SNS subscriber.
 
 ## Routine jobs
 

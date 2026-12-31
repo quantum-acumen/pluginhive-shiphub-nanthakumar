@@ -4,7 +4,7 @@ import mongoose from 'mongoose'
 import { randomUUID } from 'node:crypto'
 import { logger } from '../logger.js'
 import { recordOrderCreated } from '../../observability/metrics.js'
-import { HttpError, notFound } from '../errors.js'
+import { duplicateImportRow, HttpError, notFound } from '../errors.js'
 import { orderRepository } from '../repositories/orderRepository.js'
 import { parseOrderListQuery, parseOrderSearchQuery, validateIdempotencyKey, validateOrderInput, validateOrderStatusInput } from '../utils/validations.js'
 import { legacyNumericSellerIdPattern, sellerIdPattern } from '../utils/regex.js';
@@ -198,8 +198,6 @@ export async function createOrder(
 ) {
   // Order Step 09 -> Validate and normalize the create fields, then validate the optional key.
   const data = validateOrderInput(input)
-  // Order Creation Step 03 -> Snapshot the authorized catalog product before computing the idempotency fingerprint.
-  const product = await sellerProductSnapshot(data.productId, sellerId)
   validateIdempotencyKey(idempotencyKey)
   if (!metadata && /^(bulk|integration)\./i.test(idempotencyKey ?? '')) {
     throw new HttpError(400, 'INVALID_IDEMPOTENCY_KEY', 'This idempotency key has a reserved prefix.')
@@ -207,12 +205,32 @@ export async function createOrder(
   // Order Step 10 -> Fingerprint the normalized draft and effective seller so changed intent is detectable on retry.
   // Preserve fingerprints created by earlier versions for structured domestic orders.
   const fingerprint = data.shipmentType ? { ...data, customs: null } : data
-  const hash = requestHash({ ...fingerprint, ...product, ...metadata, sellerId: sellerId ?? null })
+  const { importRowHash, ...orderMetadata } = metadata ?? {}
+  const intent = { ...fingerprint, ...orderMetadata, sellerId: sellerId ?? null }
+  const intentHash = idempotencyKey ? requestHash(intent) : undefined
+  const legacyHash = (product) => requestHash({ ...fingerprint, ...product, ...orderMetadata, sellerId: sellerId ?? null })
+  const replay = async (existing) => {
+    if (existing.requestIntentHash) return replayResult(existing, intentHash, sellerId)
+    const snapshot = data.productId ? { productName: existing.productName, productCategory: existing.productCategory } : {}
+    const savedHash = legacyHash(snapshot)
+    if (!data.productId || existing.sellerId !== sellerId || existing.requestHash === savedHash) {
+      return replayResult(existing, savedHash, sellerId)
+    }
+    // Older orders may have been edited since their original product snapshot was hashed.
+    let currentProduct
+    try { currentProduct = await sellerProductSnapshot(data.productId, sellerId) } catch (error) {
+      if (error.code !== 'PRODUCT_NOT_PERMITTED') throw error
+    }
+    return replayResult(existing, currentProduct ? legacyHash(currentProduct) : savedHash, sellerId)
+  }
   if (idempotencyKey) {
     // Order Step 11 -> Look for a live order in the seller's key scope before inserting.
     const existing = await repository.findByIdempotencyKey(idempotencyKey, sellerId)
-    if (existing) return replayResult(existing, hash, sellerId)
+    if (existing) return replay(existing)
   }
+  const product = await sellerProductSnapshot(data.productId, sellerId)
+  const hash = legacyHash(product)
+  if (importRowHash && await repository.findLegacyImportedRow(hash, sellerId)) throw duplicateImportRow()
 
   try {
     // Order Step 13 -> On a miss, insert the order, hash and key together. Omitting the key opts out of duplicate protection.
@@ -222,7 +240,7 @@ export async function createOrder(
       ...metadata,
       ...(sellerId ? { sellerId } : {}),
       ...(idempotencyKey
-        ? { idempotencyKey, idempotencySellerId: sellerId, requestHash: hash }
+        ? { idempotencyKey, idempotencySellerId: sellerId, requestHash: hash, requestIntentHash: intentHash }
         : {}),
     })
     // Order Step 15 -> Count only a successful insert. The stored order is the replay result.
@@ -232,7 +250,8 @@ export async function createOrder(
     // Order Step 14R -> A concurrent insert may win the unique key. Read the winner and apply the same replay check.
     if (error?.code === 11000 && idempotencyKey) {
       const existing = await repository.findByIdempotencyKey(idempotencyKey, sellerId)
-      if (existing) return replayResult(existing, hash, sellerId)
+      if (existing) return replay(existing)
+      if (importRowHash && error.keyPattern?.importRowHash) throw duplicateImportRow()
       if (error.keyPattern?.idempotencyKey && Object.keys(error.keyPattern).length === 1) {
         throw new HttpError(409, 'IDEMPOTENCY_CONFLICT', 'This idempotency key is unavailable.')
       }
@@ -349,8 +368,7 @@ export async function searchOrders(query, auth, { repository = orderRepository, 
   // Order Filter Step 03 -> Replace any seller filter with the authenticated seller scope.
   if (auth.role === 'seller') filters.sellerId = auth.sellerId
   let rankedIds
-  if (filters.text) {
-    if (!searchIndex) throw new HttpError(503, 'ORDER_SEARCH_UNAVAILABLE', 'Free-text order search is unavailable.')
+  if (filters.text && searchIndex) {
     try {
       rankedIds = await searchIndex.search(filters.text, filters.sellerId)
     } catch (error) {

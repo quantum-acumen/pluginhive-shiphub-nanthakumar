@@ -224,6 +224,7 @@ export function createUserService(repository = userRepository) {
         name: data.name,
         email: data.email,
         password: await hashUserPassword(data.password),
+        passwordVersion: passwordMatches && existing.isActive ? existing.passwordVersion : randomUUID(),
         role: 'admin',
         sellerId: null,
         isActive: true,
@@ -251,7 +252,9 @@ export function createUserService(repository = userRepository) {
         if (!existing) throw notFound('User')
         changes.password = await hashUserPassword(changes.password)
         if (existing.role === 'seller') Object.assign(changes, temporaryPasswordState())
+        else changes.passwordVersion = randomUUID()
       }
+      if (changes.isActive === false && !changes.passwordVersion) changes.passwordVersion = randomUUID()
       let user
       try {
         user = await repository.update(id, changes)
@@ -294,6 +297,7 @@ export function createUserService(repository = userRepository) {
         changes.password = await hashUserPassword(changes.password)
         Object.assign(changes, temporaryPasswordState())
       }
+      if (changes.isActive === false && !changes.passwordVersion) changes.passwordVersion = randomUUID()
       try {
         const updated = await repository.update(
           String(user._id ?? user.id),
@@ -316,7 +320,7 @@ export function createUserService(repository = userRepository) {
       if (!user || user.role !== 'seller') throw notFound('Seller account')
       const updated = await repository.update(
         String(user._id ?? user.id),
-        { isActive },
+        { isActive, ...(!isActive ? { passwordVersion: randomUUID() } : {}) },
       )
       if (!updated) throw notFound('Seller account')
       return toUserResponse(updated)

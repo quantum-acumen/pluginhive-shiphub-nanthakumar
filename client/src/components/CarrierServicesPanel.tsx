@@ -8,7 +8,12 @@ import ErrorMessage from './common/ErrorMessage'
 
 const emptyService = { code: '', name: '' }
 
-export default function CarrierServicesPanel({ carrierId, onChange }: { carrierId: string; onChange: () => void }) {
+export default function CarrierServicesPanel({ carrierId, carrierName, onChange, onClose }: {
+  carrierId: string
+  carrierName: string
+  onChange: () => void
+  onClose?: () => void
+}) {
   const [services, setServices] = useState<CarrierService[]>()
   const [editing, setEditing] = useState<string>()
   const [form, setForm] = useState(emptyService)
@@ -55,7 +60,10 @@ export default function CarrierServicesPanel({ carrierId, onChange }: { carrierI
   }
 
   return <section className="create-form" aria-label="Carrier services">
-    <h3>Carrier services</h3>
+    <div className="rate-service-actions">
+      <h3>Carrier services for {carrierName}</h3>
+      {onClose && <button type="button" className="secondary-button" disabled={busy} onClick={onClose}>Done</button>}
+    </div>
     <ErrorMessage message={error} />
     {services?.length === 0 && <p>No services saved yet.</p>}
     {!!services?.length && <ul>

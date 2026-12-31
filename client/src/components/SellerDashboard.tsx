@@ -14,7 +14,6 @@ import ErrorBoundary from './common/ErrorBoundary'
 import CreateOrderForm from './CreateOrderForm'
 import DashboardOrderDetail from './DashboardOrderDetail'
 import DashboardOrderList from './DashboardOrderList'
-import IntegrationSettings from './IntegrationSettings'
 
 const SellerCarriersPanel = lazy(() => import('./SellerCarriersPanel'))
 const ReferenceManager = lazy(() => import('./ReferenceManager'))
@@ -25,7 +24,6 @@ export default function SellerDashboard() {
   const { user, role, getAccessToken, logout } = useAuth()
   const isAdmin = role === 'admin'
   const [activeSection, setActiveSection] = useState<'orders' | 'sellers' | 'carriers'>('orders')
-  const [integrationsOpen, setIntegrationsOpen] = useState(false)
 
   const showOrders = () => {
     setActiveSection('orders')
@@ -33,12 +31,15 @@ export default function SellerDashboard() {
   }
 
   const sellersState = useDashboardSellers(isAdmin)
-  const { activeSellers, assignedSellerId, setAssignedSellerId, refreshSellers, setSellers } = sellersState
+  const { activeSellers, assignedSellerId, setAssignedSellerId, setSellers } = sellersState
   const { liveStatus, selectedId, list, detail, refreshOrders, addCreatedOrder } = useDashboardOrders({
     isAdmin, ordersActive: activeSection === 'orders', getAccessToken, userId: user?.id, showOrders,
   })
-  const draft = useCreateOrderForm(isAdmin, assignedSellerId, addCreatedOrder)
-  const bulk = useBulkOrderActions(list.orders, (activeSection === 'orders' && !selectedId) || integrationsOpen)
+  const draft = useCreateOrderForm(isAdmin, assignedSellerId, (order) => {
+    addCreatedOrder(order)
+    refreshOrders()
+  })
+  const bulk = useBulkOrderActions(list.orders, activeSection === 'orders' && !selectedId)
 
   function onCreateSellerChange(id: string) {
     setAssignedSellerId(id)
@@ -98,7 +99,6 @@ export default function SellerDashboard() {
             />
             <span className="account-label">{user?.name}</span>
           </span>
-          {!isAdmin && <button className="secondary-button" type="button" onClick={() => setIntegrationsOpen(true)}>Integrations</button>}
           <button className="secondary-button" type="button" onClick={logout}>
             Sign out
           </button>
@@ -109,10 +109,7 @@ export default function SellerDashboard() {
         {activeSection === 'sellers' && isAdmin ? (
           <ErrorBoundary key={"seller-accounts"} title="Seller accounts could not load.">
             <Suspense fallback={<p className="message" role="status">Loading seller accounts…</p>}>
-              <AdminSellersPanel
-                onRefresh={refreshSellers}
-                onSellerChange={setSellers}
-              />
+              <AdminSellersPanel onSellerChange={setSellers} />
             </Suspense>
           </ErrorBoundary>
         ) : activeSection === 'carriers' ? (
@@ -125,18 +122,17 @@ export default function SellerDashboard() {
           <DashboardOrderDetail detail={detail} sellersState={sellersState} isAdmin={isAdmin} showOrders={showOrders} />
         ) : (
           <DashboardOrderList list={list} sellers={sellersState} isAdmin={isAdmin}
-            createOpen={draft.createOpen} createLoading={draft.createLoading} toggleCreate={draft.toggleCreate}
-            setCreateOpen={draft.setCreateOpen} onShowSellers={() => {
-              setActiveSection('sellers')
-              draft.setCreateError(null)
-            }} onImport={() => bulk.setBulkOpen('import')}
+            onCreate={() => {
+              if (isAdmin) setAssignedSellerId(activeSellers[0]?.id ?? '')
+              draft.openCreate()
+            }}
+            onShowSellers={() => setActiveSection('sellers')} onImport={() => bulk.setBulkOpen('import')}
             createForm={draft.createOpen && <CreateOrderForm isAdmin={isAdmin} activeSellers={activeSellers}
               assignedSellerId={assignedSellerId} sellerId={user?.sellerId} onSellerChange={onCreateSellerChange} draft={draft} />}
             bulkToolbar={<BulkOrderToolbar actions={bulk} />} selection={bulk.selection} />
         )}
       </main>
       <BulkOrderDialogs actions={bulk} sellers={isAdmin ? activeSellers : undefined} onChanged={refreshOrders} />
-      {integrationsOpen && <IntegrationSettings webhookEnabled={bulk.webhookEnabled} onClose={() => setIntegrationsOpen(false)} />}
       <ToastContainer />
     </div>
   )

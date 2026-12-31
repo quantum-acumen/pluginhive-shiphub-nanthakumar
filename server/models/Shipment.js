@@ -15,10 +15,19 @@ const shipmentEventSchema = new mongoose.Schema(
   { _id: false },
 )
 
+const documentOutboxSchema = new mongoose.Schema({
+  message: mongoose.Schema.Types.Mixed,
+  nextAttemptAt: Date,
+  leaseToken: String,
+  sentAt: Date,
+}, { _id: false })
+
 const shipmentSchema = new mongoose.Schema(
   {
     ...dashboardEventFields,
     webhookOutbox: webhookOutboxField,
+    labelDocument: documentOutboxSchema,
+    manifestDocument: documentOutboxSchema,
     id: {
       type: String,
       required: true,
@@ -60,10 +69,11 @@ shipmentSchema.index({ orderId: 1 }, { unique: true })
 shipmentSchema.index({ trackingNumber: 1 }, { unique: true })
 shipmentSchema.index({ carrierCode: 1 })
 shipmentSchema.index({ status: 1, orderId: 1 })
-shipmentSchema.index({ 'events.eventId': 1 }, { unique: true, sparse: true })
 
 shipmentSchema.index({ dashboardPending: 1, dashboardChangedAt: 1, _id: 1 })
 
 shipmentSchema.index({ 'webhookOutbox.id': 1 }, { sparse: true })
+shipmentSchema.index({ 'labelDocument.nextAttemptAt': 1 }, { sparse: true })
+shipmentSchema.index({ 'manifestDocument.nextAttemptAt': 1 }, { sparse: true })
 
 export const Shipment = mongoose.model('Shipment', shipmentSchema)

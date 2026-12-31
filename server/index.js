@@ -22,7 +22,10 @@ import { migrateCarrierRateCatalog } from './db/migrations/carrierRateCatalog.js
 import { createRateService } from './services/rateService.js'
 import { createRateCache } from './services/rateCache.js'
 import { createShipmentService } from './services/shipmentService.js'
-import * as orderService from './services/orderService.js'
+import { startShipmentDocumentOutbox } from './services/shipmentDocumentOutbox.js'
+import * as orderOperations from './services/orderService.js'
+import { createMapplsService } from './services/mappls.js'
+import { createMapplsUsageRepository } from './repositories/mapplsUsageRepository.js'
 import { loadConfig } from './config.js'
 import { configureLogger, logger } from './logger.js'
 import { createOutboundWebhooks } from './services/outboundWebhooks.js'
@@ -142,6 +145,9 @@ export async function startServer() {
   }
 
   const quoteCache = createRateCache({ url: config.redisUrl })
+  const authRedis = workerOnly ? undefined : connectAuthRedis(config.redisUrl)
+  const addressSearch = createMapplsService({ ...config.mappls, usage: createMapplsUsageRepository(pool) })
+  const orderService = orderOperations
   const referenceService = createReferenceService(createReferenceRepository(pool), { quoteCache })
   const baseRates = createCarrierBaseRateService({ referenceService, quoteCache, repository: createCarrierRateCatalogRepository(pool) })
   const carrierClient = createCarrierClient({
@@ -216,7 +222,6 @@ export async function startServer() {
     internalSecret: config.internalEventSecret,
   })
   const searchIndex = config.openSearchUrl ? createOrderSearchIndex({ url: config.openSearchUrl }) : null
-  const authRedis = connectAuthRedis(config.redisUrl)
   const app = createApp({
     orderService,
     searchIndex,
@@ -224,6 +229,7 @@ export async function startServer() {
     userService,
     authService,
     authRedis,
+    addressSearch,
     trustProxyHops: config.trustProxyHops,
     loginPrivateKey: config.loginPrivateKey,
     baseRates,
@@ -296,11 +302,12 @@ export async function startServer() {
 
   const stopLocalBulk = localBulk ? startBulkWorker(urls) : undefined
   const stopDashboardProjection = startDashboardProjection({ delayMs: config.projectionDelayMs })
+  const stopDocumentOutbox = trackingQueue ? startShipmentDocumentOutbox(trackingQueue.enqueueEvent) : undefined
   const stopSearchProjection = searchIndex
     ? startOrderSearchProjection(searchIndex, { delayMs: config.searchIndexDelayMs })
     : undefined
   const shutdown = async () => {
-    await Promise.all([stopDashboardProjection(), stopSearchProjection?.(), stopLocalBulk?.()])
+    await Promise.all([stopDashboardProjection(), stopSearchProjection?.(), stopLocalBulk?.(), stopDocumentOutbox?.()])
     await Promise.all([
       new Promise((resolve) => io.close((error) => {
         if (error) logger.error('Failed to close the public API server cleanly:', error)

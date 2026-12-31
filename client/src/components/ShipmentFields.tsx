@@ -1,12 +1,14 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import type { CreateOrderInput, ShippingAddress } from '../types/order'
 import { addSellerProduct, getSellerProducts } from '../api/orders'
 import type { SellerProduct } from '../api/orders'
 import { errorMessage } from '../utils/errorHandler'
 import ErrorMessage from './common/ErrorMessage'
+import AddressAutocomplete from './AddressAutocomplete'
+import type { AddressSuggestion } from './AddressAutocomplete'
 import { defaultPackageDimensions, countriesDiffer, domesticRouteMessage } from '../utils/shipmentDraft'
 
-const emptyAddress: ShippingAddress = { name: '', street: '', city: '', region: '', postalCode: '', countryCode: '' }
+const emptyAddress: ShippingAddress = { name: '', street: '', city: '', region: '', postalCode: '', countryCode: 'IN' }
 const dimensions = [['lengthCm', 'Length'], ['widthCm', 'Width'], ['heightCm', 'Height']] as const
 
 function AddressFields({ title, value, onChange, role }: {
@@ -15,24 +17,62 @@ function AddressFields({ title, value, onChange, role }: {
   onChange: (address: ShippingAddress) => void
   role?: 'sender' | 'receiver'
 }) {
+  const id = useId()
+  const [suggestions, setSuggestions] = useState<AddressSuggestion[]>([])
+  const [selected, setSelected] = useState<AddressSuggestion>()
+  const indian = value.countryCode === 'IN'
+  const choices = selected ? [selected, ...suggestions] : suggestions
+  const states = [...new Set(choices.map(({ region }) => region).filter(Boolean))]
+  const cities = [...new Set(choices.filter(({ region }) => region && region.toLowerCase() === value.region?.trim().toLowerCase())
+    .map(({ city }) => city).filter(Boolean))]
+  const selectionChanged = selected && (['city', 'region', 'postalCode'] as const).some((field) =>
+    selected[field] && selected[field].toLowerCase() !== value[field]?.trim().toLowerCase())
   const regionRequired = ['US', 'CA', 'IN', 'AU'].includes(value.countryCode)
+  const name = ['name', 'Name', 120, true] as const
+  const country = ['countryCode', role ? 'Country code' : 'Two-letter country code', 2, true] as const
   const fields = [
-    ['name', 'Name', 120, true],
-    ['street', 'Street address', 150, true],
+    name, country,
+    ['street', 'Address line 1', 150, true],
+    ['street2', 'Address line 2 (optional)', 150, false],
+    ['region', indian ? 'State or union territory' : 'State or province', 120, regionRequired],
     ['city', 'City', 120, true],
-    ['region', 'State or province', 120, regionRequired],
-    ['postalCode', 'Postal code', 20, regionRequired],
-    ['countryCode', role ? 'Country code' : 'Two-letter country code', 2, true],
+    ['postalCode', indian ? 'PIN code' : 'Postal code', indian ? 6 : 20, regionRequired],
   ] as const
-  const orderedFields = role ? [fields[0], fields[5], ...fields.slice(1, 5)] : fields
   const inputs = <div className={role ? 'form-grid order-address-fields' : 'form-grid'}>
-    {orderedFields.map(([key, label, maxLength, required]) => <label key={key} data-field={key}>
+    {indian && <AddressAutocomplete onResults={setSuggestions} onSelect={(address) => {
+      const { street, city, region, postalCode, countryCode } = address
+      setSelected(address)
+      onChange({ ...value, street, city, region, postalCode, countryCode, locality: undefined })
+    }} />}
+    {fields.map(([key, label, maxLength, required]) => <label key={key} data-field={key}>
       <span>{label}{role && required && <span className="order-field-required" aria-hidden="true"> *</span>}</span>
       <input required={required} maxLength={maxLength} value={value[key] ?? ''}
-        pattern={key === 'countryCode' ? '[A-Za-z]{2}' : undefined}
-        placeholder={role && key === 'countryCode' ? 'e.g. IN' : undefined}
-        onChange={(event) => onChange({ ...value, [key]: key === 'countryCode' ? event.target.value.toUpperCase() : event.target.value })} />
+        pattern={key === 'countryCode' ? '[A-Za-z]{2}' : indian && key === 'postalCode' ? '[1-9][0-9]{5}' : required ? '.*\\S.*' : undefined}
+        inputMode={indian && key === 'postalCode' ? 'numeric' : undefined}
+        list={indian && (key === 'region' || key === 'city') ? `${id}-${key}` : undefined}
+        placeholder={key === 'street2' ? 'Apartment, house number or landmark' : role && key === 'countryCode' ? 'e.g. IN' : undefined}
+        onChange={(event) => {
+          if (key === 'countryCode') {
+            setSuggestions([])
+            setSelected(undefined)
+            onChange({ ...value, countryCode: event.target.value.toUpperCase(), city: '', region: '', postalCode: '', locality: undefined })
+          } else if (indian && key === 'region') {
+            onChange({ ...value, region: event.target.value, city: '', locality: undefined })
+          } else {
+            onChange({ ...value, [key]: event.target.value,
+              ...(['street', 'city', 'region', 'postalCode'].includes(key) ? { locality: undefined } : {}) })
+          }
+        }} />
     </label>)}
+    {indian && <>
+      <datalist id={`${id}-region`}>{states.map((state) => <option key={state} value={state} />)}</datalist>
+      <datalist id={`${id}-city`}>{cities.map((city) => <option key={city} value={city} />)}</datalist>
+      {selectionChanged && <small className="location-message" role="status">
+        This address differs from the selected result. Check the city, state and PIN before saving.
+      </small>}
+      {selected && !selectionChanged && (!value.street || !value.city || !value.region || !value.postalCode) &&
+        <small className="location-message" role="status">Complete the missing address fields manually.</small>}
+    </>}
   </div>
   if (role) return <div className="order-address" data-address={role} role="group" aria-label={title}>
     <h4>{title}</h4>
@@ -136,7 +176,8 @@ export function ProductPicker({ sellerId, value, onChange, compact }: {
       if (adding) void addProduct()
       else setAdding(true)
     }}>{adding ? 'Save product' : 'Add a product'}</button>
-    {adding && <button type="button" className="secondary-button" disabled={saving} onClick={() => setAdding(false)}>Cancel</button>}
+    {adding && <button type="button" className="secondary-button" aria-label={compact ? 'Cancel adding product' : undefined}
+      disabled={saving} onClick={() => setAdding(false)}>Cancel</button>}
   </fieldset>
 }
 

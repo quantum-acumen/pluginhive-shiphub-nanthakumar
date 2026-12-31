@@ -1,10 +1,12 @@
-import { validateTrackingMessage } from './message.js'
+import { carrierEventKey, validateTrackingMessage } from './message.js'
 import { observeWebhookDuration, recordVerifiedDelivery } from '../observability/metrics.js'
 import { injectTrace } from '../observability/tracing.js'
 
 export function createTrackingProcessor({ database, documentStore, orderServiceInternalUrl, internalSecret, fetchImpl = fetch, logger = console }) {
   async function process(rawMessage) {
-    const message = validateTrackingMessage(rawMessage)
+    const valid = validateTrackingMessage(rawMessage)
+    const carrier = valid.type === 'carrier.tracking-received'
+    const message = carrier ? { ...valid, eventId: carrierEventKey(valid.payload.carrierCode, valid.payload.event) } : valid
     const context = { service: 'tracking-service', eventId: message.eventId, correlationId: message.correlationId, eventType: message.type }
     logger.info('Tracking event received', { ...context, outcome: 'received' })
     let started
@@ -19,10 +21,12 @@ export function createTrackingProcessor({ database, documentStore, orderServiceI
       logger.info('Completed tracking event was received again', { ...context, outcome: 'duplicate' })
       return { duplicate: true }
     }
+    if (started.deferred) return { deferred: true }
     let webhookProcessingSeconds
     try {
-      if (message.type === 'carrier.tracking-received') {
+      if (carrier) {
         const { carrierCode, event } = message.payload
+        const { eventId, trackingNumber, eventType, occurredAt, message: note } = event
         const traceContext = injectTrace({})
         // Tracking Step 05 -> Forward the carrier event and trace context to the authenticated private Order Service callback.
         const response = await fetchImpl(new URL('/internal/events/carrier', orderServiceInternalUrl), {
@@ -33,7 +37,8 @@ export function createTrackingProcessor({ database, documentStore, orderServiceI
             'X-Correlation-ID': message.correlationId,
             ...traceContext,
           },
-          body: JSON.stringify({ carrierCode, event }),
+          body: JSON.stringify({ carrierCode, event: { eventId, trackingNumber, eventType, occurredAt, message: note } }),
+          redirect: 'error',
           signal: AbortSignal.timeout(5000),
         })
         if (!response.ok) throw new Error(`Order Service rejected tracking event (${response.status}).`)
@@ -59,7 +64,7 @@ export function createTrackingProcessor({ database, documentStore, orderServiceI
         })
       }
       // Tracking Step 07 -> Record completion after the callback or document write succeeds.
-      await database.finishEvent(message.eventId)
+      await database.finishEvent(message.eventId, started.leaseToken)
       if (webhookProcessingSeconds !== undefined) observeWebhookDuration(webhookProcessingSeconds)
       if (message.type === 'carrier.tracking-received' && message.payload.event.eventType === 'DELIVERED') {
         recordVerifiedDelivery(message.correlationId, { eventId: message.eventId }, (fields) => logger.info('Delivery processed', fields))
@@ -67,7 +72,7 @@ export function createTrackingProcessor({ database, documentStore, orderServiceI
       logger.info('Tracking event processed', { ...context, outcome: 'processed' })
       return { duplicate: false }
     } catch (error) {
-      await database.failEvent(message.eventId, error)
+      await database.failEvent(message.eventId, started.leaseToken, error)
       logger.error('Tracking event processing failed', { ...context, outcome: 'retry', error })
       throw error
     }

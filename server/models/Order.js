@@ -86,6 +86,8 @@ const orderSchema = new mongoose.Schema(
     },
     idempotencyKey: { type: String, select: false },
     requestHash: { type: String, select: false },
+    requestIntentHash: { type: String, select: false },
+    importRowHash: { type: String, select: false },
   },
   { timestamps: { createdAt: true, updatedAt: true } },
 )
@@ -94,6 +96,15 @@ orderSchema.index(
   { sellerId: 1, 'integration.platform': 1, 'integration.storeId': 1, 'integration.externalOrderId': 1 },
   { unique: true, partialFilterExpression: { 'integration.externalOrderId': { $type: 'string' } }, name: 'unique_external_order' },
 )
+orderSchema.index({ idempotencySellerId: 1, importRowHash: 1 }, {
+  name: 'unique_csv_order_by_seller',
+  unique: true,
+  partialFilterExpression: { importRowHash: { $type: 'string' } },
+})
+orderSchema.index({ requestHash: 1, idempotencySellerId: 1 }, {
+  name: 'legacy_import_order_by_request',
+  partialFilterExpression: { source: 'import', requestHash: { $type: 'string' } },
+})
 orderSchema.index({ createdAt: -1, _id: -1 })
 orderSchema.index({ sellerId: 1, createdAt: -1, _id: -1 })
 orderSchema.index({ status: 1, shipmentDate: 1 })

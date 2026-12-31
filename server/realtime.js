@@ -2,12 +2,12 @@ import { createClient } from 'redis'
 import { logger } from './logger.js'
 import { Server as SocketIOServer } from 'socket.io'
 
-export function attachSocketServer(server, { clientOrigin, authService }) {
+export function attachSocketServer(server, { clientOrigin, authService, recheckMs = 30_000 }) {
   const io = new SocketIOServer(server, { cors: { origin: clientOrigin, credentials: true } })
   io.use(async (socket, next) => {
     try {
       const token = socket.handshake.auth?.token
-      const identity = await authService.authenticate(typeof token === 'string' ? `Bearer ${token}` : '')
+      const identity = await authService.authenticate(typeof token === 'string' ? `Bearer ${token}` : '', { includeExpiry: true })
       socket.data.identity = identity
       next()
     } catch {
@@ -16,6 +16,30 @@ export function attachSocketServer(server, { clientOrigin, authService }) {
   })
   io.on('connection', (socket) => {
     const identity = socket.data.identity
+    const disconnect = () => socket.disconnect(true)
+    const expiresIn = (identity.expiresAt ?? Infinity) - Date.now()
+    if (expiresIn <= 0) return disconnect()
+    const expiry = Number.isFinite(expiresIn) ? setTimeout(disconnect, expiresIn) : undefined
+    const authorization = `Bearer ${socket.handshake.auth.token}`
+    let stopped = false
+    let recheck
+    const verify = async () => {
+      try {
+        const current = await authService.authenticate(authorization)
+        if (current.userId !== identity.userId || current.role !== identity.role || current.sellerId !== identity.sellerId) {
+          return disconnect()
+        }
+        if (!stopped) recheck = setTimeout(verify, recheckMs)
+      } catch {
+        disconnect()
+      }
+    }
+    recheck = setTimeout(verify, recheckMs)
+    socket.once('disconnect', () => {
+      stopped = true
+      clearTimeout(expiry)
+      clearTimeout(recheck)
+    })
     if (identity.role === 'seller' && identity.sellerId) socket.join(`seller:${identity.sellerId}`)
     if (identity.role === 'admin') socket.join('admins')
   })

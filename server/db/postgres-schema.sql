@@ -337,3 +337,10 @@ CREATE TABLE IF NOT EXISTS carrier_rate_history (
   after JSONB NOT NULL CHECK (jsonb_typeof(after) = 'object'),
   PRIMARY KEY (rate_configuration_id, revision)
 );
+
+CREATE TABLE IF NOT EXISTS mappls_request_usage (
+  month DATE PRIMARY KEY,
+  requests INTEGER NOT NULL CHECK (requests > 0),
+  minute TIMESTAMP NOT NULL,
+  minute_requests INTEGER NOT NULL CHECK (minute_requests > 0)
+);

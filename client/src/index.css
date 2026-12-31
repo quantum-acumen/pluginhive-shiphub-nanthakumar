@@ -223,7 +223,8 @@ h1 {
   gap: 16px;
 }
 
-.form-grid label {
+.form-grid label,
+.address-autocomplete label {
   display: grid;
   gap: 7px;
   color: #52617a;
@@ -232,7 +233,8 @@ h1 {
 }
 
 .form-grid input,
-.form-grid select {
+.form-grid select,
+.address-autocomplete input {
   width: 100%;
   min-width: 0;
   padding: 10px 11px;
@@ -245,7 +247,8 @@ h1 {
 }
 
 .form-grid input:focus,
-.form-grid select:focus {
+.form-grid select:focus,
+.address-autocomplete input:focus {
   border-color: #6a8ce5;
   outline: 3px solid rgb(35 86 216 / 12%);
 }
@@ -557,12 +560,6 @@ td {
   margin: 0;
   padding: 0;
   min-width: 0;
-}
-
-.order-create-form {
-  display: grid;
-  gap: 16px;
-  margin-bottom: 24px;
 }
 
 @media (max-width: 640px) {

@@ -1,0 +1,92 @@
+html:has(.creation-dialog:modal),
+body:has(.creation-dialog:modal) {
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
+.creation-dialog {
+  --dialog-border: #dce2eb;
+  --dialog-gutter: clamp(0.875rem, 3vw, 1.5rem);
+  box-sizing: border-box;
+  width: min(42rem, calc(100% - 1.5rem));
+  max-width: none;
+  max-height: calc(100dvh - 1.5rem);
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--dialog-border);
+  border-radius: 1rem;
+  background: #fff;
+  color: #17233c;
+  color-scheme: light;
+}
+
+.creation-dialog-wide {
+  width: min(70rem, calc(100% - 1.5rem));
+}
+
+.creation-dialog::backdrop {
+  background: rgb(15 23 42 / 55%);
+}
+
+.creation-dialog-form {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  max-height: calc(100dvh - 1.5rem - 2px);
+}
+
+.creation-dialog-header,
+.creation-dialog-footer {
+  padding: 0.875rem var(--dialog-gutter);
+}
+
+.creation-dialog-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  border-bottom: 1px solid var(--dialog-border);
+}
+
+.creation-dialog-header h2 {
+  margin: 0;
+  font-size: 1.125rem;
+}
+
+.creation-dialog-close {
+  display: grid;
+  place-items: center;
+  width: 2.25rem;
+  height: 2.25rem;
+  padding: 0;
+}
+
+.creation-dialog-body {
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: var(--dialog-gutter);
+  background: #f8faff;
+}
+
+.creation-dialog-fields {
+  display: grid;
+  gap: 1rem;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.creation-dialog-footer {
+  border-top: 1px solid var(--dialog-border);
+}
+
+.creation-dialog-footer .form-actions {
+  justify-content: flex-end;
+  margin: 0;
+}
+
+@media (max-width: 480px) {
+  .creation-dialog-fields > .form-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

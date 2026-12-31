@@ -16,9 +16,35 @@ const searchSorts = {
   createdOldest: { createdAt: 1, _id: 1 },
 }
 
-export function orderSearchFilter({ customerName, sellerId, status, shipmentDate, orderId, createdAt, productName, shipmentType, source }) {
+function orderTextPattern(text) {
+  const literal = escapeRegex(text)
+  const characters = [...text]
+  if (characters.length < 4 || characters.length > 32 || !/^[\p{L}\p{M}\p{N}]+$/u.test(text)) {
+    return literal
+  }
+
+  const wordCharacter = '[\\p{L}\\p{M}\\p{N}]'
+  const edits = [text + wordCharacter]
+  for (const [index, character] of characters.entries()) {
+    const prefix = characters.slice(0, index).join('')
+    const suffix = characters.slice(index + 1).join('')
+    edits.push(
+      prefix + wordCharacter + character + suffix,
+      prefix + suffix,
+      prefix + wordCharacter + suffix,
+    )
+    const next = characters[index + 1]
+    if (next && next !== character) edits.push(prefix + next + character + characters.slice(index + 2).join(''))
+  }
+  // Keep substring matching for exact text and apply typo tolerance to whole words.
+  return literal + '|(?<!' + wordCharacter + ')(?:' + edits.join('|') + ')(?!' + wordCharacter + ')'
+}
+
+export function orderSearchFilter({ customerName, sellerId, status, shipmentDate, orderId, createdAt, productName, shipmentType, source }, text) {
+  const textMatch = text ? { $regex: orderTextPattern(text), $options: 'i' } : undefined
   return {
     ...liveOrder,
+    ...(textMatch ? { $or: [{ customerName: textMatch }, { productName: textMatch }] } : {}),
     ...(customerName ? { customerName: { $regex: escapeRegex(customerName), $options: 'i' } } : {}),
     ...(sellerId ? { sellerId } : {}),
     ...(status ? { status } : {}),
@@ -48,7 +74,7 @@ export function shipmentSearchPipeline({ carrier, trackingNumber, shipmentStatus
       let: { shipmentSellerId: '$sellerId' },
       pipeline: [
         { $match: { ...orderFilter, $expr: { $eq: ['$sellerId', '$$shipmentSellerId'] } } },
-        { $unset: ['generatedLabel', 'requestHash', 'idempotencyKey', 'idempotencySellerId'] },
+        { $unset: ['generatedLabel', 'requestHash', 'requestIntentHash', 'idempotencyKey', 'idempotencySellerId'] },
         { $set: { shippingLabelGenerated: true } },
       ],
       as: 'order',
@@ -161,9 +187,16 @@ export const orderRepository = {
         { idempotencySellerId: { $exists: false }, sellerId },
       ],
     })
-      .select('+requestHash +idempotencyKey')
+      .select('+requestHash +requestIntentHash +idempotencyKey')
       .lean()
   },
+  findImportedRowHashes: (hashes, sellerId) => Order.distinct('importRowHash', {
+    idempotencySellerId: sellerId, importRowHash: { $in: hashes, $type: 'string' },
+  }),
+  findLegacyImportedRow: (hash, sellerId) => Order.exists({
+    source: 'import', requestHash: { $eq: hash, $type: 'string' }, importRowHash: { $exists: false },
+    $or: [{ idempotencySellerId: sellerId }, { idempotencySellerId: { $exists: false }, sellerId }],
+  }),
   // Order Step 14 -> One MongoDB insert stores the order and its pending OrderCreated projection revision. Creation uses no SQS publish.
   create: (order) => Order.create({
     ...order, ...dashboardEvent('OrderCreated'), dashboardRevision: 1,
@@ -246,13 +279,13 @@ export const orderRepository = {
       { _id: id, ...liveOrder, status: 'Pending', 'selectedRate.rateId': { $exists: false } },
       withDashboardEvent('OrderDeleted', {
         $set: { dashboardDeleted: true },
-        $unset: { idempotencyKey: 1, idempotencySellerId: 1, requestHash: 1 },
+        $unset: { idempotencyKey: 1, idempotencySellerId: 1, requestHash: 1, requestIntentHash: 1, importRowHash: 1 },
       }),
       { returnDocument: 'after' },
     ).lean(),
   searchOrders: async (query, page = 1, limit = 10, rankedIds) => {
     const skip = (page - 1) * limit
-    const filter = orderSearchFilter(query)
+    const filter = orderSearchFilter(query, rankedIds ? undefined : query.text)
     const viaShipment = Boolean(query.carrier || query.trackingNumber || query.shipmentStatus || query.service)
     const searchSort = searchSorts[query.sort ?? 'shipmentNewest']
     let data

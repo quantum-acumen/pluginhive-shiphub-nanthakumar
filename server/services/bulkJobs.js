@@ -1,8 +1,8 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import mongoose from 'mongoose'
 import { GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3'
 import { BulkJob } from '../models/BulkJob.js'
-import { HttpError, notFound } from '../errors.js'
+import { duplicateImportRow, HttpError, notFound } from '../errors.js'
 import { requestHash } from '../utils/commons.js'
 import { validateIdempotencyKey, validateOrderInput } from '../utils/validations.js'
 import { externalOrder } from './externalOrder.js'
@@ -18,6 +18,31 @@ const completed = ['Completed', 'Completed with errors', 'Failed']
 const eligibilityErrors = new Set(['LABEL_REQUEST_CONFLICT', 'ORDER_CHANGED_DURING_LABEL'])
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 export const bulkLeaseMs = 90_000
+
+const duplicateUpload = () => new HttpError(409, 'DUPLICATE_BULK_UPLOAD',
+  'This file has already been uploaded. Please upload a different file.')
+
+function prepareCsvRows(entries) {
+  const firstRows = new Map()
+  const rows = entries.map((entry, index) => {
+    if (entry.error) return entry
+    try {
+      const order = validateOrderInput(entry.input)
+      // The catalog supplies these labels when a product ID is present.
+      const importRowHash = requestHash(order.productId ? { ...order, productName: undefined, productCategory: undefined } : order)
+      const firstRow = firstRows.get(importRowHash)
+      if (firstRow !== undefined) {
+        return { duplicateRow: duplicateImportRow(`This row duplicates row ${firstRow} in this file.`) }
+      }
+      firstRows.set(importRowHash, index + 1)
+      return { ...entry, order, importRowHash }
+    } catch (error) {
+      if (!(error instanceof HttpError)) throw error
+      return { validationError: error }
+    }
+  })
+  return { rows, hashes: [...firstRows.keys()] }
+}
 
 function summarize(job) {
   const rows = job.rows.map(({ state, orderId, code, message }, index) => ({
@@ -71,12 +96,14 @@ export function createBulkJobs({ bucket, region, orderService, shipmentService, 
     let details
     let rows
     let labelDimensions
+    let uploadHash
     if (kind === 'import') {
       const { format, content, dryRun = true } = input
       if (typeof dryRun !== 'boolean') throw new HttpError(400, 'INVALID_DRY_RUN', 'dryRun must be true or false.')
       if (external && format !== 'json') throw new HttpError(400, 'JSON_REQUIRED', 'External bulk orders require JSON.')
       rows = parseBulkUpload(format, content).map(() => ({ state: 'pending' }))
       details = { format, external, mode: dryRun ? 'validate' : 'execute', objectKey: `imports/${requestHash({ identity, content })}.${format}` }
+      if (format === 'csv') uploadHash = createHash('sha256').update(content).digest('hex')
     } else {
       const { orderIds, policy = 'selected', dimensionsByOrder } = input
       if (!['selected', 'cheapest'].includes(policy)) throw new HttpError(400, 'INVALID_LABEL_POLICY', 'Choose a supported rate policy.')
@@ -107,19 +134,30 @@ export function createBulkJobs({ bucket, region, orderService, shipmentService, 
     const existing = await replay()
     if (existing) return summarize(existing)
 
-    // Persist the private file first. Identical concurrent submissions use the same object key.
+    if (uploadHash) {
+      if (await jobs.exists({ sellerId, uploadHash: { $eq: uploadHash, $type: 'string' } })) {
+        const winner = await replay()
+        if (winner) return summarize(winner)
+        throw duplicateUpload()
+      }
+      // Keep the original request fingerprint for replays of jobs created by older releases.
+      details.objectKey = `imports/${requestHash({ sellerId, uploadHash })}.csv`
+    }
+    // Publishable jobs always point to a stored file. Concurrent uploads of the same content share the object.
     if (details.objectKey) await s3.send(new PutObjectCommand({
       Bucket: bucket, Key: details.objectKey, Body: input.content, ContentType: 'application/octet-stream',
     }))
     try {
       return summarize(await jobs.create({
-        ...identity, ...details, fingerprint, rows, status: 'Queued', publishAfter: new Date(), correlationId, traceContext: injectTrace({}),
+        ...identity, ...details, ...(uploadHash ? { uploadHash } : {}), fingerprint, rows,
+        status: 'Queued', publishAfter: new Date(), correlationId, traceContext: injectTrace({}),
       }))
     } catch (error) {
       if (error.code !== 11000) throw error
       const winner = await replay()
-      if (!winner) throw error
-      return summarize(winner)
+      if (winner) return summarize(winner)
+      if (uploadHash && error.keyPattern?.uploadHash) throw duplicateUpload()
+      throw error
     }
   }
 
@@ -170,6 +208,7 @@ export function createBulkJobs({ bucket, region, orderService, shipmentService, 
     try {
       await update({ $set: { status: job.mode === 'validate' ? 'Validating' : 'Processing' }, $unset: { dispatchDelayed: 1 } })
       let source
+      let importedHashes
       if (job.objectKey) {
         try {
           const object = await s3.send(new GetObjectCommand({ Bucket: bucket, Key: job.objectKey }))
@@ -178,9 +217,14 @@ export function createBulkJobs({ bucket, region, orderService, shipmentService, 
           if (error.name !== 'NoSuchKey' && ![400, 413].includes(error.status)) throw error
           const rows = job.rows.map((row) => row.state === 'pending'
             ? { ...row, state: 'invalid', code: 'UPLOAD_UNAVAILABLE', message: 'The import file is unavailable. Upload it again.' } : row)
-          await update({ $set: { rows, status: 'Failed' }, $unset: { publishAfter: 1 } })
+          await update({ $set: { rows, status: 'Failed' }, $unset: { publishAfter: 1, uploadHash: 1 } })
           await notifyProgress()
           return
+        }
+        if (job.format === 'csv') {
+          const csv = prepareCsvRows(source)
+          source = csv.rows
+          importedHashes = new Set(csv.hashes.length ? await orderRepository.findImportedRowHashes(csv.hashes, job.sellerId) : [])
         }
       }
       for (const [index, row] of job.rows.entries()) {
@@ -198,9 +242,13 @@ export function createBulkJobs({ bucket, region, orderService, shipmentService, 
               if (previous && previous.sellerId === job.sellerId) orderId = String(previous._id)
               else if (previous) throw new HttpError(409, 'ORDER_REASSIGNED', 'The previously imported order is assigned to another seller.')
               else {
+                if (entry.validationError) throw entry.validationError
+                if (entry.duplicateRow) throw entry.duplicateRow
+                if (importedHashes?.has(entry.importRowHash)) throw duplicateImportRow()
                 await requireActiveSeller(job.sellerId)
                 const { order: input, metadata } = job.external ? externalOrder(entry.input) : { order: entry.input, metadata: { source: 'import' } }
-                const order = validateOrderInput(input)
+                if (entry.importRowHash) metadata.importRowHash = entry.importRowHash
+                const order = entry.order ?? validateOrderInput(input)
                 Object.assign(order, await sellerProductSnapshot(order.productId, job.sellerId))
                 if (order.dimensions) await rateService.requireAvailability(order, job.sellerId)
                 if (job.mode === 'execute') {

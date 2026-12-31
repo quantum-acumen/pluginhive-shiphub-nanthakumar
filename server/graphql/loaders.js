@@ -33,6 +33,12 @@ function createBatchLoader(batchLoad) {
 }
 
 async function getSellerAccountsByIds(userService, ids) {
+  if (typeof userService?.getSellerStatuses === 'function') {
+    const supported = ids.filter((id) => sellerUuidPattern.test(id) || legacyNumericSellerIdPattern.test(id))
+    const rows = supported.length ? await userService.getSellerStatuses(supported) : []
+    const byId = new Map(rows.map((row) => [String(row.sellerId), row]))
+    return ids.map((id) => byId.get(id) ?? null)
+  }
   return Promise.all(ids.map(async (id) => {
     const supportsAccounts =
       sellerUuidPattern.test(String(id)) || legacyNumericSellerIdPattern.test(String(id))

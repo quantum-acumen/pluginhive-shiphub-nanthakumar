@@ -37,7 +37,7 @@ function url(env, name, fallback) {
   if (!value) throw new Error(`${name} is required.`)
   try {
     const parsed = new URL(value)
-    if (!['http:', 'https:'].includes(parsed.protocol)) throw new Error()
+    if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password || parsed.hash || parsed.search) throw new Error()
   } catch {
     throw new Error(`${name} must be a valid HTTP or HTTPS URL.`)
   }
@@ -85,7 +85,7 @@ export function loadConfig(env = process.env, { worker = false, bulkWorker = fal
   }
   const adminPassword = useDevAdminPassword
     ? secret(env, 'DEV_ADMIN_PASSWORD', { minimumBytes: 8 })
-    : secret(env, 'ADMIN_PASSWORD', { required: nodeEnv === 'production', minimumBytes: 12 })
+    : secret(env, 'ADMIN_PASSWORD', { required: nodeEnv === 'production' && !worker, minimumBytes: 12 })
   if (Boolean(adminEmail) !== Boolean(adminPassword)) {
     throw new Error('ADMIN_EMAIL and ADMIN_PASSWORD must be configured together.')
   }
@@ -150,6 +150,11 @@ export function loadConfig(env = process.env, { worker = false, bulkWorker = fal
       ? url(env, 'TRACKING_SERVICE_INTERNAL_URL')
       : null,
     redisUrl,
+    mappls: {
+      key: worker ? null : env.MAPPLS_WORLD_API_KEY?.trim() || null,
+      monthlyLimit: integer(env, 'MAPPLS_MONTHLY_LIMIT', 45000, { maximum: 45000 }),
+      timeoutMs: integer(env, 'MAPPLS_TIMEOUT_MS', 2500, { maximum: 5000 }),
+    },
     openSearchUrl: env.OPENSEARCH_URL?.trim() ? url(env, 'OPENSEARCH_URL') : null,
     searchIndexDelayMs: integer(env, 'SEARCH_INDEX_DELAY_MS', 0, { minimum: 0, maximum: 60000 }),
     trackingVisibilityTimeoutSeconds: integer(env, 'TRACKING_VISIBILITY_TIMEOUT_SECONDS', 60, { maximum: 43200 }),

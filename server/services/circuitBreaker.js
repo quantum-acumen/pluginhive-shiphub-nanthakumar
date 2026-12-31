@@ -3,6 +3,7 @@ export function createCircuitBreaker({
   resetAfterMs = 15000,
   now = Date.now,
   onStateChange = () => {},
+  shouldCountFailure = () => true,
 } = {}) {
   let failures = 0
   let openedAt = 0
@@ -47,7 +48,10 @@ export function createCircuitBreaker({
         return result
       } catch (error) {
         if (generation === operationGeneration) {
-          if (isProbe && state === 'half-open') {
+          if (!shouldCountFailure(error)) {
+            failures = 0
+            if (isProbe) transition('closed')
+          } else if (isProbe && state === 'half-open') {
             failures = threshold
             openedAt = now()
             transition('open')

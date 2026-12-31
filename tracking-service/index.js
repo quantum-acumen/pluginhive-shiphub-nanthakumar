@@ -6,7 +6,7 @@ import { createDocumentStore } from './s3.js'
 import { createTrackingProcessor } from './processor.js'
 import { createTrackingHttpApp } from './httpApp.js'
 import { createStructuredLogger } from '../observability/logger.js'
-import { SpanKind } from '@opentelemetry/api'
+import { context, SpanKind } from '@opentelemetry/api'
 import { startTracing, stopTracing, extractTrace, startSpan } from '../observability/tracing.js'
 import { recordOperationFailure, setQueueDepth } from '../observability/metrics.js'
 
@@ -23,6 +23,10 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) {
 const host = process.env.TRACKING_SERVICE_HOST ?? '0.0.0.0'
 const region = required('AWS_REGION')
 const queueUrl = required('TRACKING_QUEUE_URL')
+const visibilityTimeout = Number(process.env.TRACKING_VISIBILITY_TIMEOUT_SECONDS ?? 60)
+if (!Number.isInteger(visibilityTimeout) || visibilityTimeout < 1 || visibilityTimeout > 43_200) {
+  throw new Error('TRACKING_VISIBILITY_TIMEOUT_SECONDS must be an integer from 1 to 43200.')
+}
 const dlqUrl = process.env.TRACKING_DLQ_URL?.trim()
 const internalSecret = required('INTERNAL_EVENT_SECRET')
 const internalUrl = required('ORDER_SERVICE_INTERNAL_URL')
@@ -76,7 +80,9 @@ async function main() {
     documentStore: documents,
     internalSecret,
     signedUrlSeconds: Number(process.env.TRACKING_SIGNED_URL_SECONDS ?? 300),
-    checkQueue: async () => sqs.send(new GetQueueAttributesCommand({ QueueUrl: queueUrl, AttributeNames: ['QueueArn'] })),
+    checkQueue: async () => sqs.send(new GetQueueAttributesCommand({ QueueUrl: queueUrl, AttributeNames: ['QueueArn'] }),
+      { abortSignal: AbortSignal.timeout(5000) }),
+    checkStorage: documents.check,
   })
   const server = createServer(app)
   await new Promise((resolve, reject) => {
@@ -84,6 +90,12 @@ async function main() {
     server.listen(port, host, resolve)
   })
   logger.info('Tracking Service started', { host, port, outcome: 'started' })
+  const checkStorage = () => documents.check().catch((error) => {
+    logger.warn('Tracking storage probe failed', { code: error.name })
+  })
+  void checkStorage()
+  const storageChecks = setInterval(checkStorage, 30_000)
+  storageChecks.unref()
   const processor = createTrackingProcessor({
     database: db,
     documentStore: documents,
@@ -92,7 +104,8 @@ async function main() {
     logger,
   })
   let stopping = false
-  const stop = () => { stopping = true }
+  const stopPolling = new AbortController()
+  const stop = () => { stopping = true; stopPolling.abort(); clearInterval(storageChecks) }
   process.once('SIGINT', stop)
   process.once('SIGTERM', stop)
   while (!stopping) {
@@ -103,10 +116,11 @@ async function main() {
         QueueUrl: queueUrl,
         MaxNumberOfMessages: 10,
         WaitTimeSeconds: 20,
-        VisibilityTimeout: Number(process.env.TRACKING_VISIBILITY_TIMEOUT_SECONDS ?? 60),
+        VisibilityTimeout: visibilityTimeout,
         AttributeNames: ['ApproximateReceiveCount'],
-      }))
+      }), { abortSignal: AbortSignal.any([stopPolling.signal, AbortSignal.timeout(25_000)]) })
     } catch (error) {
+      if (stopping) break
       logger.error('Failed to receive tracking messages', { outcome: 'receive_failed', error })
       await new Promise((resolve) => setTimeout(resolve, 3000))
       continue
@@ -120,12 +134,12 @@ async function main() {
         envelope = JSON.parse(message.Body ?? '')
         attributes.correlationId = envelope?.correlationId ?? ''
         const parent = envelope?.traceContext ? extractTrace(envelope.traceContext) : undefined
-        if (parent) {
-          const { context } = await import('@opentelemetry/api')
-          await context.with(parent, () => startSpan('tracking.process', () => processor.process(envelope), attributes, SpanKind.CONSUMER))
-        } else await startSpan('tracking.process', () => processor.process(envelope), attributes, SpanKind.CONSUMER)
+        const processEvent = () => startSpan('tracking.process', () => processor.process(envelope), attributes, SpanKind.CONSUMER)
+        const result = parent ? await context.with(parent, processEvent) : await processEvent()
+        if (result.deferred) return
         // Tracking Step 08 -> Acknowledge the message after processing succeeds. Unacknowledged work can be delivered again.
-        await sqs.send(new DeleteMessageCommand({ QueueUrl: queueUrl, ReceiptHandle: message.ReceiptHandle }))
+        await sqs.send(new DeleteMessageCommand({ QueueUrl: queueUrl, ReceiptHandle: message.ReceiptHandle }),
+          { abortSignal: AbortSignal.timeout(5000) })
       } catch (error) {
         recordOperationFailure()
         logger.error('Tracking message processing failed', {

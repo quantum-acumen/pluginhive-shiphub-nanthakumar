@@ -23,8 +23,10 @@ export interface PackageDimensions {
 export type ShipmentType = 'DOMESTIC' | 'INTERNATIONAL'
 
 export interface ShippingAddress {
+  locality?: string | null
   name: string
   street: string
+  street2?: string | null
   city: string
   region?: string
   postalCode?: string

@@ -15,10 +15,16 @@ test('tracking webhook producer queues the validated envelope without processing
   expect(queued).toEqual(expect.objectContaining({
     type: 'carrier.tracking-received',
     version: 1,
-    eventId: 'carrier:event-1',
+    eventId: expect.stringMatching(/^carrier:v2:[a-f0-9]{64}$/),
     occurredAt: event.occurredAt,
     correlationId: 'correlation-1',
     payload: { event, carrierCode: 'swiftship' },
   }))
   expect(Number.isFinite(Date.parse(queued.queuedAt))).toBe(true)
+  await queue.enqueue(event, 'SwiftShip', 'another-correlation')
+  expect(JSON.parse(command.input.MessageBody).eventId).toBe(queued.eventId)
+  await queue.enqueue(event, 'another-carrier', 'another-correlation')
+  expect(JSON.parse(command.input.MessageBody).eventId).not.toBe(queued.eventId)
+  await queue.enqueue({ ...event, trackingNumber: 'TRK-2' }, 'swiftship', 'another-correlation')
+  expect(JSON.parse(command.input.MessageBody).eventId).not.toBe(queued.eventId)
 })

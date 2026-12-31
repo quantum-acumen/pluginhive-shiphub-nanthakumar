@@ -465,6 +465,7 @@ Resources:
   BulkOrdersWorker:
     Type: AWS::ECS::Service
     Condition: RunWorkers
+    DependsOn: WorkerTelemetry
     Properties:
       Cluster:
         Ref: ClusterName
@@ -772,6 +773,7 @@ Resources:
   BulkLabelsWorker:
     Type: AWS::ECS::Service
     Condition: RunWorkers
+    DependsOn: WorkerTelemetry
     Properties:
       Cluster:
         Ref: ClusterName

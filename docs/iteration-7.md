@@ -18,7 +18,7 @@ The Tracking Service consumes versioned events from SQS, owns its PostgreSQL eve
 
 ## Communication and contract
 
-The Order Service publishes messages to the tracking SQS queue. The Tracking Service long-polls that queue, stores a message as processing, performs the event-specific action, records completion, and only then deletes the message. Carrier tracking events are applied through the Order Service's private authenticated callback. Label/manifest events are written to S3 and indexed in the Tracking Service database. A seller asks the Order Service for a document link; after checking ownership, the Order Service asks the Tracking Service to create a short-lived presigned URL.
+The Order Service saves pending label and manifest events with the shipment and publishes them to SQS from a retrying outbox. The Tracking Service claims each event with a 60-second PostgreSQL lease and deletes the SQS message after recording completion. Carrier tracking events use the Order Service's private authenticated callback. Label and manifest events are written to S3 and indexed in the Tracking Service database. For downloads, the Order Service verifies ownership and the Tracking Service checks the object before issuing a short-lived presigned URL.
 
 For an in-app manifest preview, the Order Service checks ownership and reads the saved manifest metadata from the shipment. The preview is available as soon as the manifest has been created. Signed download links become available after the Tracking Service archives and indexes the document.
 

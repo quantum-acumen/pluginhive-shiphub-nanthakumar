@@ -41,6 +41,14 @@ export default function IntegrationSettings({ onClose, webhookEnabled }: { onClo
   const [busy, setBusy] = useState(true)
   const [error, setError] = useState('')
   const [armed, setArmed] = useState<{ id: string; action: 'rotate' | 'revoke' | 'remove' }>()
+  const [now, setNow] = useState(Date.now)
+  useEffect(() => {
+    const nextExpiry = Math.min(...keys.filter((key) => !key.revokedAt)
+      .map((key) => Date.parse(key.expiresAt)).filter((expiresAt) => expiresAt > now))
+    if (!Number.isFinite(nextExpiry)) return
+    const timer = window.setTimeout(() => setNow(Date.now()), Math.min(2_147_483_647, Math.max(0, nextExpiry - Date.now())))
+    return () => window.clearTimeout(timer)
+  }, [keys, now])
   const refresh = async () => Promise.all([
     request<Key[]>(root + '/keys').then(setKeys),
     webhookEnabled ? request<Webhook[]>(root + '/webhooks').then(setWebhooks) : undefined,
@@ -95,7 +103,7 @@ export default function IntegrationSettings({ onClose, webhookEnabled }: { onClo
         <button type="submit" className="create-button" disabled={busy}>Create key</button>
       </form>
       <ul>{keys.map((key) => {
-        const expired = new Date(key.expiresAt).getTime() <= Date.now()
+        const expired = Date.parse(key.expiresAt) <= now
         return <li key={key.id}>{key.name} · {key.prefix}… · {key.scopes.join(', ')} · {key.revokedAt ? 'Revoked' : expired ? 'Expired' : 'Expires ' + new Date(key.expiresAt).toLocaleDateString()}
           {key.lastUsedAt && <span> · Last used {new Date(key.lastUsedAt).toLocaleString()}</span>}
           {!key.revokedAt && !expired && <>

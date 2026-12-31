@@ -106,7 +106,7 @@ export function createAuthService({
     }
   }
 
-  async function authenticate(authorization) {
+  async function authenticate(authorization, { includeExpiry = false } = {}) {
     // Order Step 06 -> Verify the bearer JWT and check the current MongoDB account, role and linked seller before admitting the request.
     const claims = verifyAccessToken(bearerToken(authorization), secret)
     // Order Failure -> Reject a disabled account or claims that no longer match the stored identity.
@@ -116,9 +116,9 @@ export function createAuthService({
       !user.isActive ||
       !['admin', 'seller'].includes(user.role) ||
       user.role !== claims.role ||
+      user.passwordVersion !== claims.passwordVersion ||
       (user.role === 'seller' &&
-        (user.mustChangePassword === true || user.passwordVersion !== claims.passwordVersion ||
-          user.sellerId !== claims.sellerId)) ||
+        (user.mustChangePassword === true || user.sellerId !== claims.sellerId)) ||
       (user.role === 'admin' && user.sellerId)
     ) {
       throw new HttpError(401, 'UNAUTHORIZED', 'A valid bearer token is required.')
@@ -131,6 +131,7 @@ export function createAuthService({
       userId: String(user._id ?? user.id),
       sellerId: user.sellerId,
       role: user.role,
+      ...(includeExpiry ? { expiresAt: claims.exp * 1000 } : {}),
     }
   }
 

@@ -32,10 +32,14 @@ export async function request<T>(
   // Order Step 04A.3 -> Attach the session JWT before fetch. The create form owns retries of this mutation.
   if (token && !headers.has('Authorization')) headers.set('Authorization', `Bearer ${token}`)
   // Error Handling Step 01 -> request sends REST requests and the POST /graphql transport.
+  const deadline = AbortSignal.timeout(30_000)
+  const signal = init.signal ? AbortSignal.any([init.signal, deadline]) : deadline
+  const timeoutError = () => new ApiError('The request timed out. Please try again.', { code: 'REQUEST_TIMEOUT' })
   let response: Response
   try {
-    response = await fetch(`${apiBaseUrl}${path}`, { ...init, headers })
+    response = await fetch(`${apiBaseUrl}${path}`, { ...init, headers, signal })
   } catch {
+    if (deadline.aborted) throw timeoutError()
     throw new ApiError('Unable to connect. Check your connection and try again.', { code: 'NETWORK_ERROR' })
   }
 
@@ -43,6 +47,7 @@ export async function request<T>(
     // Error Handling Step 02 -> Normalize failed HTTP responses before rejecting the request.
     if (response.status === 401) reportUnauthorized(headers.get('Authorization'))
     const body: unknown = await response.json().catch(() => null)
+    if (deadline.aborted) throw timeoutError()
     throw normalizeApiError(body, response.status, path === '/api/v1/auth/login')
   }
 
@@ -50,6 +55,7 @@ export async function request<T>(
   try {
     return await response.json() as T
   } catch {
+    if (deadline.aborted) throw timeoutError()
     throw normalizeApiError(undefined, 502)
   }
 }

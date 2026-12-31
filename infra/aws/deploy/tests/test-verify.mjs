@@ -79,6 +79,17 @@ test('logs require the delivery record from every service', () => {
   assert.equal(deliveryLogs(logs, { ...delivery, correlationId: 'unrelated' }).missing.length, 3)
 })
 
+test('logs match the exact scoped tracking event when deployed tracking uses v2 keys', () => {
+  const trackingEventId = 'carrier:v2:' + 'a'.repeat(64)
+  const entry = { ...logs[1].events[0], message: JSON.stringify({
+    ...JSON.parse(logs[1].events[0].message), eventId: trackingEventId,
+  }) }
+  const scopedLogs = [logs[0], { events: [entry] }, logs[2]]
+  assert.deepEqual(deliveryLogs(scopedLogs, { ...delivery, trackingEventId }).missing, [])
+  assert.deepEqual(deliveryLogs(scopedLogs, { ...delivery, trackingEventId: 'carrier:v2:' + 'b'.repeat(64) }).missing,
+    ['tracking-service'])
+})
+
 test('traces require each service in the indexed delivery trace', () => {
   const segments = services.map((service, i) => ({ Document: JSON.stringify({
     name: i === 1 ? 'tracking.process' : service, id: 'span' + i, annotations: { correlationId: delivery.correlationId },
