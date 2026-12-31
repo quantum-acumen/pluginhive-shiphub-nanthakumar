@@ -37,7 +37,7 @@ function url(env, name, fallback) {
   if (!value) throw new Error(`${name} is required.`)
   try {
     const parsed = new URL(value)
-    if (!['http:', 'https:'].includes(parsed.protocol)) throw new Error()
+    if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password || parsed.hash || parsed.search) throw new Error()
   } catch {
     throw new Error(`${name} must be a valid HTTP or HTTPS URL.`)
   }

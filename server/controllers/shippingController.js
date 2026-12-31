@@ -49,22 +49,21 @@ export function createShippingController(rateService, shipmentService, trackingC
         throw new HttpError(400, 'INVALID_DOCUMENT_TYPE', 'Select a label or manifest.')
       }
       const shipment = await shipmentService.getShipment(id, request.auth.sellerId)
+      if (!shipment || (type === 'manifest' && !shipment.manifestReference)) {
+        throw new HttpError(404, 'DOCUMENT_NOT_FOUND', 'Shipment document was not found.')
+      }
       // Label Print Step 03 -> Check order access before serving a local manifest preview or requesting a stored label.
       const preview = request.query.format === 'preview'
       if (preview && type === 'manifest') {
-        if (!shipment?.manifestReference) {
-          throw new HttpError(404, 'DOCUMENT_NOT_FOUND', 'Shipment document was not found.')
-        }
         return response.json(toManifestDocument(shipment))
       }
       if (!trackingClient) {
         response.status(503).json({ error: { code: 'TRACKING_SERVICE_UNAVAILABLE', message: 'Shipment documents are temporarily unavailable.' } })
         return
       }
-      if (preview) {
-        return response.json(await trackingClient.getDocument(id, type))
-      }
-      response.json(await trackingClient.getDocumentUrl(id, type))
+      const scope = { shipmentId: shipment.id, sellerId: shipment.sellerId }
+      if (preview) return response.json(await trackingClient.getDocument(shipment.orderId, type, scope))
+      response.json(await trackingClient.getDocumentUrl(shipment.orderId, type, scope))
     }),
     createLabel: asyncHandler(async (request, response) => {
       const result = await shipmentService.createLabel(

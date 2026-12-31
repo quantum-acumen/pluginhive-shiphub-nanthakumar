@@ -8,8 +8,10 @@ import { createApp } from '../../app.js'
 import { createInternalEventsApp } from '../../internalEventsApp.js'
 import { createTrackingHttpApp } from '../../../tracking-service/httpApp.js'
 import { createTrackingProcessor } from '../../../tracking-service/processor.js'
+import { carrierEventKey } from '../../../tracking-service/message.js'
 import { configureLogger } from '../../logger.js'
 import { createTrackingDatabase } from '../../../tracking-service/db.js'
+import { createDocumentStore } from '../../../tracking-service/s3.js'
 import { connectMongo, disconnectMongo } from '../../db/mongo.js'
 import { Shipment } from '../../models/Shipment.js'
 import { createShipmentService } from '../../services/shipmentService.js'
@@ -77,16 +79,18 @@ test('Order and Tracking services apply a queued event with the same correlation
     logger: trackingLogs,
   })
   try {
+    const webhook = trackingMessage()
+    const eventKey = carrierEventKey(webhook.payload.carrierCode, webhook.payload.event)
     expect((await request(createApp({})).get('/health')).status).toBe(200)
     await expect(processor.process(trackingMessage())).rejects.toThrow('Order Service rejected tracking event (503).')
-    expect(database.failEvent).toHaveBeenCalledWith('carrier:event-123', 'lease-1', expect.any(Error))
+    expect(database.failEvent).toHaveBeenCalledWith(eventKey, 'lease-1', expect.any(Error))
     orderServiceAvailable = true
     await expect(processor.process(trackingMessage())).resolves.toEqual({ duplicate: false })
     expect(processCarrierEvent).toHaveBeenCalledWith(trackingMessage().payload.event, 'swiftship')
     expect(publishShipmentUpdate).toHaveBeenCalledWith(expect.objectContaining({
       sellerId: 'seller-1', orderId: 'order-1', shipmentStatus: 'PickedUp', eventId: 'event-123',
     }))
-    expect(database.finishEvent).toHaveBeenCalledWith('carrier:event-123', 'lease-1')
+    expect(database.finishEvent).toHaveBeenCalledWith(eventKey, 'lease-1')
     expect(trackingLogs.info.mock.calls[0][1].correlationId).toBe('tracking-event-flow-7')
     expect(JSON.parse(apiLog.mock.calls.find(([line]) => line.includes('tracking_applied'))[0]).correlationId).toBe('tracking-event-flow-7')
     expect(JSON.parse(apiErrorLog.mock.calls[0][0]).correlationId).toBe('tracking-event-flow-7')
@@ -116,6 +120,25 @@ postgresTest('only the current tracking event lease can complete a delivery', as
   } finally {
     await database.pool.query('DELETE FROM tracking_events WHERE event_id = $1', [message.eventId])
     await database.pool.end()
+  }
+})
+
+postgresTest('honors completed legacy events only for the same carrier and shipment', async () => {
+  const database = createTrackingDatabase({ connectionString: process.env.TEST_DATABASE_URL })
+  const original = trackingMessage()
+  const event = { ...original.payload.event, eventId: randomUUID() }
+  const legacyKey = `carrier:${event.eventId}`
+  const first = { ...original, eventId: carrierEventKey('swiftship', event), payload: { carrierCode: 'swiftship', event } }
+  const second = { ...first, eventId: carrierEventKey('other', event), payload: { carrierCode: 'other', event } }
+  try {
+    await database.initialize()
+    await database.pool.query(`INSERT INTO tracking_events (event_id, event_type, version, correlation_id, status, payload)
+      VALUES ($1, $2, 1, $3, 'completed', $4::jsonb)`, [legacyKey, first.type, first.correlationId, JSON.stringify(first.payload)])
+    await expect(database.beginEvent(first)).resolves.toEqual({ completed: true })
+    await expect(database.beginEvent(second)).resolves.toEqual({ leaseToken: expect.any(String) })
+  } finally {
+    try { await database.pool.query('DELETE FROM tracking_events WHERE event_id = ANY($1)', [[legacyKey, first.eventId, second.eventId]]) }
+    finally { await database.pool.end() }
   }
 })
 
@@ -167,6 +190,17 @@ mongoTest('label and manifest outbox survives a failed publish and sends after a
     if (mongoose.connection.readyState === 1) await Shipment.deleteOne({ id })
     await disconnectMongo()
   }
+})
+
+test('checks an exact S3 prefix to distinguish a missing object from a denied read', async () => {
+  const objectKey = 'orders/order-1/shipments/shipment-1/label.json'
+  const denied = Object.assign(new Error('Forbidden'), { $metadata: { httpStatusCode: 403 } })
+  const client = { send: jest.fn().mockRejectedValueOnce(denied).mockResolvedValueOnce({ Contents: [{ Key: `${objectKey}.old` }] }) }
+  const documents = createDocumentStore({ bucket: 'tracking-documents', client })
+  await expect(documents.exists(objectKey)).resolves.toBe(false)
+  expect(client.send.mock.calls[1][0].input).toEqual({ Bucket: 'tracking-documents', Prefix: objectKey, MaxKeys: 1 })
+  client.send.mockRejectedValueOnce(denied).mockResolvedValueOnce({ Contents: [{ Key: objectKey }] })
+  await expect(documents.exists(objectKey)).rejects.toBe(denied)
 })
 
 test('Tracking Service uploads label artifacts and exposes only authenticated signed links', async () => {
@@ -234,6 +268,11 @@ test('Tracking Service uploads label artifacts and exposes only authenticated si
   documentStore.exists.mockResolvedValueOnce(false)
   await request(app).get('/internal/documents/order-1/label').set('X-ShipHub-Internal-Event', secret).expect(404)
   expect(documentStore.signedUrl).toHaveBeenCalledTimes(1)
+  await request(app).get('/internal/documents/order-1/label?shipmentId=shipment-1')
+    .set('X-ShipHub-Internal-Event', secret).expect(400)
+  await request(app).get('/internal/documents/order-1/label?shipmentId=shipment-1&sellerId=seller-1')
+    .set('X-ShipHub-Internal-Event', secret).expect(200)
+  expect(database.findDocument).toHaveBeenLastCalledWith('order-1', 'label', { shipmentId: 'shipment-1', sellerId: 'seller-1' })
 
   const checkStorage = jest.fn().mockRejectedValueOnce(new Error('S3 unavailable')).mockResolvedValueOnce(undefined)
   const readiness = createTrackingHttpApp({ database, documentStore, internalSecret: secret, checkStorage })

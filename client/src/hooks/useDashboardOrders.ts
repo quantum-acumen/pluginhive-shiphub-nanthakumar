@@ -16,7 +16,12 @@ interface DashboardOrdersOptions {
 
 function orderIdFromHash(): string | null {
   const match = window.location.hash.match(/^#\/orders\/([^/]+)$/)
-  return match ? decodeURIComponent(match[1]) : null
+  if (!match) return null
+  try {
+    return decodeURIComponent(match[1])
+  } catch {
+    return null
+  }
 }
 
 function keepKnownLabel(current: ShippingOrder | null, updated: ShippingOrder): ShippingOrder {

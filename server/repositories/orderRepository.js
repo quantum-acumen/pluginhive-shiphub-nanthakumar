@@ -74,7 +74,7 @@ export function shipmentSearchPipeline({ carrier, trackingNumber, shipmentStatus
       let: { shipmentSellerId: '$sellerId' },
       pipeline: [
         { $match: { ...orderFilter, $expr: { $eq: ['$sellerId', '$$shipmentSellerId'] } } },
-        { $unset: ['generatedLabel', 'requestHash', 'idempotencyKey', 'idempotencySellerId'] },
+        { $unset: ['generatedLabel', 'requestHash', 'requestIntentHash', 'idempotencyKey', 'idempotencySellerId'] },
         { $set: { shippingLabelGenerated: true } },
       ],
       as: 'order',
@@ -187,7 +187,7 @@ export const orderRepository = {
         { idempotencySellerId: { $exists: false }, sellerId },
       ],
     })
-      .select('+requestHash +idempotencyKey')
+      .select('+requestHash +requestIntentHash +idempotencyKey')
       .lean()
   },
   findImportedRowHashes: (hashes, sellerId) => Order.distinct('importRowHash', {
@@ -279,7 +279,7 @@ export const orderRepository = {
       { _id: id, ...liveOrder, status: 'Pending', 'selectedRate.rateId': { $exists: false } },
       withDashboardEvent('OrderDeleted', {
         $set: { dashboardDeleted: true },
-        $unset: { idempotencyKey: 1, idempotencySellerId: 1, requestHash: 1, importRowHash: 1 },
+        $unset: { idempotencyKey: 1, idempotencySellerId: 1, requestHash: 1, requestIntentHash: 1, importRowHash: 1 },
       }),
       { returnDocument: 'after' },
     ).lean(),

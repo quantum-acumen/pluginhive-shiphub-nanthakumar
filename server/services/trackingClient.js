@@ -1,15 +1,21 @@
 import { HttpError } from '../errors.js'
 
 export function createTrackingClient({ baseUrl, internalSecret, fetchImpl = fetch }) {
-  async function getDocumentUrl(orderId, type) {
+  async function getDocumentUrl(orderId, type, scope) {
     if (!baseUrl || !internalSecret) {
       throw new HttpError(503, 'TRACKING_SERVICE_UNAVAILABLE', 'Shipment documents are temporarily unavailable.')
     }
     let response
     try {
-      response = await fetchImpl(new URL(`/internal/documents/${encodeURIComponent(orderId)}/${type}`, baseUrl), {
+      const target = new URL(`/internal/documents/${encodeURIComponent(orderId)}/${type}`, baseUrl)
+      if (scope) {
+        target.searchParams.set('shipmentId', scope.shipmentId)
+        target.searchParams.set('sellerId', scope.sellerId)
+      }
+      response = await fetchImpl(target, {
         headers: { 'X-ShipHub-Internal-Event': internalSecret },
-        signal: AbortSignal.timeout(3000),
+        redirect: 'error',
+        signal: AbortSignal.timeout(5000),
       })
     } catch {
       throw new HttpError(503, 'TRACKING_SERVICE_UNAVAILABLE', 'Shipment documents are temporarily unavailable.')
@@ -21,8 +27,8 @@ export function createTrackingClient({ baseUrl, internalSecret, fetchImpl = fetc
 
   return {
     getDocumentUrl,
-    async getDocument(orderId, type) {
-      const { url } = await getDocumentUrl(orderId, type)
+    async getDocument(orderId, type, scope) {
+      const { url } = await getDocumentUrl(orderId, type, scope)
       try {
         const documentUrl = new URL(url)
         if (!['http:', 'https:'].includes(documentUrl.protocol)) {

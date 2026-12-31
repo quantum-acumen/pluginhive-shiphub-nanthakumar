@@ -24,6 +24,7 @@ export function createCarrierClient({
           'X-Api-Key': apiKey,
         },
         body: JSON.stringify(payload),
+        redirect: 'error',
         signal: AbortSignal.timeout(timeoutMs),
       })
     } catch (error) {

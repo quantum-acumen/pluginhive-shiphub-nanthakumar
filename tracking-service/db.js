@@ -33,9 +33,19 @@ export function createTrackingDatabase({ connectionString, connectionTimeoutMs =
           created_at timestamptz NOT NULL DEFAULT now(),
           PRIMARY KEY (shipment_id, document_type)
         );
+        CREATE INDEX IF NOT EXISTS shipment_documents_order_type_idx
+          ON shipment_documents (order_id, document_type, created_at DESC, shipment_id);
       `)
     },
     async beginEvent(message) {
+      if (message.type === 'carrier.tracking-received') {
+        const { carrierCode, event } = message.payload
+        const legacy = await pool.query(`
+          SELECT 1 FROM tracking_events WHERE event_id = $1 AND status = 'completed'
+            AND lower(payload->>'carrierCode') = $2 AND payload #>> '{event,trackingNumber}' = $3
+        `, [`carrier:${event.eventId}`, carrierCode.toLowerCase(), event.trackingNumber])
+        if (legacy.rowCount) return { completed: true }
+      }
       const leaseToken = randomUUID()
       const result = await pool.query(`
         INSERT INTO tracking_events (event_id, event_type, version, correlation_id, status, payload, lease_token, lease_until)
@@ -74,8 +84,14 @@ export function createTrackingDatabase({ connectionString, connectionTimeoutMs =
       `, [document.shipmentId, document.documentType, document.orderId, document.sellerId, document.objectKey, document.reference])
       return result.rows[0]
     },
-    async findDocument(orderId, documentType) {
-      const result = await pool.query('SELECT * FROM shipment_documents WHERE order_id = $1 AND document_type = $2', [orderId, documentType])
+    async findDocument(orderId, documentType, scope) {
+      const result = scope ? await pool.query(`
+        SELECT object_key FROM shipment_documents
+        WHERE order_id = $1 AND document_type = $2 AND shipment_id = $3 AND seller_id = $4
+      `, [orderId, documentType, scope.shipmentId, scope.sellerId]) : await pool.query(`
+        SELECT object_key FROM shipment_documents WHERE order_id = $1 AND document_type = $2
+        ORDER BY created_at DESC, shipment_id LIMIT 1
+      `, [orderId, documentType])
       return result.rows[0] ?? null
     },
   }

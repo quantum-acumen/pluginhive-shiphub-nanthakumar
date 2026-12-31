@@ -1,6 +1,7 @@
 import { GetQueueAttributesCommand, SQSClient, SendMessageCommand } from '@aws-sdk/client-sqs'
 import { injectTrace } from '../../observability/tracing.js'
 import { setQueueDepth, recordTrackingEventAccepted } from '../../observability/metrics.js'
+import { carrierEventKey } from '../../tracking-service/message.js'
 
 export function createTrackingQueue({ queueUrl, region, client } = {}) {
   if (!queueUrl || !region) throw new Error('Tracking SQS queue URL and AWS region are required.')
@@ -39,7 +40,7 @@ export function createTrackingQueue({ queueUrl, region, client } = {}) {
       const result = await send({
         type: 'carrier.tracking-received',
         version: 1,
-        eventId: `carrier:${event.eventId}`,
+        eventId: carrierEventKey(carrierCode, event),
         occurredAt: event.occurredAt,
         correlationId,
         payload: { event, carrierCode },

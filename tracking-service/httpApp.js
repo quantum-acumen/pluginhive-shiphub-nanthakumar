@@ -53,9 +53,14 @@ export function createTrackingHttpApp({ database, documentStore, internalSecret,
     }
     const { orderId, type } = request.params
     if (!['label', 'manifest'].includes(type)) return response.status(400).json({ error: { code: 'INVALID_DOCUMENT_TYPE' } })
+    const { shipmentId, sellerId } = request.query
+    const scoped = shipmentId !== undefined || sellerId !== undefined
+    if (scoped && ![shipmentId, sellerId].every((value) => typeof value === 'string' && value.length > 0 && value.length <= 200)) {
+      return response.status(400).json({ error: { code: 'INVALID_DOCUMENT_SCOPE' } })
+    }
     try {
       // Label Print Step 04 -> After internal authentication, look up the document in PostgreSQL and sign its S3 object URL.
-      const document = await database.findDocument(orderId, type)
+      const document = await database.findDocument(orderId, type, scoped ? { shipmentId, sellerId } : undefined)
       if (!document || !await documentStore.exists(document.object_key)) {
         return response.status(404).json({ error: { code: 'DOCUMENT_NOT_FOUND' } })
       }

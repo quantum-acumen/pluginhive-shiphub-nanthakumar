@@ -66,11 +66,20 @@ export function httpTracingMiddleware(service) {
         span.setAttribute('url.path', request.route?.path ?? request.path.split('/').map((part) => /^[a-f\d-]{16,}$/i.test(part) ? ':id' : part).join('/'))
         const spanContext = span.spanContext()
         request.traceContext = { traceId: spanContext.traceId, spanId: spanContext.spanId }
+        const completed = new Promise((resolve) => {
+          const end = () => {
+            response.off('finish', end)
+            response.off('close', end)
+            resolve(response.writableFinished)
+          }
+          response.once('finish', end)
+          response.once('close', end)
+        })
         next()
-        await new Promise((resolve) => response.once('finish', resolve))
-        span.setAttribute('http.response.status_code', response.statusCode)
-        if (response.statusCode >= 500) span.setStatus({ code: 2 })
-      }, { correlationId: request.correlationId ?? request.get('X-Correlation-ID') ?? '' }, SpanKind.SERVER).catch(next)
+        if (await completed) span.setAttribute('http.response.status_code', response.statusCode)
+        else span.setAttribute('error.type', 'client_disconnected')
+        if (!response.writableFinished || response.statusCode >= 500) span.setStatus({ code: 2 })
+      }, { correlationId: String(request.correlationId ?? request.get('X-Correlation-ID') ?? '').slice(0, 128) }, SpanKind.SERVER).catch(next)
     })
   }
 }

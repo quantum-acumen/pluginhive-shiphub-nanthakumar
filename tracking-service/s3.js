@@ -1,4 +1,4 @@
-import { GetObjectCommand, HeadObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3'
+import { GetObjectCommand, HeadObjectCommand, ListObjectsV2Command, PutObjectCommand, S3Client } from '@aws-sdk/client-s3'
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner'
 
 export function createDocumentStore({ bucket, region, endpoint, forcePathStyle = false, client, signedUrlSeconds = 300 }) {
@@ -32,6 +32,13 @@ export function createDocumentStore({ bucket, region, endpoint, forcePathStyle =
       return true
     } catch (error) {
       if (error.$metadata?.httpStatusCode === 404) return false
+      if (error.$metadata?.httpStatusCode === 403 && objectKey.startsWith('orders/')) {
+        // A private bucket can report a missing key as forbidden. Preserve a real read denial.
+        const listed = await s3.send(new ListObjectsV2Command({
+          Bucket: bucket, Prefix: objectKey, MaxKeys: 1,
+        }), { abortSignal: signal })
+        if (listed.Contents?.[0]?.Key !== objectKey) return false
+      }
       throw error
     }
   }

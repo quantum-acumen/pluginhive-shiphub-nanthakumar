@@ -33,7 +33,7 @@ test('returns the SQS message ID after accepting a carrier event', async () => {
   const response = await request(createTestApp(enqueueCarrierEvent))
     .post('/api/v1/webhooks/carriers/swiftship')
     .set('X-Correlation-ID', 'correlation-1')
-    .send(validEvent)
+    .send({ ...validEvent, unusedCarrierMetadata: 'x'.repeat(20_000) })
 
   expect(response.status).toBe(202)
   expect(response.body).toEqual({

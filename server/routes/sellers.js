@@ -28,6 +28,14 @@ export function createSellersRouter(
         return
       }
       const sellers = await referenceService.listSellers()
+      if (userService?.getSellerStatuses) {
+        const ids = sellers.map(({ id }) => String(id))
+        const accounts = ids.length ? await userService.getSellerStatuses(ids) : []
+        const status = new Map(accounts.map((account) => [String(account.sellerId), account.isActive]))
+        return response.json({ data: sellers.map((seller) => ({
+          ...seller, isActive: status.get(String(seller.id)) ?? seller.isActive ?? null,
+        })) })
+      }
       const data = await Promise.all(
         sellers.map(async (seller) => {
           // Preserve account lookup for UUID and legacy numeric seller IDs.

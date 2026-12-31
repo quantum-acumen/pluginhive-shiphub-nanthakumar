@@ -86,6 +86,7 @@ const orderSchema = new mongoose.Schema(
     },
     idempotencyKey: { type: String, select: false },
     requestHash: { type: String, select: false },
+    requestIntentHash: { type: String, select: false },
     importRowHash: { type: String, select: false },
   },
   { timestamps: { createdAt: true, updatedAt: true } },

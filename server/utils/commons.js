@@ -85,7 +85,7 @@ export function replayResult(order, hash, sellerId) {
     throw new HttpError(409, 'IDEMPOTENCY_CONFLICT', 'This idempotency key is no longer available for this order.')
   }
   // Order Step 12A -> A reused key with different create details raises IDEMPOTENCY_CONFLICT.
-  if (order.requestHash !== hash) {
+  if ((order.requestIntentHash ?? order.requestHash) !== hash) {
     throw new HttpError(
       409,
       'IDEMPOTENCY_CONFLICT',

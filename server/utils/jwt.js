@@ -50,8 +50,8 @@ function signToken(user, secret, tokenAudience, lifetimeSeconds) {
     sub: String(user.id ?? user._id),
     ...(user.role === 'seller' ? {
       sellerId: user.sellerId,
-      passwordVersion: user.passwordVersion,
     } : {}),
+    passwordVersion: user.passwordVersion,
     role: user.role,
     iat: now,
     exp: now + lifetimeSeconds,

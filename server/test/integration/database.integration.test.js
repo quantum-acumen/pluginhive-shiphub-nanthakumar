@@ -5,6 +5,7 @@ import request from 'supertest'
 import { setTimeout as wait } from 'node:timers/promises'
 import { Order } from '../../models/Order.js'
 import { BulkJob } from '../../models/BulkJob.js'
+import { Product } from '../../models/Product.js'
 import { OrderStatusView } from '../../models/OrderStatusView.js'
 import { applyDashboardEvent, startDashboardProjection } from '../../services/dashboardProjection.js'
 import { HttpError } from '../../errors.js'
@@ -670,6 +671,27 @@ integration('database integration boundaries (dedicated test databases only)', (
       expect(results.map(({ replayed }) => replayed).sort()).toEqual([false, true])
       expect(results[0].order.id).toBe(results[1].order.id)
       expect(await Order.countDocuments({ sellerId, idempotencyKey: key })).toBe(1)
+    })
+
+    test('replays the original catalog order after the product changes or becomes unavailable', async () => {
+      const sellerId = randomUUID()
+      const product = await Product.create({ sellerId, name: 'Original product', category: 'General' })
+      const draft = {
+        ...input, productId: String(product._id), productQuantity: 1,
+        senderAddress: { name: 'Sender', street: 'First Street', city: 'Austin', region: 'TX', postalCode: '78701', countryCode: 'US' },
+        receiverAddress: { name: 'Receiver', street: 'Second Street', city: 'Dallas', region: 'TX', postalCode: '75201', countryCode: 'US' },
+        dimensions: { lengthCm: 20, widthCm: 15, heightCm: 10 },
+      }
+      const key = randomUUID()
+      const { order } = await orderService.createOrder(draft, key, orderRepository, sellerId)
+      await Product.updateOne({ _id: product._id }, { name: 'Renamed product' })
+      await expect(orderService.createOrder(draft, key, orderRepository, sellerId))
+        .resolves.toMatchObject({ replayed: true, order: { id: order.id, productName: 'Original product' } })
+      await Product.deleteOne({ _id: product._id })
+      await expect(orderService.createOrder(draft, key, orderRepository, sellerId))
+        .resolves.toMatchObject({ replayed: true, order: { id: order.id } })
+      await expect(orderService.createOrder({ ...draft, productQuantity: 2 }, key, orderRepository, sellerId))
+        .rejects.toMatchObject({ status: 409, code: 'IDEMPOTENCY_CONFLICT' })
     })
 
     test('retains the original scope after an admin reassigns the order', async () => {

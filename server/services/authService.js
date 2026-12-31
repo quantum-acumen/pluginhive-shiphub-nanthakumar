@@ -116,9 +116,9 @@ export function createAuthService({
       !user.isActive ||
       !['admin', 'seller'].includes(user.role) ||
       user.role !== claims.role ||
+      user.passwordVersion !== claims.passwordVersion ||
       (user.role === 'seller' &&
-        (user.mustChangePassword === true || user.passwordVersion !== claims.passwordVersion ||
-          user.sellerId !== claims.sellerId)) ||
+        (user.mustChangePassword === true || user.sellerId !== claims.sellerId)) ||
       (user.role === 'admin' && user.sellerId)
     ) {
       throw new HttpError(401, 'UNAUTHORIZED', 'A valid bearer token is required.')
