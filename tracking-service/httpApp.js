@@ -3,7 +3,7 @@ import express from 'express'
 import { loopbackAddresses, renderMetrics, recordHttpError, recordHttpRequest } from '../observability/metrics.js'
 import { httpTracingMiddleware } from '../observability/tracing.js'
 
-export function createTrackingHttpApp({ database, documentStore, internalSecret, signedUrlSeconds = 300, checkQueue }) {
+export function createTrackingHttpApp({ database, documentStore, internalSecret, signedUrlSeconds = 300, checkQueue, checkStorage }) {
   const app = express()
   app.disable('x-powered-by')
   app.use(httpTracingMiddleware('tracking-service'))
@@ -16,12 +16,14 @@ export function createTrackingHttpApp({ database, documentStore, internalSecret,
   })
   app.get('/health/live', (_request, response) => response.json({ status: 'ok', service: 'tracking-service', check: 'liveness' }))
   async function checkReadiness() {
-    const dependencies = { postgres: 'unhealthy', sqs: checkQueue ? 'unhealthy' : 'unknown' }
+    const dependencies = { postgres: 'unhealthy', sqs: checkQueue ? 'unhealthy' : 'unknown', s3: checkStorage ? 'unhealthy' : 'unknown' }
     try {
       await database.pool.query('SELECT 1')
       dependencies.postgres = 'ok'
       await checkQueue?.()
       if (checkQueue) dependencies.sqs = 'ok'
+      await checkStorage?.()
+      if (checkStorage) dependencies.s3 = 'ok'
       return { ready: true, dependencies }
     } catch {
       return { ready: false, dependencies }
@@ -43,6 +45,7 @@ export function createTrackingHttpApp({ database, documentStore, internalSecret,
     return response.type('text/plain; version=0.0.4; charset=utf-8').send(renderMetrics('tracking-service', readiness?.ready))
   })
   app.get('/internal/documents/:orderId/:type', async (request, response) => {
+    response.set('Cache-Control', 'private, no-store')
     const supplied = Buffer.from(request.get('X-ShipHub-Internal-Event') ?? '')
     const expected = Buffer.from(internalSecret)
     if (supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) {
@@ -53,7 +56,9 @@ export function createTrackingHttpApp({ database, documentStore, internalSecret,
     try {
       // Label Print Step 04 -> After internal authentication, look up the document in PostgreSQL and sign its S3 object URL.
       const document = await database.findDocument(orderId, type)
-      if (!document) return response.status(404).json({ error: { code: 'DOCUMENT_NOT_FOUND' } })
+      if (!document || !await documentStore.exists(document.object_key)) {
+        return response.status(404).json({ error: { code: 'DOCUMENT_NOT_FOUND' } })
+      }
       return response.json({ url: await documentStore.signedUrl(document.object_key), expiresIn: signedUrlSeconds })
     } catch {
       return response.status(503).json({ error: { code: 'DOCUMENT_UNAVAILABLE' } })

@@ -43,6 +43,7 @@ export function createShippingController(rateService, shipmentService, trackingC
       )
     }),
     getDocumentUrl: asyncHandler(async (request, response) => {
+      response.set('Cache-Control', 'private, no-store')
       const { id, type } = request.params
       if (!['label', 'manifest'].includes(type)) {
         throw new HttpError(400, 'INVALID_DOCUMENT_TYPE', 'Select a label or manifest.')
@@ -50,7 +51,6 @@ export function createShippingController(rateService, shipmentService, trackingC
       const shipment = await shipmentService.getShipment(id, request.auth.sellerId)
       // Label Print Step 03 -> Check order access before serving a local manifest preview or requesting a stored label.
       const preview = request.query.format === 'preview'
-      if (preview) response.set('Cache-Control', 'private, no-store')
       if (preview && type === 'manifest') {
         if (!shipment?.manifestReference) {
           throw new HttpError(404, 'DOCUMENT_NOT_FOUND', 'Shipment document was not found.')

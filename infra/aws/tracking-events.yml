@@ -98,6 +98,23 @@ Resources:
       VersioningConfiguration:
         Status: Enabled
 
+  TrackingDocumentsBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref TrackingDocumentsBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Deny
+            Principal: '*'
+            Action: 's3:*'
+            Resource:
+              - !GetAtt TrackingDocumentsBucket.Arn
+              - !Sub '${TrackingDocumentsBucket.Arn}/*'
+            Condition:
+              Bool:
+                'aws:SecureTransport': 'false'
+
   # API role: allows API to send tracking events
   ApiTaskRole:
     Type: AWS::IAM::Role

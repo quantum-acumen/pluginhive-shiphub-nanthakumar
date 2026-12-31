@@ -221,7 +221,7 @@ integration('bulk jobs and integration keys with MongoDB', () => {
     expect([...calls.values()]).toEqual([1, 4, 1])
   })
 
-  test('scopes bulk label requests and retries a saved label without purchasing it again', async () => {
+  test('scopes bulk label requests and stages tracking documents without waiting for SQS', async () => {
     const createOrder = async () => (await orderService.createOrder(order, randomUUID(), undefined, seller.sellerId)).order
     const [ready, missingRate] = await Promise.all([createOrder(), createOrder()])
     const selectedRate = { rateId: 'rate-1', carrierCode: 'test', carrierName: 'Test Carrier', serviceName: 'Ground',
@@ -229,7 +229,6 @@ integration('bulk jobs and integration keys with MongoDB', () => {
     await orderService.selectOrderRate(ready.id, selectedRate, seller.sellerId)
 
     let purchases = 0
-    let canPublish = false
     const shipmentService = createShipmentService({
       orderService,
       listPermittedCarriers: async () => [{ code: selectedRate.carrierCode }],
@@ -237,7 +236,7 @@ integration('bulk jobs and integration keys with MongoDB', () => {
         purchases++
         return { ...selectedRate, trackingNumber: randomUUID(), labelReference: randomUUID() }
       } },
-      publishTrackingEvent: async () => { if (!canPublish) throw new Error('Queue unavailable') },
+      publishTrackingEvent: async () => { throw new Error('Queue unavailable') },
     })
     const bulkJobs = tools({ shipmentService })
     const otherSeller = { role: 'seller', sellerId: randomUUID() }
@@ -265,17 +264,15 @@ integration('bulk jobs and integration keys with MongoDB', () => {
     await api.post(`${jobPath}/retry`).set('Authorization', 'Bearer other').expect(404)
     await bulkJobs.process('labels', { jobId, generation: 1 }, async () => {})
     const first = await submit('admin', scopedPayload, key).expect(202)
-    expect(first.body).toMatchObject({ jobId, status: 'Failed', successful: 0, failed: 2 })
+    expect(first.body).toMatchObject({ jobId, status: 'Completed with errors', successful: 1, failed: 1 })
     expect(first.body.rows).toEqual(expect.arrayContaining([
-      expect.objectContaining({ orderId: ready.id, state: 'failed', code: 'TRACKING_QUEUE_UNAVAILABLE' }),
+      expect.objectContaining({ orderId: ready.id, state: 'succeeded' }),
       expect.objectContaining({ orderId: missingRate.id, state: 'invalid', code: 'RATE_SELECTION_REQUIRED' }),
     ]))
 
-    canPublish = true
-    await api.post(`${jobPath}/retry`).set('Authorization', 'Bearer seller').expect(202)
-    await bulkJobs.process('labels', { jobId, generation: 2 }, async () => {})
-    const result = await api.get(jobPath).set('Authorization', 'Bearer seller').expect(200)
-    expect(result.body).toMatchObject({ status: 'Completed with errors', successful: 1, failed: 1 })
+    const saved = await Shipment.findOne({ orderId: ready.id }).lean()
+    expect(saved.labelDocument.message.payload.orderId).toBe(ready.id)
+    await shipmentService.createLabel(ready.id, seller.sellerId)
     expect(purchases).toBe(1)
     expect(await Shipment.countDocuments({ orderId: ready.id })).toBe(1)
   })

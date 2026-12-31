@@ -67,3 +67,32 @@ test('rejects invalid JWTs and isolates live status events to the owning seller'
     await new Promise((resolve) => ioServer.close(resolve))
   }
 })
+
+test('disconnects expired and revoked socket identities', async () => {
+  const server = createServer()
+  let active = true
+  const authService = {
+    async authenticate(header) {
+      if (header === 'Bearer revoked' && !active) throw new Error('unauthorized')
+      return {
+        userId: header, role: 'seller', sellerId: 'seller-one',
+        ...(header === 'Bearer expires' ? { expiresAt: Date.now() + 300 } : {}),
+      }
+    },
+  }
+  const ioServer = attachSocketServer(server, { authService, recheckMs: 20 })
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const url = `http://127.0.0.1:${server.address().port}`
+  const expiring = connectSocket(url, { auth: { token: 'expires' }, transports: ['websocket'], reconnection: false })
+  const revoked = connectSocket(url, { auth: { token: 'revoked' }, transports: ['websocket'], reconnection: false })
+  try {
+    await Promise.all([once(expiring, 'connect'), once(revoked, 'connect')])
+    const disconnected = Promise.all([once(expiring, 'disconnect'), once(revoked, 'disconnect')])
+    active = false
+    expect(await disconnected).toEqual(['io server disconnect', 'io server disconnect'])
+  } finally {
+    expiring.disconnect()
+    revoked.disconnect()
+    await new Promise((resolve) => ioServer.close(resolve))
+  }
+})

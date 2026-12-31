@@ -19,6 +19,7 @@ export function createTrackingProcessor({ database, documentStore, orderServiceI
       logger.info('Completed tracking event was received again', { ...context, outcome: 'duplicate' })
       return { duplicate: true }
     }
+    if (started.deferred) return { deferred: true }
     let webhookProcessingSeconds
     try {
       if (message.type === 'carrier.tracking-received') {
@@ -59,7 +60,7 @@ export function createTrackingProcessor({ database, documentStore, orderServiceI
         })
       }
       // Tracking Step 07 -> Record completion after the callback or document write succeeds.
-      await database.finishEvent(message.eventId)
+      await database.finishEvent(message.eventId, started.leaseToken)
       if (webhookProcessingSeconds !== undefined) observeWebhookDuration(webhookProcessingSeconds)
       if (message.type === 'carrier.tracking-received' && message.payload.event.eventType === 'DELIVERED') {
         recordVerifiedDelivery(message.correlationId, { eventId: message.eventId }, (fields) => logger.info('Delivery processed', fields))
@@ -67,7 +68,7 @@ export function createTrackingProcessor({ database, documentStore, orderServiceI
       logger.info('Tracking event processed', { ...context, outcome: 'processed' })
       return { duplicate: false }
     } catch (error) {
-      await database.failEvent(message.eventId, error)
+      await database.failEvent(message.eventId, started.leaseToken, error)
       logger.error('Tracking event processing failed', { ...context, outcome: 'retry', error })
       throw error
     }

@@ -22,6 +22,7 @@ import { migrateCarrierRateCatalog } from './db/migrations/carrierRateCatalog.js
 import { createRateService } from './services/rateService.js'
 import { createRateCache } from './services/rateCache.js'
 import { createShipmentService } from './services/shipmentService.js'
+import { startShipmentDocumentOutbox } from './services/shipmentDocumentOutbox.js'
 import * as orderService from './services/orderService.js'
 import { loadConfig } from './config.js'
 import { configureLogger, logger } from './logger.js'
@@ -296,11 +297,12 @@ export async function startServer() {
 
   const stopLocalBulk = localBulk ? startBulkWorker(urls) : undefined
   const stopDashboardProjection = startDashboardProjection({ delayMs: config.projectionDelayMs })
+  const stopDocumentOutbox = trackingQueue ? startShipmentDocumentOutbox(trackingQueue.enqueueEvent) : undefined
   const stopSearchProjection = searchIndex
     ? startOrderSearchProjection(searchIndex, { delayMs: config.searchIndexDelayMs })
     : undefined
   const shutdown = async () => {
-    await Promise.all([stopDashboardProjection(), stopSearchProjection?.(), stopLocalBulk?.()])
+    await Promise.all([stopDashboardProjection(), stopSearchProjection?.(), stopLocalBulk?.(), stopDocumentOutbox?.()])
     await Promise.all([
       new Promise((resolve) => io.close((error) => {
         if (error) logger.error('Failed to close the public API server cleanly:', error)

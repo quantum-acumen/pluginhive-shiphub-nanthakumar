@@ -1,10 +1,11 @@
 import pg from 'pg'
+import { randomUUID } from 'node:crypto'
 
 const { Pool } = pg
 
 export function createTrackingDatabase({ connectionString, connectionTimeoutMs = 5000, poolMax = 10 }) {
   if (!connectionString) throw new Error('TRACKING_DATABASE_URL is required.')
-  const pool = new Pool({ connectionString, connectionTimeoutMillis: connectionTimeoutMs, max: poolMax })
+  const pool = new Pool({ connectionString, connectionTimeoutMillis: connectionTimeoutMs, max: poolMax, statement_timeout: 10_000 })
   return {
     pool,
     async initialize() {
@@ -20,6 +21,8 @@ export function createTrackingDatabase({ connectionString, connectionTimeoutMs =
           created_at timestamptz NOT NULL DEFAULT now(),
           updated_at timestamptz NOT NULL DEFAULT now()
         );
+        ALTER TABLE tracking_events ADD COLUMN IF NOT EXISTS lease_token uuid;
+        ALTER TABLE tracking_events ADD COLUMN IF NOT EXISTS lease_until timestamptz;
         CREATE TABLE IF NOT EXISTS shipment_documents (
           shipment_id text NOT NULL,
           document_type text NOT NULL CHECK (document_type IN ('label', 'manifest')),
@@ -32,24 +35,34 @@ export function createTrackingDatabase({ connectionString, connectionTimeoutMs =
         );
       `)
     },
-    // Tracking Step 04.1 -> Completed IDs skip processing. Concurrent deliveries of an unfinished ID can both proceed.
     async beginEvent(message) {
+      const leaseToken = randomUUID()
       const result = await pool.query(`
-        INSERT INTO tracking_events (event_id, event_type, version, correlation_id, status, payload)
-        VALUES ($1, $2, $3, $4, 'processing', $5::jsonb)
+        INSERT INTO tracking_events (event_id, event_type, version, correlation_id, status, payload, lease_token, lease_until)
+        VALUES ($1, $2, $3, $4, 'processing', $5::jsonb, $6, clock_timestamp() + interval '60 seconds')
         ON CONFLICT (event_id) DO UPDATE
-          SET status = 'processing', last_error = NULL, updated_at = now()
-          WHERE tracking_events.status <> 'completed'
+          SET last_error = NULL, updated_at = now(), lease_token = EXCLUDED.lease_token,
+              lease_until = clock_timestamp() + interval '60 seconds'
+          WHERE tracking_events.status = 'processing'
+            AND (tracking_events.lease_until IS NULL OR tracking_events.lease_until <= clock_timestamp())
         RETURNING status
-      `, [message.eventId, message.type, message.version, message.correlationId, JSON.stringify(message.payload)])
-      if (!result.rowCount) return { completed: true }
-      return { completed: false }
+      `, [message.eventId, message.type, message.version, message.correlationId, JSON.stringify(message.payload), leaseToken])
+      if (result.rowCount) return { leaseToken }
+      const { rows } = await pool.query('SELECT status FROM tracking_events WHERE event_id = $1', [message.eventId])
+      return rows[0]?.status === 'completed' ? { completed: true } : { deferred: true }
     },
-    async finishEvent(eventId) {
-      await pool.query("UPDATE tracking_events SET status = 'completed', last_error = NULL, updated_at = now() WHERE event_id = $1", [eventId])
+    async finishEvent(eventId, leaseToken) {
+      const result = await pool.query(`
+        UPDATE tracking_events SET status = 'completed', last_error = NULL, updated_at = now(), lease_token = NULL, lease_until = NULL
+        WHERE event_id = $1 AND lease_token = $2 AND lease_until > clock_timestamp()
+      `, [eventId, leaseToken])
+      if (!result.rowCount) throw new Error('Tracking event lease was lost.')
     },
-    async failEvent(eventId, error) {
-      await pool.query('UPDATE tracking_events SET last_error = $2, updated_at = now() WHERE event_id = $1', [eventId, String(error?.message ?? error).slice(0, 1000)])
+    async failEvent(eventId, leaseToken, error) {
+      await pool.query(`
+        UPDATE tracking_events SET last_error = $3, updated_at = now(), lease_token = NULL, lease_until = NULL
+        WHERE event_id = $1 AND lease_token = $2
+      `, [eventId, leaseToken, String(error?.message ?? error).slice(0, 1000)])
     },
     async saveDocument(document) {
       const result = await pool.query(`

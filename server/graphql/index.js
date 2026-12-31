@@ -8,6 +8,9 @@ const schemaPath = fileURLToPath(new URL('./schema.graphql', import.meta.url))
 const schemaSource = readFileSync(schemaPath, 'utf8')
 export const schema = buildSchema(schemaSource)
 export const MAX_GRAPHQL_DEPTH = 5
+const maxSelections = 400
+const maxCost = 10_000
+const listMultipliers = { orders: 100, users: 100, sellers: 100 }
 
 export function createDepthLimitRule(maxDepth = MAX_GRAPHQL_DEPTH) {
   return (context) => {
@@ -17,42 +20,45 @@ export function createDepthLimitRule(maxDepth = MAX_GRAPHQL_DEPTH) {
         .map((fragment) => [fragment.name.value, fragment]),
     )
 
-    function deepestSelection(selectionSet, depth, fragmentStack) {
-      let deepest = { depth, node: selectionSet }
+    function checkSelections(selectionSet, depth, fragmentStack, costMultiplier, budget) {
       for (const selection of selectionSet?.selections ?? []) {
+        if (++budget.selections > maxSelections || budget.cost > maxCost) {
+          return { node: selection, code: 'GRAPHQL_COST_LIMIT_EXCEEDED' }
+        }
+        let violation
         if (selection.kind === 'Field') {
           const nextDepth = depth + 1
-          if (nextDepth > deepest.depth) deepest = { depth: nextDepth, node: selection }
+          if (nextDepth > maxDepth) return { node: selection, code: 'GRAPHQL_DEPTH_LIMIT_EXCEEDED' }
+          budget.cost += costMultiplier
+          if (budget.cost > maxCost) return { node: selection, code: 'GRAPHQL_COST_LIMIT_EXCEEDED' }
           if (selection.selectionSet) {
-            const child = deepestSelection(selection.selectionSet, nextDepth, fragmentStack)
-            if (child.depth > deepest.depth) deepest = child
+            const multiplier = depth === 0 && Object.hasOwn(listMultipliers, selection.name.value)
+              ? listMultipliers[selection.name.value] : 1
+            violation = checkSelections(selection.selectionSet, nextDepth, fragmentStack, costMultiplier * multiplier, budget)
           }
         } else if (selection.kind === 'InlineFragment') {
-          const nested = deepestSelection(selection.selectionSet, depth, fragmentStack)
-          if (nested.depth > deepest.depth) deepest = nested
+          violation = checkSelections(selection.selectionSet, depth, fragmentStack, costMultiplier, budget)
         } else if (selection.kind === 'FragmentSpread' && !fragmentStack.has(selection.name.value)) {
           const fragment = fragments.get(selection.name.value)
           if (fragment) {
-            const nextStack = new Set(fragmentStack)
-            nextStack.add(selection.name.value)
-            const nested = deepestSelection(fragment.selectionSet, depth, nextStack)
-            if (nested.depth > deepest.depth) deepest = nested
+            fragmentStack.add(selection.name.value)
+            violation = checkSelections(fragment.selectionSet, depth, fragmentStack, costMultiplier, budget)
+            fragmentStack.delete(selection.name.value)
           }
         }
+        if (violation) return violation
       }
-      return deepest
     }
 
     return {
       OperationDefinition(operation) {
-        const deepest = deepestSelection(operation.selectionSet, 0, new Set())
-        if (deepest.depth > maxDepth) {
+        const violation = checkSelections(operation.selectionSet, 0, new Set(), 1, { selections: 0, cost: 0 })
+        if (violation) {
+          const { node, code } = violation
+          const tooDeep = code === 'GRAPHQL_DEPTH_LIMIT_EXCEEDED'
           context.reportError(new GraphQLError(
-            `GraphQL operation exceeds the maximum depth of ${maxDepth}.`,
-            {
-              nodes: deepest.node,
-              extensions: { code: 'GRAPHQL_DEPTH_LIMIT_EXCEEDED', maxDepth },
-            },
+            tooDeep ? `GraphQL operation exceeds the maximum depth of ${maxDepth}.` : 'GraphQL operation exceeds the query cost limit.',
+            { nodes: node, extensions: tooDeep ? { code, maxDepth } : { code } },
           ))
         }
       },
@@ -89,7 +95,7 @@ export function createGraphqlHandler({
     }
   }
 
-  const validationRules = [...specifiedRules, createDepthLimitRule()]
+  const budgetRules = [createDepthLimitRule()]
   return async (request, response) => {
     const { query, variables, operationName } = request.body ?? {}
     if (typeof query !== 'string') {
@@ -101,12 +107,13 @@ export function createGraphqlHandler({
 
     let document
     try {
-      document = parse(query)
+      document = parse(query, { maxTokens: 5_000 })
     } catch (error) {
       response.json({ errors: [error] })
       return
     }
-    const validationErrors = validate(executableSchema, document, validationRules)
+    const budgetErrors = validate(executableSchema, document, budgetRules)
+    const validationErrors = budgetErrors.length ? budgetErrors : validate(executableSchema, document, specifiedRules)
     if (validationErrors.length) {
       response.json({ errors: validationErrors })
       return

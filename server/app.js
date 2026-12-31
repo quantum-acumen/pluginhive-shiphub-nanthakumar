@@ -12,6 +12,7 @@ import { createSellersRouter } from './routes/sellers.js'
 import { createProductsRouter } from './routes/products.js'
 import { createCarriersRouter } from './routes/carriers.js'
 import { createGraphqlHandler } from './graphql/index.js'
+import { createRateLimiter } from './middleware/rateLimit.js'
 import { createUsersRouter } from './routes/users.js'
 import { createAuthRouter } from './routes/auth.js'
 import { createWebhookRouter } from './routes/webhooks.js'
@@ -115,6 +116,8 @@ export function createApp({
     if (request.method === 'OPTIONS') return response.status(204).end()
     next()
   })
+  const graphqlLimit = createRateLimiter({ limit: 120, windowMs: 60_000 })
+  app.post('/graphql', graphqlLimit)
   app.use(
     express.json({
       limit: '1mb',

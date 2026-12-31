@@ -6,6 +6,7 @@ import { orderStatusForShipment, toManifestDocument, toResponse, validateOrderId
 import { carrierRejection, requireAvailableServices } from './carrierCapabilities.js'
 import { requireDomesticShipment } from './shipmentDetails.js'
 import { logger } from '../logger.js'
+import { injectTrace } from '../../observability/tracing.js'
 
 
 export function createShipmentService({
@@ -21,8 +22,10 @@ export function createShipmentService({
       throw new HttpError(409, 'ORDER_CANCELLED', 'Cancelled orders cannot be fulfilled.')
     }
   }
-  const publishDocumentEvent = async (message) => {
+  const durableDocuments = Boolean(publishTrackingEvent && repository.queueDocument)
+  const publishDocumentEvent = async (shipment, type, message) => {
     if (!publishTrackingEvent) return
+    if (durableDocuments) return repository.queueDocument(shipment.id, type, message)
     try {
       await publishTrackingEvent(message)
       logger.info('Tracking event published', { outcome: 'tracking_event_published', eventId: message.eventId, correlationId: message.correlationId ?? null })
@@ -32,12 +35,13 @@ export function createShipmentService({
       throw new HttpError(503, 'TRACKING_QUEUE_UNAVAILABLE', 'Shipment was saved, but its tracking document event could not be queued. Retry the request.')
     }
   }
-  const publishLabelEvent = (shipment, label, correlationId) => publishDocumentEvent({
+  const labelMessage = (shipment, label, correlationId) => ({
     type: 'shipment.label-created',
     version: 1,
     eventId: `label:${shipment.id}`,
     occurredAt: label?.createdAt ?? shipment.createdAt ?? new Date().toISOString(),
-    correlationId,
+    correlationId: correlationId ?? randomUUID(),
+    traceContext: injectTrace({}),
     payload: {
       orderId: String(shipment.orderId),
       sellerId: String(shipment.sellerId),
@@ -53,12 +57,13 @@ export function createShipmentService({
       },
     },
   })
-  const publishManifestEvent = (shipment, correlationId) => publishDocumentEvent({
+  const manifestMessage = (shipment, correlationId) => ({
     type: 'shipment.manifest-created',
     version: 1,
     eventId: `manifest:${shipment.id}:${shipment.manifestReference}`,
     occurredAt: shipment.manifestCreatedAt ?? new Date().toISOString(),
-    correlationId,
+    correlationId: correlationId ?? randomUUID(),
+    traceContext: injectTrace({}),
     payload: {
       orderId: String(shipment.orderId),
       sellerId: String(shipment.sellerId),
@@ -68,6 +73,10 @@ export function createShipmentService({
       manifest: toManifestDocument(shipment),
     },
   })
+  const publishLabelEvent = (shipment, label, correlationId) =>
+    publishDocumentEvent(shipment, 'label', labelMessage(shipment, label, correlationId))
+  const publishManifestEvent = (shipment, correlationId) =>
+    publishDocumentEvent(shipment, 'manifest', manifestMessage(shipment, correlationId))
   return {
     async getShipment(orderId, sellerId) {
       validateOrderId(orderId)
@@ -159,26 +168,31 @@ export function createShipmentService({
         }
       }
       const { shipment: shipmentData, document: label } = savedLabel
+      const labelOutbox = durableDocuments ? [labelMessage(shipmentData, label, correlationId)] : []
       try {
         if (typeof repository.createIfMissingForOrder === 'function') {
-          // Label Generation Step 07 -> Upsert one shipment per order and publish its stable label event when SQS is configured.
-          const result = await repository.createIfMissingForOrder(shipmentData)
-          await publishLabelEvent(result.shipment, label, correlationId)
+          // Label Generation Step 07 -> Upsert the shipment and its pending label event together.
+          const result = await repository.createIfMissingForOrder(shipmentData, ...labelOutbox)
+          if (!durableDocuments || result.replayed) await publishLabelEvent(result.shipment, label, correlationId)
           return {
             shipment: toResponse(result.shipment),
             replayed: result.replayed,
           }
         }
-        const shipment = await repository.create(shipmentData)
-        await publishLabelEvent(shipment, label, correlationId)
+        const shipment = await repository.create(shipmentData, ...labelOutbox)
+        if (!durableDocuments) await publishLabelEvent(shipment, label, correlationId)
         return { shipment: toResponse(shipment), replayed: false }
       } catch (error) {
         if (error?.code === 11000 || error?.code === '23505') {
           const created = await repository.findByOrder(order.id, owningSellerId)
-          if (created) return { shipment: toResponse(created), replayed: true }
+          if (created) {
+            if (durableDocuments) await publishLabelEvent(created, label, correlationId)
+            return { shipment: toResponse(created), replayed: true }
+          }
 
           const trackingConflict = await repository.findByTrackingNumber?.(label.trackingNumber)
           if (trackingConflict && String(trackingConflict.orderId) === String(order.id)) {
+            if (durableDocuments) await publishLabelEvent(trackingConflict, label, correlationId)
             return { shipment: toResponse(trackingConflict), replayed: true }
           }
           if (trackingConflict) {
@@ -217,6 +231,8 @@ export function createShipmentService({
       // Manifest Step 03 -> Generate a reference for an eligible labelled shipment after handling existing-manifest replays.
       const manifestReference = `MAN-${randomUUID().slice(0, 12).toUpperCase()}`
       const manifestCreatedAt = new Date()
+      const manifestOutbox = durableDocuments
+        ? [manifestMessage({ ...shipment, manifestReference, manifestCreatedAt }, correlationId)] : []
       // Manifest Step 04 -> Atomically mark the shipment Manifested and record the manifest event in MongoDB.
       const manifested = await repository.markManifested(
         shipment._id ?? shipment.id,
@@ -229,10 +245,11 @@ export function createShipmentService({
           occurredAt: manifestCreatedAt,
           message: 'Shipment manifest created.',
         },
+        ...manifestOutbox,
       )
       if (manifested) {
-        // Manifest Step 05 -> Queue the persisted manifest for document storage before returning the shipment.
-        await publishManifestEvent(manifested, correlationId)
+        // Manifest Step 05 -> The shipment update already staged the event when the repository supports an outbox.
+        if (!durableDocuments) await publishManifestEvent(manifested, correlationId)
         return { shipment: toResponse(manifested), replayed: false }
       }
 
