@@ -102,7 +102,15 @@ Restore `PROJECTION_DELAY_MS=0` after the exercise. To observe search indexing s
 
 Browser order workflows use session JWTs and GraphQL for operations such as creating and reading orders. Admin reference endpoints also support the configured legacy admin API key where the route permits it. Carrier rate and service administration uses an Admin JWT. External integrations use a separate seller API key. See the [API inventory](docs/architecture.md#api-inventory) for endpoint details and request examples.
 
-The sender and receiver forms default to India. Enter a six-digit PIN code to fill the state and a uniquely matched city, town or village. If several places share the PIN, select the one in the address. Indian addresses with a known mismatch cannot be saved. If verification is unavailable, a pending order can be saved and verified before comparing rates or creating a label. See [Indian address catalogue](docs/architecture.md#indian-address-catalogue) for API details, coverage and refresh commands.
+### Indian address autocomplete
+
+Sender, receiver and seller forms offer Mappls World address search. Enter at least three characters, then choose a suggestion to fill the available address parts. Enter apartment numbers or landmarks in Address line 2. You can always enter the address manually.
+
+To enable search, create a publishable `mpk_` key in a free project in the [Mappls World developer console](https://developers.mappls.world/). Enable the `search` API group. Leave website origin and app bundle restrictions empty for this key because ShipHub calls Mappls from Node.js. Set `MAPPLS_WORLD_API_KEY` in the root server `.env`, then stop and restart `npm run dev:server` so Node reads the new value. For Compose, recreate the API container with `docker compose up -d api`. Keep the key out of `client/.env`, logs and source control. ShipHub caps use at 45,000 requests per month. [Mappls key restrictions](https://developers.mappls.world/docs/authentication) · [API and usage details](docs/architecture.md#mappls-world-address-search) · [AWS configuration](infra/aws/deploy/runbooks/deployment.md#optional-mappls-address-search)
+
+If the form says Mappls is not configured, check that the server was restarted after adding the key. If Mappls rejects the key, check that the project has search access and that the key allows server-side requests. Search for a street or locality and select a suggestion. A city-only result may leave Address Line 1 and PIN empty.
+
+To verify locally, sign in, open Create order, search for a public street or locality, and choose a result. Check the populated fields and fill any missing values. Save an order, reopen its address in Edit, and verify that Address line 2 persists. Stop or disable the provider key and verify a manually entered Indian address with a six-digit PIN still saves. Automated tests mock Mappls to avoid spending quota.
 
 Changing a password or disabling an account invalidates its existing browser tokens. An open Socket.IO connection checks account access again every 30 seconds. Tracking documents become available asynchronously after the shipment save. Use the [tracking recovery runbook](docs/RUNBOOK.md#tracking-dead-letter-queue) if a document event reaches the dead-letter queue.
 

@@ -123,7 +123,7 @@ function writeDocument(
 }
 
 function addressText(address: ShippingAddress) {
-  return [address.street, address.locality, [address.city, address.region, address.postalCode].filter(Boolean).join(' '), address.countryCode]
+  return [address.street, address.street2, address.locality, [address.city, address.region, address.postalCode].filter(Boolean).join(' '), address.countryCode]
     .filter(Boolean).join('\n')
 }
 

@@ -150,6 +150,11 @@ export function loadConfig(env = process.env, { worker = false, bulkWorker = fal
       ? url(env, 'TRACKING_SERVICE_INTERNAL_URL')
       : null,
     redisUrl,
+    mappls: {
+      key: worker ? null : env.MAPPLS_WORLD_API_KEY?.trim() || null,
+      monthlyLimit: integer(env, 'MAPPLS_MONTHLY_LIMIT', 45000, { maximum: 45000 }),
+      timeoutMs: integer(env, 'MAPPLS_TIMEOUT_MS', 2500, { maximum: 5000 }),
+    },
     openSearchUrl: env.OPENSEARCH_URL?.trim() ? url(env, 'OPENSEARCH_URL') : null,
     searchIndexDelayMs: integer(env, 'SEARCH_INDEX_DELAY_MS', 0, { minimum: 0, maximum: 60000 }),
     trackingVisibilityTimeoutSeconds: integer(env, 'TRACKING_VISIBILITY_TIMEOUT_SECONDS', 60, { maximum: 43200 }),

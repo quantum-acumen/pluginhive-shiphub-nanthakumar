@@ -81,6 +81,19 @@ export function observeHttpDuration(service, seconds) {
   observeDuration('shiphub_http_request_duration_seconds', seconds, { service })
 }
 
+export function recordMapplsLookup(outcome, seconds) {
+  if (seconds === undefined) {
+    increment(counters, 'shiphub_mappls_rejected_total', { outcome })
+    return
+  }
+  increment(counters, 'shiphub_mappls_requests_total', { outcome })
+  observeDuration('shiphub_mappls_request_duration_seconds', seconds)
+}
+
+export function setMapplsMonthlyUsage(used, limit) {
+  gauges.set('shiphub_mappls_monthly_usage_ratio', new Map([['[]', { labels: {}, value: used / limit }]]))
+}
+
 export function observeBulkJob(kind, mode, seconds) {
   observeDuration('shiphub_bulk_job_duration_seconds', seconds, { kind, mode })
 }
@@ -153,13 +166,20 @@ export function renderMetrics(service, ready) {
     shiphub_http_requests_total: 'HTTP requests completed.',
     shiphub_rate_cache_hits_total: 'Rate-shopping responses served from Redis.',
     shiphub_rate_cache_misses_total: 'Rate-shopping requests that called carrier services.',
+    shiphub_mappls_requests_total: 'Mappls requests by outcome.',
+    shiphub_mappls_rejected_total: 'Mappls searches stopped before calling the provider.',
   }
   for (const [name, series] of counters) {
     lines.push(`# HELP ${name} ${escapeHelp(counterHelp[name] ?? name)}`, `# TYPE ${name} counter`)
     for (const { labels, value } of series.values()) lines.push(`${name}${labelsText(labels)} ${value}`)
   }
+  const gaugeHelp = {
+    shiphub_sqs_queue_messages: 'Current queue message counts by queue state.',
+    shiphub_verification_completed_at_milliseconds: 'Timestamp of the last verification delivery in milliseconds.',
+    shiphub_mappls_monthly_usage_ratio: 'Fraction of the ShipHub Mappls monthly request budget last observed by this process.',
+  }
   for (const [name, series] of gauges) {
-    lines.push(`# HELP ${name} ${name === 'shiphub_sqs_queue_messages' ? 'Current queue message counts by queue state.' : 'Timestamp of the last verification delivery in milliseconds.'}`, `# TYPE ${name} gauge`)
+    lines.push(`# HELP ${name} ${gaugeHelp[name] ?? name}`, `# TYPE ${name} gauge`)
     for (const { labels, value } of series.values()) lines.push(`${name}${labelsText(labels)} ${value}`)
   }
   for (const [name, series] of histograms) {

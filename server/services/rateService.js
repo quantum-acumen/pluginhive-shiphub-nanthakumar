@@ -10,7 +10,7 @@ import { carrierRejection, requireAvailableServices } from './carrierCapabilitie
 
 const carrierTransportFailure = (error) => error.status >= 500 || error.name === 'TimeoutError'
 
-export function createRateService({ orderService, carrierClient, listPermittedCarriers, baseRates, quoteCache, locations }) {
+export function createRateService({ orderService, carrierClient, listPermittedCarriers, baseRates, quoteCache }) {
   const breakers = new Map()
 
   function breakerFor(code) {
@@ -57,7 +57,6 @@ export function createRateService({ orderService, carrierClient, listPermittedCa
       )
     }
     const dimensions = validateDimensions(order.dimensions ?? dimensionsInput)
-    await locations?.validateShipment(order)
     return {
       order,
       shipment: {
@@ -143,7 +142,6 @@ export function createRateService({ orderService, carrierClient, listPermittedCa
   return {
     async requireAvailability(shipment, sellerId) {
       requireDomesticShipment(shipment)
-      await locations?.validateShipment(shipment)
       const { rates, unavailableCarriers } = await authorizedRates({ sellerId }, {
         ...shipment,
         originPostalCode: shipment.senderAddress?.postalCode,

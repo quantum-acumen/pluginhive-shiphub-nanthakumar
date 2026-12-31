@@ -152,6 +152,7 @@ type Mutation {
 type ShippingAddress {
   name: String!
   street: String!
+  street2: String
   city: String!
   region: String
   postalCode: String
@@ -163,6 +164,7 @@ type ShippingAddress {
 input ShippingAddressInput {
   name: String!
   street: String!
+  street2: String
   city: String!
   region: String
   postalCode: String

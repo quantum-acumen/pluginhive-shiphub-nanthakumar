@@ -16,6 +16,8 @@ import {
 } from '../api/references'
 import type { BusinessCategorySelection, Carrier, Seller } from '../api/references'
 import SellerBusinessCategories from './SellerBusinessCategories'
+import AddressAutocomplete from './AddressAutocomplete'
+import type { AddressSuggestion } from './AddressAutocomplete'
 
 interface AdminSellersPanelProps {
   onSellerChange: Dispatch<SetStateAction<Seller[]>>
@@ -23,6 +25,11 @@ interface AdminSellersPanelProps {
 
 const emptyBusinessCategories: BusinessCategorySelection = {
   businessCategories: [], otherBusinessCategory: '',
+}
+
+function businessAddressFromSuggestion(suggestion: AddressSuggestion) {
+  return suggestion.description || [suggestion.street, suggestion.city, suggestion.region, suggestion.postalCode]
+    .filter(Boolean).join(', ')
 }
 
 function validateBusinessCategorySelection(selection: BusinessCategorySelection, options: string[]) {
@@ -265,6 +272,7 @@ function AdminSellersPanel({ onSellerChange }: AdminSellersPanelProps) {
             />
           </label>
         </div>
+        <AddressAutocomplete onSelect={(suggestion) => setAddress(businessAddressFromSuggestion(suggestion))} />
         {rateCarriers.length > 0 && (
           <CarrierPicker
             carriers={rateCarriers}
@@ -345,17 +353,22 @@ function AdminSellersPanel({ onSellerChange }: AdminSellersPanelProps) {
                     </td>
                     <td>
                       {editingSellerId === seller.id ? (
-                        <input
-                          aria-label={`Business address for ${seller.name}`}
-                          maxLength={500}
-                          value={editValues.address}
-                          onChange={(event) =>
-                            setEditValues((current) => ({
-                              ...current,
-                              address: event.target.value,
-                            }))
-                          }
-                        />
+                        <>
+                          <AddressAutocomplete onSelect={(suggestion) => setEditValues((current) => ({
+                            ...current, address: businessAddressFromSuggestion(suggestion),
+                          }))} />
+                          <input
+                            aria-label={`Business address for ${seller.name}`}
+                            maxLength={500}
+                            value={editValues.address}
+                            onChange={(event) =>
+                              setEditValues((current) => ({
+                                ...current,
+                                address: event.target.value,
+                              }))
+                            }
+                          />
+                        </>
                       ) : seller.address || '—'}
                     </td>
                     <td>

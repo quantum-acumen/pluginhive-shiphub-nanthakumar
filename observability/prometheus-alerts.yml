@@ -20,3 +20,10 @@ groups:
             docs/RUNBOOK.md#local-prometheus-tracking-queue-backlog. First command:
             docker compose logs --tail 50 tracking-service
             The main queue has had at least 100 visible messages for five minutes.
+
+      - alert: ShipHubMapplsBudgetNearlyUsed
+        expr: max(shiphub_mappls_monthly_usage_ratio) >= 0.9
+        for: 5m
+        annotations:
+          summary: 'Mappls address search is near the ShipHub monthly limit'
+          description: 'Compare ShipHub usage with the Mappls project console. Manual address entry remains available.'

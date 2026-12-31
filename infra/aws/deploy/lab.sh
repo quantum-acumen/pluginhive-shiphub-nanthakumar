@@ -88,6 +88,18 @@ put_parameter() (
   aws ssm put-parameter --cli-input-json "file://$input" --query Version --output text
 )
 
+check_mappls() {
+  case ${SHIPHUB_MAPPLS_ENABLED:-0} in
+    0) return 0 ;;
+    1)
+      local name="$prefix/api/mappls-world-api-key"
+      [[ $(aws ssm get-parameter --name "$name" --query Parameter.Type --output text) == SecureString ]] ||
+        { echo "Create a Mappls SecureString at $name." >&2; return 1; }
+      ;;
+    *) echo 'Set SHIPHUB_MAPPLS_ENABLED to 0 or 1.' >&2; return 1 ;;
+  esac
+}
+
 check_auth_redis() {
   local name="$prefix/api/redis-url" parameter
   parameter=$(aws ssm get-parameter --name "$name" --with-decryption --output json) || {
@@ -273,6 +285,7 @@ preflight() {
   [[ $(aws ssm get-parameter --name "$MONGO_PARAMETER_NAME" --query Parameter.Type --output text) == SecureString ]] ||
     { echo "Create a SecureString at $MONGO_PARAMETER_NAME in $AWS_REGION or set MONGO_PARAMETER_NAME to another path." >&2; return 1; }
   check_auth_redis
+  check_mappls
   echo 'ShipHub deployment preflight passed.'
 }
 
@@ -537,6 +550,7 @@ render_release_tasks() {
 
 release() {
   check_release_inputs
+  check_mappls
   if [[ ! -s "$state/foundation.json" || ! -s "$state/events.json" || ! -s "$state/runtime.json" || ! -s "$state/hostname" ]]; then
     echo 'Run the foundation phase successfully in this account and region before release.' >&2
     return 1

@@ -7,7 +7,7 @@ const tasks = ['api', 'tracking', 'carrier', 'migration']
 const read = async (name) => JSON.parse(await readFile(new URL(name, import.meta.url), 'utf8'))
 const settingNames = Object.keys(await read('./settings.example.json'))
 const bulkSettings = ['BULK_UPLOAD_BUCKET', 'BULK_ORDER_QUEUE_URL', 'BULK_LABEL_QUEUE_URL']
-const secretSettings = ['REDIS_URL_PARAMETER_ARN', 'OUTBOUND_WEBHOOK_KEY_PARAMETER_ARN']
+const secretSettings = ['REDIS_URL_PARAMETER_ARN', 'OUTBOUND_WEBHOOK_KEY_PARAMETER_ARN', 'MAPPLS_WORLD_API_KEY_PARAMETER_ARN']
 const optionalSettings = [...bulkSettings, ...secretSettings]
 const templates = Object.fromEntries(await Promise.all(tasks.map(async (name) => [name, await read(`../task-definitions/${name}.json`)])))
 
@@ -63,6 +63,11 @@ function settingsFor(settings, sha) {
     const prefix = `arn:aws:ssm:${settings.AWS_REGION}:${settings.AWS_ACCOUNT_ID}:parameter/shiphub/prod/`
     if (value !== undefined && (typeof value !== 'string' || !value.startsWith(prefix) ||
       !/^[a-z-/]+$/.test(value.slice(prefix.length)))) fail(`Supply an SSM parameter ARN for ${key}.`)
+  }
+  const mapplsParameter = settings.MAPPLS_WORLD_API_KEY_PARAMETER_ARN
+  if (mapplsParameter !== undefined &&
+      mapplsParameter !== `arn:aws:ssm:${settings.AWS_REGION}:${settings.AWS_ACCOUNT_ID}:parameter/shiphub/prod/api/mappls-world-api-key`) {
+    fail('MAPPLS_WORLD_API_KEY_PARAMETER_ARN must use the API execution role’s Mappls parameter path.')
   }
   const registry = `${settings.AWS_ACCOUNT_ID}.dkr.ecr.${settings.AWS_REGION}.amazonaws.com`
   return { ...settings, IMAGE_SHA: sha, REGISTRY: registry }
@@ -167,10 +172,14 @@ if (mode === 'render') {
     BULK_ORDER_QUEUE_URL: `https://sqs.${region}.amazonaws.com/${account}/test-orders`,
     BULK_LABEL_QUEUE_URL: `https://sqs.${region}.amazonaws.com/${account}/test-labels`,
     REDIS_URL_PARAMETER_ARN: `arn:aws:ssm:${region}:${account}:parameter/shiphub/prod/api/redis-override`,
+    MAPPLS_WORLD_API_KEY_PARAMETER_ARN: `arn:aws:ssm:${region}:${account}:parameter/shiphub/prod/api/mappls-world-api-key`,
   }, sha).api.containerDefinitions[0]
   assert.ok(optional.environment.some(({ name }) => name === 'BULK_UPLOAD_BUCKET'))
   assert.deepEqual(optional.secrets.filter(({ name }) => name === 'REDIS_URL'), [{
     name: 'REDIS_URL', valueFrom: `arn:aws:ssm:${region}:${account}:parameter/shiphub/prod/api/redis-override`,
+  }])
+  assert.deepEqual(optional.secrets.filter(({ name }) => name === 'MAPPLS_WORLD_API_KEY'), [{
+    name: 'MAPPLS_WORLD_API_KEY', valueFrom: `arn:aws:ssm:${region}:${account}:parameter/shiphub/prod/api/mappls-world-api-key`,
   }])
   assert.throws(() => renderedTasks({ ...valid, BULK_UPLOAD_BUCKET: 'test-bulk' }, sha), /distinct bulk queue URLs/)
   const iam = await read('../iam/iam-and-logs.cfn.json')
@@ -181,8 +190,9 @@ if (mode === 'render') {
     const statements = role.Policies[0].PolicyDocument.Statement
     assert.equal(role.AssumeRolePolicyDocument.Statement[0].Principal.Service, 'ecs-tasks.amazonaws.com')
     const injection = statements.find(({ Action }) => Action === 'ssm:GetParameters').Resource
-    assert.deepEqual(injection.map((entry) => entry['Fn::Sub'].split(':parameter')[1]).sort(),
-      container.secrets.map(({ valueFrom }) => valueFrom.split(':parameter')[1]).sort())
+    const configured = container.secrets.map(({ valueFrom }) => valueFrom.split(':parameter')[1])
+    if (name === 'api') configured.push('/shiphub/prod/api/mappls-world-api-key')
+    assert.deepEqual(injection.map((entry) => entry['Fn::Sub'].split(':parameter')[1]).sort(), configured.sort())
     const group = iam.Resources[`${title}LogGroup`].Properties
     assert.equal(group.LogGroupName, container.logConfiguration.options['awslogs-group'])
     assert.equal(group.RetentionInDays, name === 'migration' ? 30 : 14)

@@ -1,0 +1,46 @@
+.address-autocomplete {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.address-suggestions {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border: 1px solid #dce2eb;
+  border-radius: 7px;
+  background: #fff;
+  overflow: hidden;
+}
+
+.address-suggestions li {
+  display: grid;
+  gap: 3px;
+  padding: 8px 10px;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+
+.address-suggestions li + li {
+  border-top: 1px solid #dce2eb;
+}
+
+.address-suggestions li:hover,
+.address-suggestions li[aria-selected="true"] {
+  background: #edf3ff;
+}
+
+.address-search-status:empty {
+  display: none;
+}
+
+.address-autocomplete a {
+  justify-self: start;
+  font-size: inherit;
+}
+
+.order-address-fields > [data-field="address-search"],
+.order-address-fields > [data-field="street2"] {
+  grid-column: 1 / -1;
+}

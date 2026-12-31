@@ -4,7 +4,6 @@ import { createPostgresPool, initializePostgres } from '../db/postgres.js'
 import { migrateCarrierRateCatalog } from '../db/migrations/carrierRateCatalog.js'
 import { migrateOrderIdempotency } from '../db/orderIdempotency.js'
 import { createTrackingDatabase } from '../../tracking-service/db.js'
-import { importIndiaLocations } from '../db/indiaLocationImport.js'
 
 async function migrate(env) {
   const sha = env.RELEASE_SHA
@@ -30,7 +29,6 @@ async function migrate(env) {
       return
     }
     await initializePostgres(lock)
-    await importIndiaLocations(order, undefined, { preserveCustom: true })
     await tracking.initialize()
     await connectMongo(mongoUrl)
     await migrateOrderIdempotency()

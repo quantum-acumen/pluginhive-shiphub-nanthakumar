@@ -50,8 +50,8 @@ export function validateDimensions(input) {
 function address(input, label) {
   if (!object(input)) throw new HttpError(400, 'INVALID_ADDRESS', `${label} address is required.`)
   const countryCode = normalizeCountry(input.countryCode, `${label} country`)
-  const fields = { name: 120, street: 150, city: 120, region: 120, postalCode: 20 }
-  const optional = ['region', 'postalCode']
+  const fields = { name: 120, street: 150, street2: 150, city: 120, region: 120, postalCode: 20 }
+  const optional = ['region', 'postalCode', 'street2']
   if (Object.keys(input).some((key) => key !== 'countryCode' && key !== 'locality' && !Object.hasOwn(fields, key)) ||
       (input.locality != null && input.locality !== '' && !text(input.locality, 120)) ||
       !Object.entries(fields).every(([key, max]) => optional.includes(key) && (input[key] == null || input[key] === '') || text(input[key], max))) {
@@ -65,7 +65,8 @@ function address(input, label) {
     throw new HttpError(400, 'INVALID_ADDRESS', `${label} state/province and a valid postal code are required for ${countryCode}.`)
   }
   const locality = clean(input.locality)
-  return { countryCode, ...Object.fromEntries(Object.keys(fields).map((key) => [key, clean(input[key])])),
+  return { countryCode, ...Object.fromEntries(Object.keys(fields).filter((key) => key !== 'street2' || clean(input.street2))
+    .map((key) => [key, clean(input[key])])),
     ...(locality ? { locality } : {}),
   }
 }

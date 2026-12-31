@@ -6,6 +6,8 @@ import { parse as parseYaml } from 'yaml'
 const services = ['api', 'tracking', 'carrier', 'migration']
 const prefix = 'shiphub-lab'
 const secretPath = '/shiphub-lab/runtime'
+const mapplsPath = secretPath + '/api/mappls-world-api-key'
+const mapplsEnabled = process.env.SHIPHUB_MAPPLS_ENABLED === '1'
 const monitored = {
   api: ['order-service', 4000],
   tracking: ['tracking-service', 4008],
@@ -104,6 +106,10 @@ function labTask(name, source) {
     const arn = container.secrets.find(({ name }) => name === 'DATABASE_URL').valueFrom
     container.secrets.push({ name: 'POSTGRES_BOOTSTRAP_URL', valueFrom: arn.replace('order-database-url', 'bootstrap-url') })
   }
+  if (name === 'api' && mapplsEnabled && !container.secrets.some(({ name }) => name === 'MAPPLS_WORLD_API_KEY')) {
+    const { valueFrom } = container.secrets.find(({ name }) => name === 'DATABASE_URL')
+    container.secrets.push({ name: 'MAPPLS_WORLD_API_KEY', valueFrom: valueFrom.split(':parameter')[0] + ':parameter' + mapplsPath })
+  }
   if (name in monitored) {
     const [service, port] = monitored[name]
     container.environment.push(
@@ -146,8 +152,12 @@ if (mode === 'runtime') {
     const role = template.Resources[title + 'ExecutionRole'].Properties
     const arnPath = (arn) => arn.split(':parameter')[1]
     const policy = role.Policies[0].PolicyDocument.Statement.find(({ Action }) => Action === 'ssm:GetParameters')
-    assert.deepEqual(container.secrets.map(({ valueFrom }) => arnPath(valueFrom)).sort(),
-      policy.Resource.map((arn) => arnPath(arn['Fn::Sub'])).sort())
+    const authorized = policy.Resource.map((arn) => arnPath(arn['Fn::Sub']))
+    if (!container.secrets.some(({ name }) => name === 'MAPPLS_WORLD_API_KEY')) {
+      const index = authorized.indexOf(mapplsPath)
+      if (index >= 0) authorized.splice(index, 1)
+    }
+    assert.deepEqual(container.secrets.map(({ valueFrom }) => arnPath(valueFrom)).sort(), authorized.sort())
     assert.equal(container.logConfiguration.options['awslogs-group'], template.Resources[title + 'LogGroup'].Properties.LogGroupName)
     assert.deepEqual(task.runtimePlatform, { operatingSystemFamily: 'LINUX', cpuArchitecture: 'X86_64' })
     if (name in monitored) {

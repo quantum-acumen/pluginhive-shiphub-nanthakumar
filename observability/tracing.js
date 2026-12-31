@@ -21,7 +21,10 @@ export async function startTracing(serviceName) {
       '@opentelemetry/instrumentation-fs': { enabled: false },
       '@opentelemetry/instrumentation-dns': { enabled: false },
       // The carrier and tracking callbacks already inject a traceparent explicitly.
-      '@opentelemetry/instrumentation-undici': { ignoreRequestHook: hasTraceparent },
+      // The Mappls request URL contains the address search. Only its aggregate metrics are exported.
+      '@opentelemetry/instrumentation-undici': {
+        ignoreRequestHook: (request) => String(request.origin) === 'https://api.mappls.world' || hasTraceparent(request),
+      },
     })],
   })
   await sdk.start()

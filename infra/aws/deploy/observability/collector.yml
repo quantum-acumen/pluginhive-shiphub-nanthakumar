@@ -14,7 +14,7 @@ receivers:
                 service: APP_SERVICE
           metric_relabel_configs:
             - source_labels: [__name__]
-              regex: 'shiphub_(order_creations_total|labels_total|operation_failures_total|ready_tasks|bulk_rows_total|bulk_job_duration_seconds.*|worker_.*|http_request_duration_seconds.*|projection_lag_seconds|search_index_lag_seconds|carrier_availability_failures_total|outbound_webhook_attempts_total|verification_completed_at_milliseconds)'
+              regex: 'shiphub_(order_creations_total|labels_total|operation_failures_total|ready_tasks|bulk_rows_total|bulk_job_duration_seconds.*|worker_.*|http_request_duration_seconds.*|projection_lag_seconds|search_index_lag_seconds|carrier_availability_failures_total|outbound_webhook_attempts_total|mappls_.*|verification_completed_at_milliseconds)'
               action: keep
 processors:
   memory_limiter:
@@ -33,8 +33,10 @@ exporters:
     log_group_name: /ecs/shiphub-lab/APP_TASK-emf
     dimension_rollup_option: NoDimensionRollup
     metric_declarations:
+      - dimensions: [[service, outcome]]
+        metric_name_selectors: ['^shiphub_mappls_(requests_total|rejected_total)$']
       - dimensions: [[service]]
-        metric_name_selectors: ['^shiphub_(order_creations_total|labels_total|operation_failures_total|ready_tasks|bulk_rows_total|bulk_job_duration_seconds.*|worker_.*|http_request_duration_seconds.*|projection_lag_seconds|search_index_lag_seconds|carrier_availability_failures_total|outbound_webhook_attempts_total|verification_completed_at_milliseconds)$', '^up$']
+        metric_name_selectors: ['^shiphub_(order_creations_total|labels_total|operation_failures_total|ready_tasks|bulk_rows_total|bulk_job_duration_seconds.*|worker_.*|http_request_duration_seconds.*|projection_lag_seconds|search_index_lag_seconds|carrier_availability_failures_total|outbound_webhook_attempts_total|mappls_.*|verification_completed_at_milliseconds)$', '^up$']
 service:
   pipelines:
     traces:
